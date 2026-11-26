@@ -28,6 +28,19 @@ pub(crate) struct Template {
     pub(crate) pieces: Vec<Piece>,
 }
 
+impl Template {
+    /// The replacement bytes when the template has no group reference,
+    /// so every match is replaced by the same text; `None` otherwise.
+    pub(crate) fn literal(&self, template_bytes: &[u8], text_mode: bool) -> Option<Vec<u8>> {
+        if self.pieces.iter().any(|p| matches!(p, Piece::Group(_))) {
+            return None;
+        }
+        let mut out = Vec::new();
+        expand(self, template_bytes, &[], &[], text_mode, &mut out);
+        Some(out)
+    }
+}
+
 /// A template error. `index_error` marks the `unknown group name` case,
 /// which CPython raises as `IndexError` rather than `re.error`.
 #[derive(Debug)]
@@ -317,6 +330,19 @@ mod tests {
     fn known_escapes_and_octal() {
         let t = parse_str(r"\n\t\141\0", 0).unwrap();
         assert_eq!(t.pieces.len(), 4);
+    }
+
+    #[test]
+    fn literal_only_without_group_refs() {
+        let lit = |t: &str, ngroups, text_mode| {
+            parse_str(t, ngroups)
+                .unwrap()
+                .literal(t.as_bytes(), text_mode)
+        };
+        assert_eq!(lit(r"a\n\\\141", 0, true), Some(b"a\n\\a".to_vec()));
+        assert_eq!(lit(r"\377", 0, true), Some("\u{ff}".as_bytes().to_vec()));
+        assert_eq!(lit(r"\377", 0, false), Some(vec![0xff]));
+        assert_eq!(lit(r"a\1", 1, true), None);
     }
 
     #[test]

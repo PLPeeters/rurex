@@ -78,6 +78,18 @@ stored program.
   per-match loops (`finditer`, the scanners, `split`, `sub`) hold the
   GIL per step, because a step normally ends a few bytes past the
   previous match and a handoff cannot be paid back (see `per_step`).
+- `sub`/`subn` take a whole-scan literal path when the parsed template
+  has no group reference and the pattern cannot match empty text: one
+  `find_iter` scan (spans only, no captures) appends each gap and the
+  pre-expanded replacement to one buffer and counts in the same loop,
+  under the same 4 KB detach gate as `findall`. Without empty matches
+  the CPython zero-width rule never applies, so the result equals the
+  per-step loop. "Can match empty" (`minimum_len() == Some(0)` of the
+  engine source's HIR) is computed lazily on the first literal `sub`,
+  like the prefilter and the retry engine, to keep the single-parse
+  compile (ADR-0015). Every other `sub` takes the per-step loop, which
+  expands templates directly into the output buffer and counts
+  characters only for a callable `repl`.
 - Results are converted back to Python objects (`Match`, tuples, lists)
   after the scan, under the GIL.
 - On free-threaded CPython a whole-scan `findall` is the one workload
@@ -98,7 +110,7 @@ stored program.
 - The engine's capture locations are reused: each thread keeps up to
   four `CaptureLocations` keyed by a never-reused pattern id
   (`src/regex.rs`), so a `search`, a `finditer` step, a scanner step, a
-  `sub` step or a grouped `findall` match fills scratch instead of
+  per-step `sub` step or a grouped `findall` match fills scratch instead of
   allocating a `Captures`. The pattern's id is assigned at compile time
   from a global counter, because keying by address would let a freed
   pattern's slot be reused (see
