@@ -8,15 +8,14 @@ of the text. Two kinds of test: differential parity with stdlib `re`
 whose cost follows the haystack length.
 """
 
-import ctypes
 import itertools
 import re as stdre
 import sys
-import time
 
 import pytest
 
 import rurex
+from support import best, same_match, warm_utf8_cache
 
 PATTERNS = [
     r"a",
@@ -49,15 +48,6 @@ TEXTS = [
 ]
 
 
-def _same(ours, theirs, context):
-    assert (ours is None) == (theirs is None), context
-    if theirs is None:
-        return
-    assert ours.span() == theirs.span(), context
-    assert tuple(ours.regs) == tuple(theirs.regs), context
-    assert ours.groups() == theirs.groups(), context
-
-
 def _windows(text):
     n = len(text)
     positions = sorted({0, 1, 2, n // 2, n - 1, n, n + 1, n + 5} - {-1})
@@ -83,13 +73,13 @@ def test_match_equals_re_over_windows(method, pattern, as_bytes):
             pat = pattern
         ours, theirs = rurex.compile(pat), stdre.compile(pat)
         for pos, endpos in _windows(text):
-            _same(
+            same_match(
                 getattr(ours, method)(text, pos, endpos),
                 theirs.match(text, pos, endpos),
                 (pattern, text, pos, endpos),
             )
             if endpos == sys.maxsize:  # the default, spelled out
-                _same(
+                same_match(
                     getattr(ours, method)(text, pos),
                     theirs.match(text, pos),
                     (pattern, text, pos),
@@ -98,8 +88,8 @@ def test_match_equals_re_over_windows(method, pattern, as_bytes):
 
 def test_module_level_match_and_prefixmatch():
     for text in TEXTS:
-        _same(rurex.match(r"\w+", text), stdre.match(r"\w+", text), text)
-        _same(rurex.prefixmatch(r"\w+", text), stdre.match(r"\w+", text), text)
+        same_match(rurex.match(r"\w+", text), stdre.match(r"\w+", text), text)
+        same_match(rurex.prefixmatch(r"\w+", text), stdre.match(r"\w+", text), text)
     assert rurex.match(r"b", "ab") is None
     assert rurex.prefixmatch(r"a", "ab").span() == (0, 1)
 
@@ -134,7 +124,7 @@ def test_match_on_str_subclass_and_surrogates():
 
     assert rurex.compile(r"b").match(S("ab"), 1).span() == (1, 2)
     for pattern, pos in [(r"\w+", 0), (r".", 1), (r"[^a]", 1), (r"a.b", 0)]:
-        _same(
+        same_match(
             rurex.compile(pattern).match("a\ud800b", pos),
             stdre.compile(pattern).match("a\ud800b", pos),
             (pattern, pos),
@@ -176,7 +166,7 @@ def test_scanner_cursor_equals_re(pattern, text, calls, as_bytes):
     theirs = stdre.compile(pattern).scanner(text)
     for i, call in enumerate(calls):
         o, t = getattr(ours, call)(), getattr(theirs, call)()
-        _same(o, t, (pattern, text, calls, i))
+        same_match(o, t, (pattern, text, calls, i))
 
 
 def test_scanner_match_with_pos_endpos():
@@ -184,28 +174,10 @@ def test_scanner_match_with_pos_endpos():
     theirs = stdre.compile(r"\w").scanner("abcd", 1, 3)
     for _ in range(4):
         o, t = ours.match(), theirs.match()
-        _same(o, t, "window")
+        same_match(o, t, "window")
 
 
 # --- cost scaling ----------------------------------------------------------
-
-
-def _best(fn, number, repeat=5):
-    best = float("inf")
-    for _ in range(repeat):
-        start = time.perf_counter()
-        for _ in range(number):
-            fn()
-        best = min(best, (time.perf_counter() - start) / number)
-    return best
-
-
-def _warm_utf8_cache(text):
-    """Fill CPython's UTF-8 cache so the haystack is borrowed, not transcoded."""
-    ctypes.pythonapi.PyUnicode_AsUTF8.argtypes = [ctypes.py_object]
-    ctypes.pythonapi.PyUnicode_AsUTF8.restype = ctypes.c_char_p
-    ctypes.pythonapi.PyUnicode_AsUTF8(text)
-    return text
 
 
 def _failing_haystacks():
@@ -214,7 +186,7 @@ def _failing_haystacks():
     yield (
         "non-ascii (CPython UTF-8 cache warm)",
         rurex.compile(r"a+b"),
-        lambda n: _warm_utf8_cache("é" + "a" * n),
+        lambda n: warm_utf8_cache("é" + "a" * n),
     )
     yield pytest.param(
         "non-ascii (cold)",
@@ -235,8 +207,8 @@ def test_failed_match_cost_does_not_follow_haystack_length(kind, pattern, make, 
     small, big = make(9), make(1_000_000)
     call = getattr(pattern, method)
     assert call(small) is None and call(big) is None
-    t_small = _best(lambda: call(small), 2000)
-    t_big = _best(lambda: call(big), 100)
+    t_small = best(lambda: call(small), 2000)
+    t_big = best(lambda: call(big), 100)
     # A full scan of 1M characters takes hundreds of microseconds; the
     # bound leaves room for timer noise on a loaded machine.
     assert t_big < 10 * t_small + 20e-6, (kind, t_small, t_big)
@@ -256,8 +228,8 @@ def test_lexer_loop_scales_linearly(make_text):
     tok = rurex.compile(make_text(r"\d+"))
     step = 1
     small, big = make_text("ab -" * 2_000), make_text("ab -" * 20_000)
-    t_small = _best(lambda: _lex_pass(tok, small, step), 1, repeat=3)
-    t_big = _best(lambda: _lex_pass(tok, big, step), 1, repeat=3)
+    t_small = best(lambda: _lex_pass(tok, small, step), 1, repeat=3)
+    t_big = best(lambda: _lex_pass(tok, big, step), 1, repeat=3)
     # Linear growth is 10x for 10x the text and a scan to the end of the
     # text per miss is about 100x, so 30x separates them with room for a
     # debug build on a shared CI runner. The ticket's 12x target is a
