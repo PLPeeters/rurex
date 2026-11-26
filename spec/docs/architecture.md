@@ -158,8 +158,10 @@ stored program.
   match, so a pattern that cannot match empty never produces one and
   never pays for it.
 - Work proportional to the whole haystack must not run per call or
-  per match: `Match.endpos` for `endpos=None` resolves lazily on
-  first read (counting characters is O(n) in the text), capture
+  per match: `Match.endpos` is fixed at construction to the clamped
+  `endpos` or the haystack length, read off the object (O(1); no UTF-8
+  view, so no cache fill, and a lone surrogate counts as one
+  character), capture
   names are shared `Arc` data, and `pos`/`endpos` window conversion
   walks nothing for ASCII `str` or `bytes`, and at most once, only as
   far as the indices given, for other `str`.
