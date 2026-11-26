@@ -146,7 +146,16 @@ stored program.
   or `PyBytes_FromStringAndSize` (byte indices) rather than a
   Python-level slice, and is clamped to the haystack first, because a
   bytes-like haystack can be resized between the match and a later
-  `group()` read. See
+  `group()` read. A bytes-like haystack (bytearray, memoryview, array)
+  is read through `bytes_like_slice`, which copies only the piece, so a
+  group read costs the piece, not the haystack. The default build takes
+  a `PyBUF_SIMPLE` `Py_buffer` export, one `PyBytes_FromStringAndSize`
+  over the range and a release, which costs about what a `bytes` read
+  does; the buffer is not held between reads, so a bytearray stays
+  resizable. The abi3 build (no `Py_buffer` before 3.11) and any object
+  that refuses the flat export use a memoryview slice instead. Only a
+  strided memoryview, which has no byte layout to slice, is flattened
+  whole. See
   [adr/0016-per-match-object-cost.md](adr/0016-per-match-object-cost.md).
 - `count` is the counting shape of the same whole-scan path: one Rust
   pass with `find_at` (group 0 only), no `Match`, no capture group and

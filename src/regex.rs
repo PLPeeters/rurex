@@ -11,7 +11,9 @@ use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::marker::Ungil;
 use pyo3::prelude::*;
 use pyo3::types::PyGenericAlias;
-use pyo3::types::{PyAny, PyBytes, PyDict, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{
+    PyAny, PyBytes, PyDict, PyList, PyMemoryView, PySlice, PyString, PyTuple, PyType,
+};
 use regex_automata::{Anchored, Input, MatchKind, meta, util::captures::Captures, util::syntax};
 
 use crate::counters::{self, Counter};
@@ -555,6 +557,22 @@ fn py_handle(slf: &PyRef<'_, Regex>, py: Python<'_>) -> Py<Regex> {
         .unbind()
 }
 
+/// The `TypeError` `re` raises for an object that is not a buffer (or
+/// whose buffer is gone, like a released memoryview). `re` names the
+/// object's type in the message from Python 3.11; 3.10 stops after
+/// "object".
+fn not_bytes_like(obj: &Bound<'_, PyAny>) -> PyErr {
+    let message = "expected string or bytes-like object";
+    if obj.py().version_info() < (3, 11) {
+        return PyTypeError::new_err(message);
+    }
+    let type_name = obj
+        .get_type()
+        .name()
+        .map_or_else(|_| "?".to_string(), |n| n.to_string());
+    PyTypeError::new_err(format!("{message}, got '{type_name}'"))
+}
+
 /// Copy a bytes-like object (bytearray, memoryview, array, ...) to
 /// fresh `bytes` via `builtins.bytes` — CPython's own buffer-protocol
 /// conversion, so contiguity and type errors come out exactly as in
@@ -569,31 +587,122 @@ pub(crate) fn bytes_like<'py>(
     // "supports the buffer protocol" check (and, unlike a raw buffer
     // export, it is available under the abi3 build).
     let mv = py.import("builtins")?.getattr("memoryview")?;
-    mv.call1((obj,)).map_err(|_| {
-        let type_name = obj
-            .get_type()
-            .name()
-            .map_or_else(|_| "?".to_string(), |n| n.to_string());
-        PyTypeError::new_err(format!(
-            "expected string or bytes-like object, got '{}'",
-            type_name
-        ))
-    })?;
+    mv.call1((obj,)).map_err(|_| not_bytes_like(obj))?;
     drop(mv);
     let converter = py.import("builtins")?.getattr("bytes")?;
-    let owned = converter.call1((obj,)).map_err(|_| {
-        let type_name = obj
-            .get_type()
-            .name()
-            .map_or_else(|_| "?".to_string(), |n| n.to_string());
-        PyTypeError::new_err(format!(
-            "expected string or bytes-like object, got '{}'",
-            type_name
-        ))
-    })?;
+    let owned = converter.call1((obj,)).map_err(|_| not_bytes_like(obj))?;
     owned
         .cast_into::<PyBytes>()
         .map_err(|_| PyTypeError::new_err("expected string or bytes-like object"))
+}
+
+/// Copy bytes `start..end` of a bytes-like object (bytearray, memoryview,
+/// array, ...) to fresh `bytes`, reading only that range instead of
+/// converting the whole object first.
+///
+/// The object is a live buffer, so the range is clamped to its length at
+/// the time of the call, as Python slicing does (an empty piece when it
+/// shrank below `start`). Offsets count bytes whatever the item format.
+/// The buffer is held only during the read, so the object can be resized
+/// between reads.
+///
+/// An exporter with a flat byte layout is read through `Py_buffer`
+/// (`buffer_piece`), one export and one `bytes` allocation per call.
+/// That API is not in the stable ABI before 3.11, so the abi3 build, and
+/// any object the flat export refuses, take the memoryview route
+/// (`PyMemoryView_FromObject`, `cast("B")`, a slice, `tobytes()`). A view
+/// that also refuses `cast("B")` (a strided memoryview) is flattened
+/// whole, because a byte offset cannot be mapped into it; that is the
+/// only case that still costs the object's size.
+pub(crate) fn bytes_like_slice<'py>(
+    py: Python<'py>,
+    obj: &Bound<'py, PyAny>,
+    start: usize,
+    end: usize,
+) -> PyResult<Bound<'py, PyBytes>> {
+    #[cfg(not(feature = "abi3"))]
+    if let Some(piece) = buffer_piece(py, obj, start, end)? {
+        return Ok(piece);
+    }
+    let view = PyMemoryView::from(obj).map_err(|_| not_bytes_like(obj))?;
+    // `cast("B")` is the byte-wise view; it refuses what has no flat byte
+    // layout (a strided view, or an N-D view with a zero-length axis).
+    let Ok(flat) = view.call_method1("cast", ("B",)) else {
+        // `tobytes` flattens any layout in C order, like `bytes(view)`.
+        let whole = view.call_method0("tobytes")?.cast_into::<PyBytes>()?;
+        let data = whole.as_bytes();
+        counters::add(Counter::Copied, data.len());
+        let end = end.min(data.len());
+        return Ok(PyBytes::new(py, &data[start.min(end)..end]));
+    };
+    let range = PySlice::new(py, start as isize, end as isize, 1);
+    let piece = flat
+        .get_item(range)?
+        .call_method0("tobytes")?
+        .cast_into::<PyBytes>()?;
+    // `cfg!` keeps the length query (an FFI call) out of the plain build.
+    if cfg!(feature = "counters") {
+        counters::add(Counter::Copied, piece.as_bytes().len());
+    }
+    Ok(piece)
+}
+
+/// Copy bytes `start..end` out of `obj`'s buffer, clamped to its current
+/// length. `PyBUF_SIMPLE` asks for a C-contiguous run of bytes, so an
+/// object that is not a buffer, or whose layout is strided or released,
+/// fails the request: `Ok(None)`, and the caller takes the memoryview
+/// route, which also raises `re`'s errors. An allocation failure is a
+/// real error and propagates.
+#[cfg(not(feature = "abi3"))]
+fn buffer_piece<'py>(
+    py: Python<'py>,
+    obj: &Bound<'py, PyAny>,
+    start: usize,
+    end: usize,
+) -> PyResult<Option<Bound<'py, PyBytes>>> {
+    let mut view = std::mem::MaybeUninit::<pyo3::ffi::Py_buffer>::uninit();
+    // SAFETY: on success `PyObject_GetBuffer` initializes `view`, which is
+    // released below before it leaves this function.
+    if unsafe {
+        pyo3::ffi::PyObject_GetBuffer(obj.as_ptr(), view.as_mut_ptr(), pyo3::ffi::PyBUF_SIMPLE)
+    } != 0
+    {
+        drop(PyErr::fetch(py));
+        return Ok(None);
+    }
+    // SAFETY: the call above succeeded.
+    let mut view = unsafe { view.assume_init() };
+    // A simple export is `len` contiguous bytes at `buf`; an empty one
+    // may carry a null pointer, so an empty piece never reads from it.
+    let len = view.len as usize;
+    let end = end.min(len);
+    let start = start.min(end);
+    let src = if start == end {
+        c"".as_ptr()
+    } else {
+        // SAFETY: `start < end <= len`, inside the exported allocation.
+        unsafe { view.buf.cast::<std::ffi::c_char>().add(start) }
+    };
+    // SAFETY: `src` points at `end - start` readable bytes (the export
+    // keeps `len` bytes at `buf` readable until the release below). This
+    // call runs no Python code, so on a GIL build no thread writes the
+    // buffer during the copy; a free-threaded build can race a writer on
+    // the bytes (not their allocation), as `bytes(bytearray)` does. It
+    // returns null on allocation failure, which is checked only after the
+    // release, so the export is never leaked.
+    let ptr = unsafe { pyo3::ffi::PyBytes_FromStringAndSize(src, (end - start) as isize) };
+    // SAFETY: `view` is a live export obtained above, released once.
+    unsafe { pyo3::ffi::PyBuffer_Release(&mut view) };
+    if ptr.is_null() {
+        return Err(PyErr::fetch(py));
+    }
+    if cfg!(feature = "counters") {
+        counters::add(Counter::Copied, end - start);
+    }
+    // SAFETY: `ptr` is a new reference to a `bytes` object.
+    Ok(Some(unsafe {
+        Bound::from_owned_ptr(py, ptr).cast_into_unchecked()
+    }))
 }
 
 /// Owns the haystack source for one call: the original `str`/`bytes`
@@ -690,14 +799,7 @@ pub(crate) fn extract_hay<'py>(
             if obj.cast::<PyBytes>().is_ok() {
                 PyTypeError::new_err("cannot use a string pattern on a bytes-like object")
             } else {
-                let type_name = obj
-                    .get_type()
-                    .name()
-                    .map_or_else(|_| "?".to_string(), |n| n.to_string());
-                PyTypeError::new_err(format!(
-                    "expected string or bytes-like object, got '{}'",
-                    type_name
-                ))
+                not_bytes_like(obj)
             }
         })?;
         Ok(HayKeep::Text(s.clone(), None))
