@@ -216,19 +216,32 @@ fn to_py_spans(s: &str, ascii: bool, start: (usize, usize), spans: &mut [Option<
     }
 }
 
-/// Byte bounds of the `[pos, endpos)` window in `s` (Python char
-/// indices), from a single left-to-right walk that stops at the
-/// farther of the two indices; `endpos=None` and `pos=0` walk nothing.
-/// Unreached indices clamp to the text end, and `endpos < pos` yields
-/// `None`, exactly like `window`.
-fn window_bytes(s: &str, pos: usize, endpos: Option<usize>) -> Option<(usize, usize)> {
+/// Byte bounds `(start, end)` of the `[pos, endpos)` window in `s`, and
+/// the character index of `start` (the count `to_py_spans` and the
+/// per-match loops begin from), for a haystack whose UTF-8 view `s` is
+/// the text. `ascii` means one character is one byte, so the bounds are
+/// the clamped indices themselves and nothing is walked. Otherwise a
+/// single left-to-right walk stops at the farther of the two indices;
+/// `endpos=None` and `pos=0` walk nothing. Unreached indices clamp to the
+/// text end, and `endpos < pos` yields `None`, exactly like `window`.
+fn text_window(
+    s: &str,
+    ascii: bool,
+    pos: usize,
+    endpos: Option<usize>,
+) -> Option<(usize, usize, usize)> {
+    if ascii {
+        return window(pos, endpos, s.len()).map(|(pb, eb)| (pb, eb, pb));
+    }
     let far = endpos.map_or(pos, |e| pos.max(e));
     let mut pb = if pos == 0 { Some(0) } else { None };
     // `endpos = 0` is the one bound the walk below cannot discover,
     // because the walk is skipped when nothing is farther than 0.
     let mut eb = if endpos == Some(0) { 0 } else { s.len() };
+    let mut seen = 0;
     if far > 0 {
         for (i, (b, _)) in s.char_indices().enumerate() {
+            seen = i + 1;
             if i == pos {
                 pb = Some(b);
             }
@@ -240,7 +253,10 @@ fn window_bytes(s: &str, pos: usize, endpos: Option<usize>) -> Option<(usize, us
             }
         }
     }
-    window(pb.unwrap_or(s.len()), Some(eb), s.len())
+    // A `pos` past the last character clamps to the text end, whose
+    // character index is the whole walk's count.
+    let pc = if pb.is_some() { pos } else { seen };
+    window(pb.unwrap_or(s.len()), Some(eb), s.len()).map(|(pb, eb)| (pb, eb, pc))
 }
 
 fn next_boundary(s: &str, at: usize) -> usize {
@@ -1004,21 +1020,14 @@ impl Regex {
         let engine = slf.start_anchored();
         match hay {
             Hay::Text(s, _mapped) => {
-                // An ASCII string needs no character walk to turn `pos`
-                // into a byte offset: they are the same number.
                 let ascii = crate::utf8::is_ascii_obj(string);
-                let bounds = if ascii {
-                    window(pos, endpos, s.len())
-                } else {
-                    window_bytes(s, pos, endpos)
-                };
-                let Some((pb, eb)) = bounds else {
+                let Some((pb, eb, pc)) = text_window(s, ascii, pos, endpos) else {
                     return Ok(None);
                 };
                 let hay = &s[..eb];
                 let spans = per_step(|| anchored_spans(engine, slf.id, hay.as_bytes(), pb));
                 Ok(spans.map(|mut sp| {
-                    to_py_spans(s, ascii, (0, 0), &mut sp);
+                    to_py_spans(s, ascii, (pb, pc), &mut sp);
                     Match::new(
                         re,
                         string.clone().unbind(),
@@ -1067,7 +1076,8 @@ impl Regex {
         };
         match hay {
             Hay::Text(s, _mapped) => {
-                let Some((pb, eb)) = window_bytes(s, pos, endpos) else {
+                let ascii = crate::utf8::is_ascii_obj(string);
+                let Some((pb, eb, pc)) = text_window(s, ascii, pos, endpos) else {
                     return Ok(None);
                 };
                 let hay = &s[pb..eb];
@@ -1080,7 +1090,7 @@ impl Regex {
                             for span in sp.iter_mut() {
                                 *span = span.map(|(a, b)| (a + pb, b + pb));
                             }
-                            to_py_spans(s, crate::utf8::is_ascii_obj(string), (0, 0), &mut sp);
+                            to_py_spans(s, ascii, (pb, pc), &mut sp);
                             Match::new(
                                 re,
                                 string.clone().unbind(),
@@ -1103,7 +1113,7 @@ impl Regex {
                             captures_spans_text(engine, slf.id, whole, pb)
                         });
                         Ok(spans.filter(|sp| sp[0] == Some((pb, eb))).map(|mut sp| {
-                            to_py_spans(s, crate::utf8::is_ascii_obj(string), (0, 0), &mut sp);
+                            to_py_spans(s, ascii, (pb, pc), &mut sp);
                             Match::new(
                                 re,
                                 string.clone().unbind(),
@@ -1190,16 +1200,17 @@ impl Regex {
         // `None` from the prefilter means no match can exist, which is
         // the same state as an invalid window: an exhausted iterator.
         let window_ok = match keep.hay_with(slf.cold().as_ref(), slf.stand_in)? {
-            Some(Hay::Text(s, _)) => window_bytes(s, pos, endpos),
-            Some(Hay::Bytes(b)) => window(pos, endpos, b.len()),
+            Some(Hay::Text(s, _)) => text_window(s, crate::utf8::is_ascii_obj(string), pos, endpos),
+            Some(Hay::Bytes(b)) => window(pos, endpos, b.len()).map(|(pb, eb)| (pb, eb, 0)),
             None => None,
         };
         let names = slf.names.clone();
         // An invalid window (endpos < pos after clamping) yields an
-        // exhausted iterator immediately.
-        let (scan, end_b, done) = match window_ok {
-            Some((pb, eb)) => (pb, eb, false),
-            None => (1, 0, true),
+        // exhausted iterator immediately. Offset conversion counts from
+        // the window start, so `bytes_seen`/`chars_seen` begin there.
+        let (scan, end_b, chars_seen, done) = match window_ok {
+            Some((pb, eb, pc)) => (pb, eb, pc, false),
+            None => (1, 0, 0, true),
         };
         Ok(FindIter {
             re: this.clone_ref(py),
@@ -1210,8 +1221,8 @@ impl Regex {
             scan,
             pending: None,
             end_b,
-            chars_seen: 0,
-            bytes_seen: 0,
+            chars_seen,
+            bytes_seen: scan,
             utf8: None,
             mapped: false,
             names,
@@ -1327,7 +1338,8 @@ impl Regex {
         };
         match hay {
             Hay::Text(s, _mapped) => {
-                let Some((pb, eb)) = window_bytes(s, pos, endpos) else {
+                let ascii = crate::utf8::is_ascii_obj(string);
+                let Some((pb, eb, pc)) = text_window(s, ascii, pos, endpos) else {
                     return Ok(None);
                 };
                 let engine = match &slf.inner {
@@ -1339,7 +1351,7 @@ impl Regex {
                     captures_spans_text(engine, slf.id, hay, pb)
                 });
                 Ok(spans.map(|mut sp| {
-                    to_py_spans(s, crate::utf8::is_ascii_obj(string), (0, 0), &mut sp);
+                    to_py_spans(s, ascii, (pb, pc), &mut sp);
                     Match::new(
                         re,
                         string.clone().unbind(),
@@ -1395,7 +1407,8 @@ impl Regex {
         };
         match hay {
             Hay::Text(s, _mapped) => {
-                let Some((pb, eb)) = window_bytes(s, pos, endpos) else {
+                let ascii = crate::utf8::is_ascii_obj(string);
+                let Some((pb, eb, _)) = text_window(s, ascii, pos, endpos) else {
                     return Ok(0);
                 };
                 let engine = match &slf.inner {
@@ -1440,7 +1453,8 @@ impl Regex {
         };
         match (hay, &slf.inner) {
             (Hay::Text(s, mapped), Inner::Text(engine)) => {
-                let Some((pb, eb)) = window_bytes(s, pos, endpos) else {
+                let ascii = crate::utf8::is_ascii_obj(string);
+                let Some((pb, eb, _)) = text_window(s, ascii, pos, endpos) else {
                     return Ok(PyList::empty(py));
                 };
                 let retry = slf.retry_engine().map(Arc::as_ref);
@@ -3150,5 +3164,40 @@ impl Scanner {
         }
         let rest = text_result(py, &s[i_byte..], state.mapped)?;
         Ok((PyList::new(py, result)?, rest.into_any()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_window_is_the_clamped_indices_without_a_walk() {
+        assert_eq!(text_window("abcdef", true, 2, Some(4)), Some((2, 4, 2)));
+        assert_eq!(text_window("abcdef", true, 9, None), Some((6, 6, 6)));
+        assert_eq!(text_window("abcdef", true, 0, Some(0)), Some((0, 0, 0)));
+        assert_eq!(text_window("abcdef", true, 3, Some(2)), None);
+    }
+
+    #[test]
+    fn non_ascii_window_reports_the_character_index_of_its_start() {
+        // "é" is 2 bytes, "\u{1f600}" is 4.
+        let s = "é\u{1f600}aé";
+        assert_eq!(text_window(s, false, 0, None), Some((0, 9, 0)));
+        assert_eq!(text_window(s, false, 1, None), Some((2, 9, 1)));
+        assert_eq!(text_window(s, false, 2, Some(3)), Some((6, 7, 2)));
+        assert_eq!(text_window(s, false, 3, Some(0)), None);
+        assert_eq!(text_window(s, false, 0, Some(0)), Some((0, 0, 0)));
+    }
+
+    #[test]
+    fn non_ascii_window_past_the_end_starts_at_the_whole_text() {
+        let s = "é\u{1f600}a";
+        // A `pos` at or past the end clamps to the text end, whose
+        // character index is the character count, not `pos`.
+        assert_eq!(text_window(s, false, 3, None), Some((7, 7, 3)));
+        assert_eq!(text_window(s, false, 50, None), Some((7, 7, 3)));
+        assert_eq!(text_window(s, false, 50, Some(60)), Some((7, 7, 3)));
+        assert_eq!(text_window(s, false, 1, Some(50)), Some((2, 7, 1)));
     }
 }
