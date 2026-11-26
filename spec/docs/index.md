@@ -41,7 +41,9 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
 - [adr/0008-pattern-class-name.md](adr/0008-pattern-class-name.md) —
   the compiled class is `Pattern` (no `Regex` in the public surface),
   with `re.Pattern` value semantics: equality/hash, weakref, typing
-  subscription, read-only `groupindex`, `scanner`.
+  subscription, read-only `groupindex`, `scanner`. Its scanner
+  semantics (a `match()` miss consumes the rejected match) were revised
+  by ADR-0021: a miss ends the scanner.
 - [adr/0009-scanner-and-conformance-suite.md](adr/0009-scanner-and-conformance-suite.md) —
   `rurex.Scanner` mirrors `re.Scanner`; CPython's `test_re.py`
   vendored (pinned v3.13.5) as a conformance harness with an
@@ -90,6 +92,11 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   program) is what makes short-haystack scans scale on free-threaded
   Python; ADR-0018's refutation rested on a probe that recreated threads
   per round.
+- [adr/0021-start-anchored-match.md](adr/0021-start-anchored-match.md) —
+  `match`/`prefixmatch` and the scanner's `match` ask a lazily built
+  start-anchored engine instead of searching and filtering, so a miss
+  stops at the start position; a scanner miss ends the scanner, as in
+  CPython.
 
 Workflow files (task/report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

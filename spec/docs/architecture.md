@@ -74,10 +74,24 @@ stored program.
   release and no Python objects are touched inside the closure. Short
   scans stay GIL-held, matching `re`'s own behavior and avoiding a
   lock convoy across threads. This gates single-window scans
-  (`search`, `match`, `fullmatch`, `findall`, `is_match`); the
-  per-match loops (`finditer`, the scanners, `split`, `sub`) hold the
-  GIL per step, because a step normally ends a few bytes past the
-  previous match and a handoff cannot be paid back (see `per_step`).
+  (`search`, `fullmatch`, `findall`, `is_match`); the per-match loops
+  (`finditer`, the scanners, `split`, `sub`) and the anchored `match`
+  hold the GIL per step, because a step normally ends a few bytes past
+  the previous match (or, for `match`, where the pattern stops matching
+  at the start position) and a handoff cannot be paid back (see
+  `per_step`).
+- `match`/`prefixmatch` and the scanner's `match` ask a lazily built
+  start-anchored engine (the `regex-automata` meta engine under the
+  `regex` crate, same source and flags) for the match starting exactly
+  at the window start, with the text before `pos` still visible to
+  `^`/`\b`, so a miss costs what the pattern needs to fail there rather
+  than a scan to the next match. ASCII `str` and `bytes` take `pos`
+  as the byte offset directly. A non-ASCII `str` still pays, per
+  `match`/`prefixmatch` call, an O(max(`pos`, `endpos`)) character walk
+  and an offset conversion from the text start, plus the whole-text
+  transcode when cold; the scanner converts offsets incrementally and
+  does not pay the walk
+  ([adr/0021-start-anchored-match.md](adr/0021-start-anchored-match.md)).
 - `sub`/`subn` take a whole-scan literal path when the parsed template
   has no group reference and the pattern cannot match empty text: one
   `find_iter` scan (spans only, no captures) appends each gap and the

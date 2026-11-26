@@ -133,8 +133,9 @@ translated to engine byte offsets internally.
   (CPython's `_sre.SRE_Scanner`). The scanner exposes `.pattern`,
   `.search()` (next unanchored match) and `.match()` (next match
   anchored at the cursor).
-  `SRE_Scanner` parity quirk preserved: a `match()` miss consumes
-  the match it rejected — the cursor advances on every call.
+  `SRE_Scanner` parity quirk preserved: a `match()` miss ends the
+  scanner — every later `match()` and `search()` returns `None`
+  (ADR-0021).
 
 `Pattern` supports `copy`/`deepcopy` and pickling via `__reduce__`
 (recompiles from `pattern` + `flags`; a compiled program is not
