@@ -228,8 +228,10 @@ warm-cache strings never pays for the parse it would need (ADR-0015).
 When every possible match starts with one of at most three distinct
 ASCII bytes, that byte is searched in the raw UCS storage (with
 unit-alignment checks for UCS-2/UCS-4). Its absence means no match can
-exist, so the query returns its no-match answer without transcoding.
-The prefilter is only consulted on the cold path; see
+exist, so the query returns its no-match answer without transcoding;
+for `split`, `sub` and `subn` that answer is `re`'s own: the haystack
+itself as the lone `split` element or the `sub` result, with a count of
+0. The prefilter is only consulted on the cold path; see
 [adr/0013-cold-str-required-prefix-prefilter.md](adr/0013-cold-str-required-prefix-prefilter.md).
 
 The detach is safe because `utf8_of_filtered` holds the
