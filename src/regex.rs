@@ -16,7 +16,7 @@ use regex_automata::{Anchored, Input, MatchKind, meta, util::captures::Captures,
 
 use crate::error;
 use crate::flags;
-use crate::match_::{Endpos, Match, Spans};
+use crate::match_::{Match, Spans};
 use crate::prefilter::{self, Prefilter};
 use crate::retry::RetryEngine;
 use crate::template;
@@ -431,6 +431,36 @@ fn advance_after(spans: &[Option<(usize, usize)>], scan: &mut usize) -> Option<u
         *scan = se;
         None
     }
+}
+
+/// A Python `pos` argument as a window start: `re` reads it as a
+/// `Py_ssize_t` (so a larger int is an `OverflowError`) and treats a
+/// negative one as 0.
+fn window_start(pos: isize) -> usize {
+    pos.max(0) as usize
+}
+
+/// A Python `endpos` argument as a window end: `re` reads it as a
+/// `Py_ssize_t` (so a larger int is an `OverflowError`) and treats a
+/// negative one as 0.
+fn window_end(endpos: Option<isize>) -> Option<usize> {
+    endpos.map(|e| e.max(0) as usize)
+}
+
+/// The `endpos` a `Match` reports, fixed when it is built as `re` does:
+/// the text length when none was given, else clamped to it.
+fn clamp_endpos(endpos: Option<usize>, len: usize) -> usize {
+    endpos.map_or(len, |e| e.min(len))
+}
+
+/// `clamp_endpos` for a `str` haystack, whose length in characters is read
+/// from the object in O(1) (no UTF-8 view, so no cache fill, and a lone
+/// surrogate counts as the one character it is).
+fn text_endpos(string: &Bound<'_, PyAny>, endpos: Option<usize>) -> PyResult<usize> {
+    Ok(clamp_endpos(
+        endpos,
+        string.cast::<PyString>()?.code_point_len()?,
+    ))
 }
 
 /// Clamp a scan window like CPython: pos and endpos are both clamped
@@ -1024,6 +1054,7 @@ impl Regex {
                 let Some((pb, eb, pc)) = text_window(s, ascii, pos, endpos) else {
                     return Ok(None);
                 };
+                let ep = text_endpos(string, endpos)?;
                 let hay = &s[..eb];
                 let spans = per_step(|| anchored_spans(engine, slf.id, hay.as_bytes(), pb));
                 Ok(spans.map(|mut sp| {
@@ -1031,8 +1062,8 @@ impl Regex {
                     Match::new(
                         re,
                         string.clone().unbind(),
-                        pos,
-                        Endpos::from_opt(endpos),
+                        pc,
+                        ep,
                         sp,
                         slf.names.clone(),
                         false,
@@ -1049,8 +1080,8 @@ impl Regex {
                     Match::new(
                         re,
                         string.clone().unbind(),
-                        pos,
-                        Endpos::from_opt(endpos),
+                        pb,
+                        clamp_endpos(endpos, b.len()),
                         sp,
                         slf.names.clone(),
                         true,
@@ -1080,6 +1111,7 @@ impl Regex {
                 let Some((pb, eb, pc)) = text_window(s, ascii, pos, endpos) else {
                     return Ok(None);
                 };
+                let ep = text_endpos(string, endpos)?;
                 let hay = &s[pb..eb];
                 match slf.anchored() {
                     Some(Inner::Text(engine)) => {
@@ -1094,8 +1126,8 @@ impl Regex {
                             Match::new(
                                 re,
                                 string.clone().unbind(),
-                                pos,
-                                Endpos::from_opt(endpos),
+                                pc,
+                                ep,
                                 sp,
                                 slf.names.clone(),
                                 false,
@@ -1117,8 +1149,8 @@ impl Regex {
                             Match::new(
                                 re,
                                 string.clone().unbind(),
-                                pos,
-                                Endpos::from_opt(endpos),
+                                pc,
+                                ep,
                                 sp,
                                 slf.names.clone(),
                                 false,
@@ -1142,8 +1174,8 @@ impl Regex {
                             Match::new(
                                 re,
                                 string.clone().unbind(),
-                                pos,
-                                Endpos::from_opt(endpos),
+                                pb,
+                                clamp_endpos(endpos, b.len()),
                                 sp,
                                 slf.names.clone(),
                                 true,
@@ -1163,8 +1195,8 @@ impl Regex {
                             Match::new(
                                 re,
                                 string.clone().unbind(),
-                                pos,
-                                Endpos::from_opt(endpos),
+                                pb,
+                                clamp_endpos(endpos, b.len()),
                                 sp,
                                 slf.names.clone(),
                                 true,
@@ -1199,11 +1231,19 @@ impl Regex {
         };
         // `None` from the prefilter means no match can exist, which is
         // the same state as an invalid window: an exhausted iterator.
-        let window_ok = match keep.hay_with(slf.cold().as_ref(), slf.stand_in)? {
-            Some(Hay::Text(s, _)) => text_window(s, crate::utf8::is_ascii_obj(string), pos, endpos),
-            Some(Hay::Bytes(b)) => window(pos, endpos, b.len()).map(|(pb, eb)| (pb, eb, 0)),
-            None => None,
-        };
+        let (window_ok, effective_endpos) =
+            match keep.hay_with(slf.cold().as_ref(), slf.stand_in)? {
+                Some(Hay::Text(s, _)) => (
+                    text_window(s, crate::utf8::is_ascii_obj(string), pos, endpos),
+                    text_endpos(string, endpos)?,
+                ),
+                Some(Hay::Bytes(b)) => (
+                    window(pos, endpos, b.len()).map(|(pb, eb)| (pb, eb, 0)),
+                    clamp_endpos(endpos, b.len()),
+                ),
+                // No match can exist, so no `Match` reads this value.
+                None => (None, 0),
+            };
         let names = slf.names.clone();
         // An invalid window (endpos < pos after clamping) yields an
         // exhausted iterator immediately. Offset conversion counts from
@@ -1212,12 +1252,14 @@ impl Regex {
             Some((pb, eb, pc)) => (pb, eb, pc, false),
             None => (1, 0, 0, true),
         };
+        // `Match.pos` is the clamped window start in Python units.
+        let match_pos = if bytes_mode { scan } else { chars_seen };
         Ok(FindIter {
             re: this.clone_ref(py),
             string: string.clone().unbind(),
             snapshot,
-            pos,
-            endpos: Endpos::from_opt(endpos),
+            pos: match_pos,
+            endpos: effective_endpos,
             scan,
             pending: None,
             end_b,
@@ -1347,6 +1389,7 @@ impl Regex {
                 let Some((pb, eb, pc)) = text_window(s, ascii, pos, endpos) else {
                     return Ok(None);
                 };
+                let ep = text_endpos(string, endpos)?;
                 let engine = match &slf.inner {
                     Inner::Text(re) => re,
                     Inner::Bytes(_) => unreachable!(),
@@ -1360,8 +1403,8 @@ impl Regex {
                     Match::new(
                         re,
                         string.clone().unbind(),
-                        pos,
-                        Endpos::from_opt(endpos),
+                        pc,
+                        ep,
                         sp,
                         slf.names.clone(),
                         false,
@@ -1384,8 +1427,8 @@ impl Regex {
                     Match::new(
                         re,
                         string.clone().unbind(),
-                        pos,
-                        Endpos::from_opt(endpos),
+                        pb,
+                        clamp_endpos(endpos, b.len()),
                         sp,
                         slf.names.clone(),
                         true,
@@ -1579,11 +1622,11 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<Option<Match>> {
         let this = py_handle(&slf, py);
-        Self::search_from(&this, py, string, pos, endpos)
+        Self::search_from(&this, py, string, window_start(pos), window_end(endpos))
     }
 
     /// Match anchored at the start of the `[pos, endpos)` window.
@@ -1594,11 +1637,11 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<Option<Match>> {
         let this = py_handle(&slf, py);
-        Self::match_from(&this, py, string, pos, endpos)
+        Self::match_from(&this, py, string, window_start(pos), window_end(endpos))
     }
 
     /// The historic name for `prefixmatch`, soft deprecated in
@@ -1608,11 +1651,11 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<Option<Match>> {
         let this = py_handle(&slf, py);
-        Self::match_from(&this, py, string, pos, endpos)
+        Self::match_from(&this, py, string, window_start(pos), window_end(endpos))
     }
 
     /// A scanner for successive `match`/`search` calls over one text,
@@ -1622,13 +1665,13 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<SreScanner> {
         // Same window computation as finditer; the scanner owns its
         // advancing cursor from there.
         let this = py_handle(&slf, py);
-        let it = Self::finditer_from(&this, py, string, pos, endpos)?;
+        let it = Self::finditer_from(&this, py, string, window_start(pos), window_end(endpos))?;
         Ok(SreScanner {
             re: it.re,
             string: it.string,
@@ -1655,11 +1698,11 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<Option<Match>> {
         let this = py_handle(&slf, py);
-        Self::fullmatch_from(&this, py, string, pos, endpos)
+        Self::fullmatch_from(&this, py, string, window_start(pos), window_end(endpos))
     }
 
     /// A lazy iterator of matches over the `[pos, endpos)` window.
@@ -1668,11 +1711,11 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<FindIter> {
         let this = py_handle(&slf, py);
-        Self::finditer_from(&this, py, string, pos, endpos)
+        Self::finditer_from(&this, py, string, window_start(pos), window_end(endpos))
     }
 
     /// All matches as values: whole-match strings without groups, the
@@ -1689,11 +1732,11 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<Bound<'py, PyList>> {
         let this = py_handle(&slf, py);
-        Self::findall_from(&this, py, string, pos, endpos)
+        Self::findall_from(&this, py, string, window_start(pos), window_end(endpos))
     }
 
     /// Number of non-overlapping matches in the `[pos, endpos)` window.
@@ -1708,10 +1751,10 @@ impl Regex {
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: usize,
-        endpos: Option<usize>,
+        pos: isize,
+        endpos: Option<isize>,
     ) -> PyResult<usize> {
-        Self::count_from(&slf, py, string, pos, endpos)
+        Self::count_from(&slf, py, string, window_start(pos), window_end(endpos))
     }
 
     /// Split `text` on matches, including capture groups in the result
@@ -2456,6 +2499,7 @@ pub(crate) fn substitute(
             }
             let names = reg.names.clone();
             let retry = reg.retry_engine().map(Arc::as_ref);
+            let endpos = text_endpos(string, None)?;
             let mut out: Vec<u8> = Vec::new();
             let mut prev = 0usize;
             let mut chars_prev = 0usize;
@@ -2491,7 +2535,7 @@ pub(crate) fn substitute(
                             this.clone_ref(py),
                             string.clone().unbind(),
                             0,
-                            Endpos::Eof(OnceLock::new()),
+                            endpos,
                             py_spans,
                             names.clone(),
                             false,
@@ -2534,6 +2578,7 @@ pub(crate) fn substitute(
             }
             let names = reg.names.clone();
             let retry = reg.retry_engine().map(Arc::as_ref);
+            let endpos = b.len();
             let mut out = Vec::new();
             let mut prev = 0usize;
             let mut scan = 0usize;
@@ -2566,7 +2611,7 @@ pub(crate) fn substitute(
                             this.clone_ref(py),
                             string.clone().unbind(),
                             0,
-                            Endpos::Eof(OnceLock::new()),
+                            endpos,
                             spans.clone(),
                             names.clone(),
                             true,
@@ -2677,7 +2722,7 @@ pub struct FindIter {
     /// stays the original object for `Match.string` parity.
     snapshot: Option<Py<PyBytes>>,
     pos: usize,
-    endpos: Endpos,
+    endpos: usize,
     /// Byte scan position.
     scan: usize,
     /// Must-advance retry position (CPython >=3.7 zero-width rule;
@@ -2781,7 +2826,7 @@ impl FindIter {
                     self.re.clone_ref(py),
                     self.string.clone_ref(py),
                     self.pos,
-                    self.endpos.replicate(),
+                    self.endpos,
                     spans,
                     self.names.clone(),
                     false,
@@ -2825,7 +2870,7 @@ impl FindIter {
                     self.re.clone_ref(py),
                     self.string.clone_ref(py),
                     self.pos,
-                    self.endpos.replicate(),
+                    self.endpos,
                     spans.clone(),
                     self.names.clone(),
                     true,
@@ -2849,7 +2894,7 @@ pub struct SreScanner {
     string: Py<PyAny>,
     snapshot: Option<Py<PyBytes>>,
     pos: usize,
-    endpos: Endpos,
+    endpos: usize,
     scan: usize,
     /// Must-advance retry position (CPython >=3.7 zero-width rule).
     pending: Option<usize>,
@@ -2942,7 +2987,7 @@ impl SreScanner {
                     self.re.clone_ref(py),
                     self.string.clone_ref(py),
                     self.pos,
-                    self.endpos.replicate(),
+                    self.endpos,
                     spans,
                     self.names.clone(),
                     false,
@@ -2993,7 +3038,7 @@ impl SreScanner {
                     self.re.clone_ref(py),
                     self.string.clone_ref(py),
                     self.pos,
-                    self.endpos.replicate(),
+                    self.endpos,
                     spans,
                     self.names.clone(),
                     true,
@@ -3122,7 +3167,7 @@ impl Scanner {
             snapshot: None,
             string: string.clone().unbind(),
             pos: 0,
-            endpos: Endpos::Eof(OnceLock::new()),
+            endpos: text_endpos(string, None)?,
             scan: 0,
             pending: None,
             end_b: s.len(),
