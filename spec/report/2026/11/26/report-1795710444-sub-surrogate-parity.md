@@ -39,7 +39,7 @@
 
 ### Future-task notes
 
-- [open] The transcoder can map a lone surrogate and also keep a real
+- [acted] The transcoder can map a lone surrogate and also keep a real
   stand-in-block character in the same haystack. Then the two become
   indistinguishable.
   - Scalar UCS-4 path (`utf8.rs`): when the surrogate comes first,
@@ -49,7 +49,8 @@
     chunk is not checked. This applies to x86_64 only.
   - api.md says such a haystack raises. Make both kernels raise
     whenever both are present, in either order. This existed before
-    this work.
+    this work. Fixed: both kernels raise in either order
+    (report-1795710990-stand-in-collision).
 - [open] `Match.expand` rejects a `str` template that has a lone
   surrogate ("invalid template"). It also rejects a group that holds one
   on a mapped haystack. Reuse `str_surrogatepass`, `decode_surrogatepass`
