@@ -36,7 +36,7 @@ impl Template {
             return None;
         }
         let mut out = Vec::new();
-        expand(self, template_bytes, &[], &[], text_mode, &mut out);
+        expand(self, template_bytes, &[], &[], text_mode, false, &mut out);
         Some(out)
     }
 }
@@ -240,12 +240,17 @@ pub(crate) fn parse(
 
 /// Expand a parsed template against match spans (byte units) over
 /// `haystack`, appending to `out`.
+///
+/// `restore` is set when `haystack` holds surrogate stand-ins: group
+/// text copied from it is restored (see `utf8::push_restored`), the
+/// template's own text never is.
 pub(crate) fn expand(
     template: &Template,
     template_bytes: &[u8],
     spans: &[Option<(usize, usize)>],
     haystack: &[u8],
     text_mode: bool,
+    restore: bool,
     out: &mut Vec<u8>,
 ) {
     for piece in &template.pieces {
@@ -264,7 +269,11 @@ pub(crate) fn expand(
             }
             Piece::Group(index) => {
                 if let Some((start, end)) = spans.get(*index).copied().flatten() {
-                    out.extend_from_slice(&haystack[start..end]);
+                    if restore {
+                        crate::utf8::push_restored(out, &haystack[start..end]);
+                    } else {
+                        out.extend_from_slice(&haystack[start..end]);
+                    }
                 }
             }
         }
@@ -369,7 +378,34 @@ mod tests {
         let spans = vec![Some((0, 4)), Some((1, 3))];
         let hay = b"wxyzw";
         let mut out = Vec::new();
-        expand(&t, b"a\\g<x>b\\1", &spans, hay, true, &mut out);
+        expand(&t, b"a\\g<x>b\\1", &spans, hay, true, false, &mut out);
         assert_eq!(out, b"axybxy");
+    }
+
+    #[test]
+    fn expansion_restores_group_text_only() {
+        // `a<U+F0000>b` holds a stand-in for U+D800; the template's own
+        // U+F0000 must stay.
+        let hay = "a\u{F0000}b";
+        let tpl = "\u{F0000}\\1";
+        let t = parse(tpl.as_bytes(), 1, &HashMap::new()).unwrap();
+        let spans = vec![Some((0, hay.len())), Some((0, hay.len()))];
+        let mut out = Vec::new();
+        expand(
+            &t,
+            tpl.as_bytes(),
+            &spans,
+            hay.as_bytes(),
+            true,
+            true,
+            &mut out,
+        );
+        let want = [
+            "\u{F0000}a".as_bytes(),
+            b"\xED\xA0\x80", // the restored surrogate
+            b"b",
+        ]
+        .concat();
+        assert_eq!(out, want);
     }
 }

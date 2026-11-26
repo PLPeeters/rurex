@@ -512,6 +512,48 @@ pub(crate) fn in_stand_in_block(cp: u32) -> bool {
     (SURROGATE_BASE..SURROGATE_BASE + 0x800).contains(&cp)
 }
 
+/// Append `slice` (UTF-8 cut at character boundaries) to `out`, turning
+/// each stand-in character back into the lone surrogate it stands for.
+///
+/// `out` is "surrogate-pass" UTF-8: a surrogate is written as its own
+/// three-byte sequence, which `PyUnicode_DecodeUTF8(.., "surrogatepass")`
+/// reads back one code point at a time (adjacent surrogates are never
+/// merged into an astral character). Only the stand-in block is
+/// rewritten; U+F0800.. shares its two-byte prefix and is copied as is.
+///
+/// `slice` must be valid UTF-8 cut at character boundaries: the
+/// four-byte read after each `F3 B0` prefix stays in bounds only
+/// because a character that starts with `F3` is complete in `slice`.
+pub(crate) fn push_restored(out: &mut Vec<u8>, slice: &[u8]) {
+    const PREFIX: &[u8] = b"\xF3\xB0";
+    let mut rest = slice;
+    while let Some(i) = memchr::memmem::find(rest, PREFIX) {
+        // 0xF3 only ever leads a four-byte character.
+        debug_assert!(
+            i + 4 <= rest.len(),
+            "slice ends inside a four-byte character"
+        );
+        let ch = &rest[i..i + 4];
+        let cp = (u32::from(ch[0] & 0x07) << 18)
+            | (u32::from(ch[1] & 0x3F) << 12)
+            | (u32::from(ch[2] & 0x3F) << 6)
+            | u32::from(ch[3] & 0x3F);
+        if in_stand_in_block(cp) {
+            out.extend_from_slice(&rest[..i]);
+            let u = 0xD800 + (cp - SURROGATE_BASE);
+            out.extend_from_slice(&[
+                0xE0 | (u >> 12) as u8,
+                0x80 | ((u >> 6) & 0x3F) as u8,
+                0x80 | (u & 0x3F) as u8,
+            ]);
+        } else {
+            out.extend_from_slice(&rest[..i + 4]);
+        }
+        rest = &rest[i + 4..];
+    }
+    out.extend_from_slice(rest);
+}
+
 /// Does the pattern permit the surrogate stand-in mapping?
 ///
 /// False when the pattern can tell a stand-in character from a
@@ -751,6 +793,40 @@ mod tests {
             .eval(&code, None, None)
             .expect("chr() of valid code points");
         obj.cast_into::<PyString>().expect("join of chr is str")
+    }
+
+    #[test]
+    fn push_restored_rewrites_only_the_stand_in_block() {
+        let restored = |s: &str| {
+            let mut out = b"<".to_vec();
+            push_restored(&mut out, s.as_bytes());
+            out
+        };
+        let chr = |u: u32| char::from_u32(u).unwrap();
+        // No stand-in: a plain copy.
+        assert_eq!(restored("a\u{e9}\u{1F600}"), "<a\u{e9}\u{1F600}".as_bytes());
+        // First and last of the block become 3-byte surrogates.
+        assert_eq!(restored(&chr(0xF0000).to_string()), b"<\xED\xA0\x80");
+        assert_eq!(restored(&chr(0xF07FF).to_string()), b"<\xED\xBF\xBF");
+        // One past the block shares the prefix and is untouched.
+        let past = chr(0xF0800).to_string();
+        assert_eq!(restored(&past), [b"<", past.as_bytes()].concat());
+        // Neighbours, adjacent stand-ins, and text around them.
+        let s = format!("x{}{}{}y", chr(0xF0000), chr(0xF07FF), chr(0xF0800));
+        let want = [
+            &b"<x"[..],
+            b"\xED\xA0\x80\xED\xBF\xBF",
+            chr(0xF0800).to_string().as_bytes(),
+            b"y",
+        ]
+        .concat();
+        assert_eq!(restored(&s), want);
+        // The prefix is found right after another 4-byte character.
+        let s = format!("{}{}", chr(0x1F600), chr(0xF0001));
+        assert_eq!(
+            restored(&s),
+            [b"<\xF0\x9F\x98\x80".as_slice(), b"\xED\xA0\x81"].concat()
+        );
     }
 
     /// Layout detection must succeed on every interpreter we ship
