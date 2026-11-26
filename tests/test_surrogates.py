@@ -87,10 +87,12 @@ def test_prefilter_skip_stays_no_match():
 
 
 def test_stand_in_block_collision_raises():
-    # A haystack that already contains the stand-in block cannot be
-    # matched safely: a mapped surrogate and a real stand-in character
-    # would be indistinguishable. This is the one residual corner; it
-    # keeps the old error rather than returning a wrong answer.
+    # A haystack that holds both a lone surrogate and a real stand-in
+    # block character, in either order, cannot be matched safely: the
+    # mapped surrogate and the real character would be indistinguishable.
+    # This is the one haystack-side corner; it keeps the old error
+    # rather than returning a wrong answer. A block character alone is
+    # ordinary text (see test_surrogate_stand_in_collision.py).
     with pytest.raises(UnicodeEncodeError):
         rurex.findall(".", "\U000F0000\ud800")
 

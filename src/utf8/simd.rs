@@ -53,6 +53,9 @@
 //! work; the whole 8-unit chunk falls back to the scalar encoder,
 //! which raises at the first bad unit — the same first error a
 //! fully scalar pass would report. UCS-1 (Latin-1) can never fail.
+//! With surrogate stand-ins on, UCS-4 chunks are also tested for a real
+//! character from the stand-in block (one `and` + `cmpeq`, skipped once
+//! the first one is seen); see `transcode_avx2`.
 //! Because bad lanes are diverted first, every lane that reaches the
 //! staging code is a valid code point <= U+10FFFF, which is why the
 //! length classification can use signed compares.
@@ -128,9 +131,11 @@ unsafe fn transcode_avx2(
 ) -> PyResult<usize> {
     let mut written = 0usize;
     // Whether a lone surrogate may be mapped to its stand-in code point.
-    // A UCS-4 haystack that already contains a stand-in character turns
-    // this off for the rest of the string (the two would be
-    // indistinguishable), so it is threaded through the chunk loop.
+    // A UCS-4 haystack that holds a real stand-in character cannot also
+    // hold a mapped surrogate (the two would be indistinguishable): the
+    // first block character turns this off, so a later surrogate raises,
+    // and a block character after a mapped surrogate raises. The state is
+    // threaded through the chunk loop.
     let mut stand_in = stand_in;
     let outptr = unsafe { out.as_mut_ptr().add(out.len()) };
     let mut i = 0usize;
@@ -191,6 +196,17 @@ unsafe fn transcode_avx2(
                         )?
                     };
                 } else {
+                    // `stand_in` is on until the first block character
+                    // (or from the start, when the pattern opts out).
+                    // A block character in a surrogate-free chunk raises
+                    // if a surrogate was already mapped; otherwise it
+                    // turns mapping off for the rest of the string.
+                    if stand_in && unsafe { has_stand_in_block(v) } {
+                        if *mapped {
+                            return Err(super::surrogate_error());
+                        }
+                        stand_in = false;
+                    }
                     unsafe { chunk(v, outptr, &mut written) };
                 }
                 i += 8;
@@ -241,6 +257,15 @@ unsafe fn has_surrogates(v: __m256i) -> bool {
     _mm256_movemask_epi8(sur) != 0
 }
 
+/// Any lane in the stand-in block (U+F0000..U+F07FF)? UCS-4 only; the
+/// block is astral, so UCS-1/UCS-2 storage cannot hold it.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn has_stand_in_block(v: __m256i) -> bool {
+    let hit = _mm256_cmpeq_epi32(_mm256_and_si256(v, V_F800), V_F0000);
+    _mm256_movemask_epi8(hit) != 0
+}
+
 /// Any UCS-4 lane above U+10FFFF? Signed compare is exact: bad
 /// lanes are diverted before staging, and the threshold is far below
 /// 0x80000000.
@@ -273,8 +298,12 @@ unsafe fn scalar_into(
             }
         };
         if matches!(kind, Kind::Ucs4) && *stand_in && super::in_stand_in_block(cp) {
-            // A real character from the stand-in block: stop mapping so
-            // the two can never be confused; a later surrogate raises.
+            // A real character from the stand-in block cannot be told
+            // from a mapped surrogate: raise if one was mapped, else
+            // stop mapping so a later surrogate raises.
+            if *mapped {
+                return Err(super::surrogate_error());
+            }
             *stand_in = false;
         }
         let c = match char::from_u32(cp) {
@@ -449,6 +478,7 @@ ymm_consts! {
     T_10FFFF => 0x10_FFFF,
     V_F800 => 0xFFFF_F800u32 as i32,
     V_D800 => 0xD800,
+    V_F0000 => 0xF_0000,
 }
 
 /// Lane-gather controls for the uniform shapes: per 128-bit half,
@@ -598,6 +628,95 @@ mod tests {
                 a.is_ok(),
                 b.is_ok()
             ),
+        }
+    }
+
+    /// Both kernels over UCS-4 with surrogate mapping on: same verdict,
+    /// same `mapped` flag and same bytes.
+    fn assert_stand_in_match(cps: &[u32]) {
+        let run = |f: Transcoder| {
+            let mut out: Vec<u8> = Vec::with_capacity(cps.len() * 4 + 32);
+            let mut mapped = false;
+            let p = cps.as_ptr() as *const u8;
+            unsafe { f(Kind::Ucs4, cps.len(), p, true, &mut mapped, &mut out) }
+                .map(|n| (out[..n].to_vec(), mapped))
+                .ok()
+        };
+        assert_eq!(run(transcode), run(transcode_scalar), "cps {cps:?}");
+    }
+
+    /// Stand-in mapping on: a lone surrogate and a real block character
+    /// raise together wherever they fall (inside one chunk, in different
+    /// chunks, in the tail), and either alone transcodes normally. The
+    /// block character in an earlier chunk than the surrogate is the case
+    /// the per-chunk range check exists for.
+    #[test]
+    fn stand_in_collision_matches_scalar() {
+        if !supported() {
+            return;
+        }
+        for len in 0..=48usize {
+            for a in 0..len.max(1) {
+                for b in 0..len.max(1) {
+                    for (x, y) in [
+                        (0xF0000, 0xD800),
+                        (0xD800, 0xF0000),
+                        (0xF07FF, 0xDFFF),
+                        (0xDFFF, 0xF07FF),
+                        (0xF0000, 0xF07FF),
+                        (0xD800, 0xDFFF),
+                        (0xF0800, 0xD800),
+                    ] {
+                        if a == b {
+                            continue;
+                        }
+                        let mut cps = vec![b'a' as u32; len];
+                        cps[a] = x;
+                        cps[b] = y;
+                        assert_stand_in_match(&cps);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Randomized differential run with surrogates and block characters
+    /// both frequent, over mixed-width content.
+    #[test]
+    fn fuzz_stand_in_matches_scalar() {
+        if !supported() {
+            return;
+        }
+        let alphabet: [u32; 12] = [
+            b'a' as u32,
+            0xE9,
+            0x645,
+            0x4E00,
+            0x1F600,
+            0xF0000,
+            0xF07FF,
+            0xF0800,
+            0xEFFFF,
+            0xD800,
+            0xDFFF,
+            0x10FFFF,
+        ];
+        let mut rng = Rng(0xFACADE);
+        for _case in 0..20_000 {
+            let len = rng.below(72) as usize;
+            // Skew toward one or two special characters per case so the
+            // collision-free runs are exercised too.
+            let special = rng.below(8);
+            let cps: Vec<u32> = (0..len)
+                .map(|_| {
+                    if rng.below(100) < special {
+                        alphabet[5 + rng.below(7) as usize]
+                    } else {
+                        alphabet[rng.below(5) as usize]
+                    }
+                })
+                .collect();
+            assert_stand_in_match(&cps);
         }
     }
 

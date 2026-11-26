@@ -326,11 +326,16 @@ the Rust extension and never leaks (the rure-python lesson).
   across `re`'s whole class vocabulary (not `\w`, `\d`, `\s`, matched
   by `.` and negated classes, no case mapping), and the mapping is one
   code point per code point, so spans and `pos`/`endpos` are unchanged.
-  Three corners still raise `UnicodeEncodeError` rather than risk a
-  wrong answer: a haystack that already contains a character from that
-  stand-in block; a pattern that names it (literally or through a
-  `\x{...}` escape) or asks for `\p{Co}`/`\p{Cs}`; and a pattern that
-  itself contains a surrogate (pattern-side parity is a separate task).
+  Two corners still raise `UnicodeEncodeError` rather than risk a
+  wrong answer: a haystack that holds both a lone surrogate and a real
+  character from that stand-in block, in either order (a block
+  character alone is ordinary text and matches like `re`); and a
+  haystack that holds a lone surrogate when the pattern names the
+  block (literally or through a `\x{...}` escape) or asks for `\p{Co}`.
+  Such a pattern compiles and matches every other haystack normally.
+  (The engine rejects `\p{Cs}` at compile time.) A pattern that itself
+  contains a surrogate is rejected at compile time (pattern-side parity
+  is a separate task).
   Strings without a surrogate are untouched, so the fast paths and
   their cost are unchanged. `sub`/`subn` restore only text taken from
   the haystack (the gaps and group copies); a `str` `repl` or callable
