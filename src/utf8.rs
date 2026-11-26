@@ -729,15 +729,18 @@ unsafe fn transcode_scalar(
             }
             Kind::Ucs4 => {
                 // UCS-4 storage can hold a real character from the
-                // stand-in block. Mapping a surrogate next to one would
-                // make them indistinguishable, so the first such
-                // character disables substitution for the whole string
-                // (and a later surrogate raises, as before).
+                // stand-in block, which a mapped surrogate cannot be
+                // told from. A block character after a mapped surrogate
+                // raises; one before any surrogate turns substitution
+                // off, so the next surrogate raises.
                 let units = slice::from_raw_parts(data as *const u32, len);
                 let mut out = String::with_capacity(len);
                 let mut substituting = stand_in;
                 for &u in units {
                     if substituting && in_stand_in_block(u) {
+                        if *mapped {
+                            return Err(surrogate_error());
+                        }
                         substituting = false;
                     }
                     let c = match char::from_u32(u) {
@@ -975,6 +978,101 @@ mod tests {
             assert!(utf8_of(&obj, false).is_err());
             assert!(obj.to_str().is_err());
         });
+    }
+
+    /// UCS-4 `cps` through `transcode_scalar` and through `transcode`
+    /// (the SIMD kernel on x86_64 with AVX2). `Some(mapped)` on success,
+    /// `None` when the transcode raises.
+    fn stand_in_verdicts(cps: &[u32], stand_in: bool) -> [Option<bool>; 2] {
+        Python::attach(|_py| {
+            let run = |scalar: bool| {
+                let mut out = Vec::with_capacity(cps.len() * 4 + 32);
+                let mut mapped = false;
+                let p = cps.as_ptr() as *const u8;
+                let r = unsafe {
+                    if scalar {
+                        transcode_scalar(Kind::Ucs4, cps.len(), p, stand_in, &mut mapped, &mut out)
+                    } else {
+                        transcode(Kind::Ucs4, cps.len(), p, stand_in).map(|s| {
+                            mapped = s.mapped();
+                            s.as_str().len()
+                        })
+                    }
+                };
+                r.ok().map(|_| mapped)
+            };
+            [run(true), run(false)]
+        })
+    }
+
+    /// A lone surrogate and a real stand-in block character in one
+    /// UCS-4 haystack cannot be told apart once mapped, so the
+    /// transcode must raise in either order and at any distance (the
+    /// 8-unit SIMD chunk, the scalar tail, and runs of whole chunks in
+    /// between). Either alone is fine.
+    #[test]
+    fn stand_in_collision_raises_in_both_kernels() {
+        for gap in 0usize..=40 {
+            for lead in [0usize, 3] {
+                for block in [0xF0000u32, 0xF07FF] {
+                    for sur in [0xD800u32, 0xDFFF] {
+                        let around = |a: u32, b: u32| {
+                            let mut v = vec![b'a' as u32; lead];
+                            v.push(a);
+                            v.extend(std::iter::repeat_n(b'a' as u32, gap));
+                            v.push(b);
+                            v
+                        };
+                        let what = format!("gap {gap} lead {lead} block {block:X} sur {sur:X}");
+                        assert_eq!(
+                            stand_in_verdicts(&around(sur, block), true),
+                            [None, None],
+                            "surrogate then block, {what}"
+                        );
+                        assert_eq!(
+                            stand_in_verdicts(&around(block, sur), true),
+                            [None, None],
+                            "block then surrogate, {what}"
+                        );
+                        // The same haystack with substitution off raises
+                        // for the surrogate alone.
+                        assert_eq!(
+                            stand_in_verdicts(&around(sur, block), false),
+                            [None, None],
+                            "stand_in off, {what}"
+                        );
+                        // A block character alone is ordinary text, and
+                        // a surrogate alone is mapped.
+                        for stand_in in [true, false] {
+                            assert_eq!(
+                                stand_in_verdicts(&around(block, 0xF0001), stand_in),
+                                [Some(false), Some(false)],
+                                "block only, {what}"
+                            );
+                        }
+                        assert_eq!(
+                            stand_in_verdicts(&around(sur, b'z' as u32), true),
+                            [Some(true), Some(true)],
+                            "surrogate only, {what}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Mapped chunks followed by whole surrogate-free chunks and then a
+    /// block character, and the reverse.
+    #[test]
+    fn stand_in_collision_across_many_chunks() {
+        let mut after = vec![0xD800u32; 20];
+        after.extend(vec![b'a' as u32; 64]);
+        after.push(0xF0000);
+        assert_eq!(stand_in_verdicts(&after, true), [None, None]);
+        let mut before = vec![0xF0000u32];
+        before.extend(vec![b'a' as u32; 64]);
+        before.extend(vec![0xD800u32; 20]);
+        assert_eq!(stand_in_verdicts(&before, true), [None, None]);
     }
 
     /// The cache peek must hit after any C-API consumer touched the
