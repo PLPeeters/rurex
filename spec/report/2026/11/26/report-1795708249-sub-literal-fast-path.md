@@ -30,17 +30,21 @@
 
 ### Future-task notes
 
-- [open] `text_result` restores stand-ins over the whole `sub` output,
+- [acted] `text_result` restores stand-ins over the whole `sub` output,
   replacement text included: `compile(r"\s+").sub("\U000F0000",
   "a\ud800 b")` gives `'a\ud800\ud800b'`; `re` gives
   `'a\ud800\U000f0000b'`. Same for callable results. Existed before
-  this work.
-- [open] A `str` `repl` or callable result that holds a lone surrogate
+  this work. Fixed: only haystack gaps and group copies are restored
+  (report-1795710444-sub-surrogate-parity).
+- [acted] A `str` `repl` or callable result that holds a lone surrogate
   raises `TypeError` (`extract::<&str>()`); `re` accepts it
-  (`re.sub('a', '\ud800', 'a')`). Existed before this work.
-- [open] `text_result` merges an adjacent lone high and low surrogate
+  (`re.sub('a', '\ud800', 'a')`). Existed before this work. Fixed:
+  read as UTF-8 with `surrogatepass` (report-1795710444-sub-surrogate-parity).
+- [acted] `text_result` merges an adjacent lone high and low surrogate
   into one astral character: `compile(r"\s+").subn("",
-  "a\ud800 \udfffb  c")`. Existed before this work.
+  "a\ud800 \udfffb  c")`. Existed before this work. Fixed: results are
+  decoded from UTF-8 with `surrogatepass`, which never merges a pair
+  (report-1795710444-sub-surrogate-parity).
 - [open] After this change, the literal `sub` cost is mostly engine
   per-match overhead (about 48 ns × 45k matches). It now beats `findall`
   on the same text. A further gain against pyre2 needs an engine-level
