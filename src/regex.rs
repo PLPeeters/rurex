@@ -1241,7 +1241,12 @@ impl Regex {
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
         let mut items: Vec<Bound<'_, PyAny>> = Vec::new();
         let mut keep = extract_hay(bytes_mode, string)?;
-        let hay = keep.hay(slf.stand_in)?;
+        let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
+            // Nothing matched: `re` returns the haystack itself. Only an
+            // exact, compact `str` gets here (a subclass is not compact,
+            // so the prefilter never sees it).
+            return PyList::new(py, [string.clone()]);
+        };
         match (hay, &slf.inner) {
             (Hay::Text(s, mapped), Inner::Text(engine)) => {
                 let retry = slf.retry_engine().map(Arc::as_ref);
@@ -2419,7 +2424,10 @@ pub(crate) fn substitute(
 
     let mut keep = extract_hay(bytes_mode, string)?;
     let ascii = crate::utf8::is_ascii_obj(string);
-    let hay = keep.hay(reg.stand_in)?;
+    let Some(hay) = keep.hay_with(reg.cold().as_ref(), reg.stand_in)? else {
+        // Nothing matched: the haystack itself, as in `split_from`.
+        return Ok((string.clone().unbind(), 0));
+    };
     // Every match becomes the same text, and no match is empty, so the
     // matches are just the engine's non-overlapping spans: no captures,
     // no zero-width retry.
