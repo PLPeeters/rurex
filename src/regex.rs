@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::marker::Ungil;
 use pyo3::prelude::*;
 use pyo3::types::PyGenericAlias;
@@ -61,6 +61,9 @@ pub struct Regex {
     /// Lazily derived first-byte prefilter, consulted only on the
     /// cold-transcode path (see `prefilter.rs` and `cold()`).
     first: OnceLock<Option<Prefilter>>,
+    /// Lazily derived: whether the pattern can match the empty string
+    /// (see `can_match_empty`).
+    empty: OnceLock<bool>,
     /// Whether a lone surrogate in a `str` haystack may be mapped into
     /// the private-use stand-in block instead of raising. False when
     /// the pattern could tell the stand-in from a surrogate (see
@@ -793,6 +796,7 @@ impl Regex {
             anchored: OnceLock::new(),
             retry: OnceLock::new(),
             first: OnceLock::new(),
+            empty: OnceLock::new(),
             stand_in,
             cfg,
             // Two ids per pattern: the engine, and its anchored variant.
@@ -812,6 +816,48 @@ impl Regex {
             Pattern::Bytes(b) => std::str::from_utf8(b).ok()?,
         };
         Some(prefilter::Cold::new(&self.first, text, &self.cfg))
+    }
+
+    /// Whether the pattern can match the empty string, from the minimum
+    /// match length of its parse under the engine's own configuration.
+    /// Derived on first use, not at compile time, so that compiling a
+    /// pattern still parses it once (ADR-0015). A pattern that cannot
+    /// match empty never needs CPython's zero-width iteration rules.
+    ///
+    /// The minimum length, not `is_match("")`: an assertion such as `\b`
+    /// has length zero in any text, while a pattern like `a|\b` does not
+    /// match `""` yet has an empty match after an `a` (ADR-0022).
+    ///
+    /// The engine accepted this pattern under this configuration, so the
+    /// parse cannot fail unless the two configurations have drifted
+    /// apart; that is reported as an error rather than answered.
+    fn can_match_empty(&self) -> PyResult<bool> {
+        if let Some(&known) = self.empty.get() {
+            return Ok(known);
+        }
+        let bytes_mode = matches!(self.inner, Inner::Bytes(_));
+        let text: &str = match &self.src {
+            Pattern::Text(s) => s,
+            Pattern::Bytes(b) => std::str::from_utf8(b).map_err(|_| {
+                PyRuntimeError::new_err("a bytes pattern the engine accepted is not UTF-8")
+            })?,
+        };
+        let hir = regex_syntax::ParserBuilder::new()
+            .case_insensitive(self.cfg.case_insensitive)
+            .multi_line(self.cfg.multi_line)
+            .dot_matches_new_line(self.cfg.dot_matches_new_line)
+            .ignore_whitespace(self.cfg.ignore_whitespace)
+            .unicode(self.cfg.unicode)
+            .utf8(!bytes_mode)
+            .build()
+            .parse(text)
+            .map_err(|e| {
+                PyRuntimeError::new_err(format!(
+                    "the pattern parsed by the engine does not parse under its own configuration: {e}"
+                ))
+            })?;
+        let known = hir.properties().minimum_len() == Some(0);
+        Ok(*self.empty.get_or_init(|| known))
     }
 
     /// The lazily built must-advance engine (`retry.rs`), shared by
@@ -2230,11 +2276,37 @@ pub(crate) fn substitute(
     let mut keep = extract_hay(bytes_mode, string)?;
     let ascii = crate::utf8::is_ascii_obj(string);
     let hay = keep.hay(reg.stand_in)?;
+    // Every match becomes the same text, and no match is empty, so the
+    // matches are just the engine's non-overlapping spans: no captures,
+    // no zero-width retry.
+    let literal = match &parsed {
+        Repl::Template(bytes, tpl) => match tpl.literal(bytes, !bytes_mode) {
+            Some(lit) if !reg.can_match_empty()? => Some(lit),
+            _ => None,
+        },
+        Repl::Callable(_) => None,
+    };
     match (hay, &reg.inner) {
         (Hay::Text(s, mapped), Inner::Text(engine)) => {
+            if let Some(lit) = &literal {
+                let id = reg.id;
+                let (out, n) = maybe_detach(py, s.len(), || {
+                    with_text_engine(engine, id, |engine, _| {
+                        replace_literal(
+                            s.as_bytes(),
+                            engine.find_iter(s).map(|m| (m.start(), m.end())),
+                            lit,
+                            count,
+                        )
+                    })
+                });
+                let out = std::str::from_utf8(&out)
+                    .expect("gaps are slices of a str and the literal is UTF-8");
+                return Ok((text_result(py, out, mapped)?.into_any().unbind(), n));
+            }
             let names = reg.names.clone();
             let retry = reg.retry_engine().map(Arc::as_ref);
-            let mut out = String::new();
+            let mut out: Vec<u8> = Vec::new();
             let mut prev = 0usize;
             let mut chars_prev = 0usize;
             let mut scan = 0usize;
@@ -2257,14 +2329,10 @@ pub(crate) fn substitute(
                     break;
                 };
                 let (sb, se) = spans[0].expect("group 0 always matches");
-                out.push_str(&s[prev..sb]);
+                out.extend_from_slice(&s.as_bytes()[prev..sb]);
                 match &parsed {
                     Repl::Template(bytes, tpl) => {
-                        let mut buf = Vec::new();
-                        template::expand(tpl, bytes, &spans, s.as_bytes(), true, &mut buf);
-                        // Template literals only split at ASCII
-                        // boundaries, so this is lossless.
-                        out.push_str(&String::from_utf8_lossy(&buf));
+                        template::expand(tpl, bytes, &spans, s.as_bytes(), true, &mut out);
                     }
                     Repl::Callable(func) => {
                         let mut py_spans = spans.clone();
@@ -2285,18 +2353,37 @@ pub(crate) fn substitute(
                                 result.get_type()
                             ))
                         })?;
-                        out.push_str(piece);
+                        out.extend_from_slice(piece.as_bytes());
+                        if !ascii {
+                            chars_prev += s[prev..se].chars().count();
+                        }
                     }
                 }
-                chars_prev += s[prev..se].chars().count();
                 prev = se;
                 pending = advance_after(&spans, &mut scan).or(pending);
                 n += 1;
             }
-            out.push_str(&s[prev..]);
-            Ok((text_result(py, &out, mapped)?.into_any().unbind(), n))
+            out.extend_from_slice(&s.as_bytes()[prev..]);
+            // Every piece is a whole `str` slice, a template literal or a
+            // callable's `str`, so `out` is valid UTF-8.
+            let out = std::str::from_utf8(&out).expect("every piece of `out` is UTF-8");
+            Ok((text_result(py, out, mapped)?.into_any().unbind(), n))
         }
         (Hay::Bytes(b), Inner::Bytes(engine)) => {
+            if let Some(lit) = &literal {
+                let id = reg.id;
+                let (out, n) = maybe_detach(py, b.len(), || {
+                    with_bytes_engine(engine, id, |engine, _| {
+                        replace_literal(
+                            b,
+                            engine.find_iter(b).map(|m| (m.start(), m.end())),
+                            lit,
+                            count,
+                        )
+                    })
+                });
+                return Ok((PyBytes::new(py, &out).into_any().unbind(), n));
+            }
             let names = reg.names.clone();
             let retry = reg.retry_engine().map(Arc::as_ref);
             let mut out = Vec::new();
@@ -2360,6 +2447,27 @@ pub(crate) fn substitute(
         }
         _ => unreachable!(),
     }
+}
+
+/// `hay` with up to `count` (0 = all) of the non-overlapping, non-empty
+/// match `spans` replaced by `lit`, and the number replaced.
+fn replace_literal(
+    hay: &[u8],
+    spans: impl Iterator<Item = (usize, usize)>,
+    lit: &[u8],
+    count: usize,
+) -> (Vec<u8>, usize) {
+    let mut out = Vec::with_capacity(hay.len());
+    let mut prev = 0;
+    let mut n = 0;
+    for (start, end) in spans.take(if count == 0 { usize::MAX } else { count }) {
+        out.extend_from_slice(&hay[prev..start]);
+        out.extend_from_slice(lit);
+        prev = end;
+        n += 1;
+    }
+    out.extend_from_slice(&hay[prev..]);
+    (out, n)
 }
 
 fn template_error(
