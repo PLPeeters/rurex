@@ -572,11 +572,6 @@ impl Match {
 }
 
 impl Match {
-    /// Start of group 0 in Python units (internal use).
-    pub(crate) fn start0(&self) -> isize {
-        self.spans_py[0].map_or(-1, |(s, _)| s as isize)
-    }
-
     /// Resolve an optional group argument: None means group 0.
     fn group_arg(&self, py: Python<'_>, group: Option<Py<PyAny>>) -> PyResult<usize> {
         match group {
