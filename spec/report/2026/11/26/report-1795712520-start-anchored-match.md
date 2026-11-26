@@ -100,9 +100,10 @@ at the first, so its second conformance command was run by hand.
   Resolved by ADR-0027: ASCII `str` takes no walk, and conversion counts
   from the window start; the non-ASCII `pos` walk itself stays and is
   recorded as open in `report-1795714579-o1-window-ascii.md`.
-- [open] `Match.pos` returns the `pos` argument unclamped; `re` returns
+- [acted] `Match.pos` returns the `pos` argument unclamped; `re` returns
   the clamped value (`compile("a").match("a", 5).pos` is 1 in `re`).
-  Existed before this work.
+  Existed before this work. `Match.pos` is now the clamped window start,
+  as in `re`; see `report-1795723164-match-endpos-o1.md`.
 
 ### Tooling/process
 
