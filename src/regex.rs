@@ -11,7 +11,9 @@ use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::marker::Ungil;
 use pyo3::prelude::*;
 use pyo3::types::PyGenericAlias;
-use pyo3::types::{PyAny, PyBytes, PyDict, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{
+    PyAny, PyBytes, PyDict, PyList, PyMemoryView, PySlice, PyString, PyTuple, PyType,
+};
 use regex_automata::{Anchored, Input, MatchKind, meta, util::captures::Captures, util::syntax};
 
 use crate::error;
@@ -546,6 +548,19 @@ fn py_handle(slf: &PyRef<'_, Regex>, py: Python<'_>) -> Py<Regex> {
         .unbind()
 }
 
+/// The `TypeError` `re` raises for an object that is not a buffer (or
+/// whose buffer is gone, like a released memoryview).
+fn not_bytes_like(obj: &Bound<'_, PyAny>) -> PyErr {
+    let type_name = obj
+        .get_type()
+        .name()
+        .map_or_else(|_| "?".to_string(), |n| n.to_string());
+    PyTypeError::new_err(format!(
+        "expected string or bytes-like object, got '{}'",
+        type_name
+    ))
+}
+
 /// Copy a bytes-like object (bytearray, memoryview, array, ...) to
 /// fresh `bytes` via `builtins.bytes` — CPython's own buffer-protocol
 /// conversion, so contiguity and type errors come out exactly as in
@@ -560,31 +575,50 @@ pub(crate) fn bytes_like<'py>(
     // "supports the buffer protocol" check (and, unlike a raw buffer
     // export, it is available under the abi3 build).
     let mv = py.import("builtins")?.getattr("memoryview")?;
-    mv.call1((obj,)).map_err(|_| {
-        let type_name = obj
-            .get_type()
-            .name()
-            .map_or_else(|_| "?".to_string(), |n| n.to_string());
-        PyTypeError::new_err(format!(
-            "expected string or bytes-like object, got '{}'",
-            type_name
-        ))
-    })?;
+    mv.call1((obj,)).map_err(|_| not_bytes_like(obj))?;
     drop(mv);
     let converter = py.import("builtins")?.getattr("bytes")?;
-    let owned = converter.call1((obj,)).map_err(|_| {
-        let type_name = obj
-            .get_type()
-            .name()
-            .map_or_else(|_| "?".to_string(), |n| n.to_string());
-        PyTypeError::new_err(format!(
-            "expected string or bytes-like object, got '{}'",
-            type_name
-        ))
-    })?;
+    let owned = converter.call1((obj,)).map_err(|_| not_bytes_like(obj))?;
     owned
         .cast_into::<PyBytes>()
         .map_err(|_| PyTypeError::new_err("expected string or bytes-like object"))
+}
+
+/// Copy bytes `start..end` of a bytes-like object (bytearray, memoryview,
+/// array, ...) to fresh `bytes`, reading only that range through the
+/// buffer protocol instead of converting the whole object first.
+///
+/// The object is a live buffer, so the range is clamped to its length at
+/// the time of the call, as Python slicing does (an empty piece when it
+/// shrank below `start`). Offsets count bytes whatever the item format.
+/// A view with a flat byte layout is sliced as bytes; any other layout (a
+/// strided memoryview) is flattened whole, because a byte offset cannot be
+/// mapped into it, which is the only case that still costs the object's
+/// size.
+/// The memoryview goes through `PyMemoryView_FromObject`, which the stable
+/// ABI exports; the raw `Py_buffer` calls need 3.11 and the abi3 wheel
+/// targets 3.10.
+pub(crate) fn bytes_like_slice<'py>(
+    py: Python<'py>,
+    obj: &Bound<'py, PyAny>,
+    start: usize,
+    end: usize,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let view = PyMemoryView::from(obj).map_err(|_| not_bytes_like(obj))?;
+    // `cast("B")` is the byte-wise view; it refuses what has no flat byte
+    // layout (a strided view, or an N-D view with a zero-length axis).
+    let Ok(flat) = view.call_method1("cast", ("B",)) else {
+        // `tobytes` flattens any layout in C order, like `bytes(view)`.
+        let whole = view.call_method0("tobytes")?.cast_into::<PyBytes>()?;
+        let data = whole.as_bytes();
+        let end = end.min(data.len());
+        return Ok(PyBytes::new(py, &data[start.min(end)..end]));
+    };
+    let range = PySlice::new(py, start as isize, end as isize, 1);
+    Ok(flat
+        .get_item(range)?
+        .call_method0("tobytes")?
+        .cast_into::<PyBytes>()?)
 }
 
 /// Owns the haystack source for one call: the original `str`/`bytes`
@@ -681,14 +715,7 @@ pub(crate) fn extract_hay<'py>(
             if obj.cast::<PyBytes>().is_ok() {
                 PyTypeError::new_err("cannot use a string pattern on a bytes-like object")
             } else {
-                let type_name = obj
-                    .get_type()
-                    .name()
-                    .map_or_else(|_| "?".to_string(), |n| n.to_string());
-                PyTypeError::new_err(format!(
-                    "expected string or bytes-like object, got '{}'",
-                    type_name
-                ))
+                not_bytes_like(obj)
             }
         })?;
         Ok(HayKeep::Text(s.clone(), None))

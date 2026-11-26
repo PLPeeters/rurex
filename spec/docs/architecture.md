@@ -143,7 +143,11 @@ stored program.
   or `PyBytes_FromStringAndSize` (byte indices) rather than a
   Python-level slice, and is clamped to the haystack first, because a
   bytes-like haystack can be resized between the match and a later
-  `group()` read. See
+  `group()` read. A bytes-like haystack (bytearray, memoryview, array)
+  is read through `bytes_like_slice`: a byte-wise memoryview slice
+  copies only the piece, so a group read costs the piece, not the
+  haystack. Only a strided memoryview, which has no byte layout to
+  slice, is still flattened whole. See
   [adr/0016-per-match-object-cost.md](adr/0016-per-match-object-cost.md).
 - `count` is the counting shape of the same whole-scan path: one Rust
   pass with `find_at` (group 0 only), no `Match`, no capture group and
