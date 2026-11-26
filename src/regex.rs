@@ -1,6 +1,7 @@
 //! The `Regex` type: a compile-once wrapper over the engine, plus the
 //! lazy `FindIter` returned by `finditer`.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -78,6 +79,70 @@ pub struct Regex {
     id: u64,
 }
 
+/// Build a Python `str` from a UTF-8 slice, restoring lone surrogates.
+///
+/// The engine matches UTF-8, so a lone surrogate in a `str` haystack is
+/// matched through a private-use stand-in (see `utf8::SURROGATE_BASE`).
+/// Results must be the text the user gave us, not the stand-in, so any
+/// slice that contains the stand-in's UTF-8 prefix is rebuilt with the
+/// surrogates restored (see `utf8::push_restored`). Slices without a
+/// stand-in take the plain `PyString::new` path; the scan is a `memmem`
+/// over the slice, which is short for a match.
+fn text_result<'py>(py: Python<'py>, s: &str, mapped: bool) -> PyResult<Bound<'py, PyString>> {
+    if !mapped || memchr::memmem::find(s.as_bytes(), b"\xF3\xB0").is_none() {
+        return Ok(PyString::new(py, s));
+    }
+    let mut buf = Vec::with_capacity(s.len());
+    crate::utf8::push_restored(&mut buf, s.as_bytes());
+    decode_surrogatepass(py, &buf)
+}
+
+/// Decode "surrogate-pass" UTF-8 (a lone surrogate written as its own
+/// three-byte sequence) into a `str`, one code point at a time: unlike a
+/// UTF-16 round trip, an adjacent high and low surrogate stay two code
+/// points. On valid UTF-8 this costs the same as `PyString::new`.
+fn decode_surrogatepass<'py>(py: Python<'py>, bytes: &[u8]) -> PyResult<Bound<'py, PyString>> {
+    let ptr = unsafe {
+        pyo3::ffi::PyUnicode_DecodeUTF8(
+            bytes.as_ptr() as *const std::os::raw::c_char,
+            bytes.len() as pyo3::ffi::Py_ssize_t,
+            c"surrogatepass".as_ptr(),
+        )
+    };
+    if ptr.is_null() {
+        return Err(PyErr::fetch(py));
+    }
+    unsafe { Bound::<PyAny>::from_owned_ptr(py, ptr) }
+        .cast_into::<PyString>()
+        .map_err(PyErr::from)
+}
+
+/// The "surrogate-pass" UTF-8 of a `str`: its plain UTF-8 when that
+/// exists (borrowed), else, for a string with lone surrogates, a copy
+/// with each surrogate as its own three-byte sequence.
+fn str_surrogatepass<'a>(s: &'a Bound<'_, PyString>) -> PyResult<Cow<'a, [u8]>> {
+    match s.to_str() {
+        Ok(v) => Ok(Cow::Borrowed(v.as_bytes())),
+        Err(_) => {
+            // The C API, not `s.encode`: a `str` subclass may override
+            // the method.
+            let ptr = unsafe {
+                pyo3::ffi::PyUnicode_AsEncodedString(
+                    s.as_ptr(),
+                    c"utf-8".as_ptr(),
+                    c"surrogatepass".as_ptr(),
+                )
+            };
+            if ptr.is_null() {
+                return Err(PyErr::fetch(s.py()));
+            }
+            let encoded =
+                unsafe { Bound::<PyAny>::from_owned_ptr(s.py(), ptr) }.cast_into::<PyBytes>()?;
+            Ok(Cow::Owned(encoded.as_bytes().to_vec()))
+        }
+    }
+}
+
 /// Rewrite engine byte spans to Python character offsets in place.
 ///
 /// `ascii` means the haystack's UTF-8 is all-ASCII, so byte offsets
@@ -93,53 +158,6 @@ pub struct Regex {
 /// only the characters between the previous match and this one instead
 /// of walking the whole haystack again on every step. Every span
 /// offset must be at or after `start.0`.
-/// Build a Python `str` from a UTF-8 slice, restoring lone surrogates.
-///
-/// The engine matches UTF-8, so a lone surrogate in a `str` haystack is
-/// matched through a private-use stand-in (see `utf8::SURROGATE_BASE`).
-/// Results must be the text the user gave us, not the stand-in, so any
-/// slice that contains the stand-in's UTF-8 prefix is rebuilt from its
-/// code points with the surrogates restored (`surrogatepass` keeps them
-/// alive in the resulting `str`). Slices without a stand-in take the
-/// plain `PyString::new` path; the scan is a `memmem` over the slice,
-/// which is short for a match.
-fn text_result<'py>(py: Python<'py>, s: &str, mapped: bool) -> PyResult<Bound<'py, PyString>> {
-    if !mapped || memchr::memmem::find(s.as_bytes(), b"\xF3\xB0").is_none() {
-        return Ok(PyString::new(py, s));
-    }
-    let mut units: Vec<u16> = Vec::with_capacity(s.len());
-    for c in s.chars() {
-        let cp = c as u32;
-        if crate::utf8::in_stand_in_block(cp) {
-            units.push((0xD800 + (cp - crate::utf8::SURROGATE_BASE)) as u16);
-        } else if cp > 0xFFFF {
-            let v = cp - 0x1_0000;
-            units.push(0xD800 + (v >> 10) as u16);
-            units.push(0xDC00 + (v & 0x3FF) as u16);
-        } else {
-            units.push(cp as u16);
-        }
-    }
-    let mut buf: Vec<u8> = Vec::with_capacity(units.len() * 2);
-    for unit in units {
-        buf.extend_from_slice(&unit.to_ne_bytes());
-    }
-    let ptr = unsafe {
-        pyo3::ffi::PyUnicode_DecodeUTF16(
-            buf.as_ptr() as *const std::os::raw::c_char,
-            buf.len() as pyo3::ffi::Py_ssize_t,
-            c"surrogatepass".as_ptr(),
-            std::ptr::null_mut(),
-        )
-    };
-    if ptr.is_null() {
-        return Err(PyErr::fetch(py));
-    }
-    unsafe { Bound::<PyAny>::from_owned_ptr(py, ptr) }
-        .cast_into::<PyString>()
-        .map_err(PyErr::from)
-}
-
 fn to_py_spans(s: &str, ascii: bool, start: (usize, usize), spans: &mut [Option<(usize, usize)>]) {
     if ascii {
         return;
@@ -2248,12 +2266,13 @@ pub(crate) fn substitute(
         )
     } else {
         let s = repl
-            .extract::<&str>()
+            .cast::<PyString>()
             .map_err(|_| PyTypeError::new_err("repl must be str or callable, not bytes"))?;
+        let bytes = str_surrogatepass(s)?;
         Repl::Template(
-            s.as_bytes().to_vec(),
-            template::parse(s.as_bytes(), reg.groups, &names_map)
-                .map_err(|e| template_error(py, e, repl, s.as_bytes(), false))?,
+            bytes.to_vec(),
+            template::parse(&bytes, reg.groups, &names_map)
+                .map_err(|e| template_error(py, e, repl, &bytes, false))?,
         )
     };
 
@@ -2280,12 +2299,11 @@ pub(crate) fn substitute(
                             engine.find_iter(s).map(|m| (m.start(), m.end())),
                             lit,
                             count,
+                            mapped,
                         )
                     })
                 });
-                let out = std::str::from_utf8(&out)
-                    .expect("gaps are slices of a str and the literal is UTF-8");
-                return Ok((text_result(py, out, mapped)?.into_any().unbind(), n));
+                return Ok((decode_surrogatepass(py, &out)?.into_any().unbind(), n));
             }
             let names = reg.names.clone();
             let retry = reg.retry_engine().map(Arc::as_ref);
@@ -2312,10 +2330,10 @@ pub(crate) fn substitute(
                     break;
                 };
                 let (sb, se) = spans[0].expect("group 0 always matches");
-                out.extend_from_slice(&s.as_bytes()[prev..sb]);
+                push_gap(&mut out, &s.as_bytes()[prev..sb], mapped);
                 match &parsed {
                     Repl::Template(bytes, tpl) => {
-                        template::expand(tpl, bytes, &spans, s.as_bytes(), true, &mut out);
+                        template::expand(tpl, bytes, &spans, s.as_bytes(), true, mapped, &mut out);
                     }
                     Repl::Callable(func) => {
                         let mut py_spans = spans.clone();
@@ -2330,13 +2348,13 @@ pub(crate) fn substitute(
                             false,
                         );
                         let result = func.bind(py).call1((m,))?;
-                        let piece = result.extract::<&str>().map_err(|_| {
+                        let piece = result.cast::<PyString>().map_err(|_| {
                             PyTypeError::new_err(format!(
                                 "expected str instance, {} found",
                                 result.get_type()
                             ))
                         })?;
-                        out.extend_from_slice(piece.as_bytes());
+                        out.extend_from_slice(&str_surrogatepass(piece)?);
                         if !ascii {
                             chars_prev += s[prev..se].chars().count();
                         }
@@ -2346,11 +2364,8 @@ pub(crate) fn substitute(
                 pending = advance_after(&spans, &mut scan).or(pending);
                 n += 1;
             }
-            out.extend_from_slice(&s.as_bytes()[prev..]);
-            // Every piece is a whole `str` slice, a template literal or a
-            // callable's `str`, so `out` is valid UTF-8.
-            let out = std::str::from_utf8(&out).expect("every piece of `out` is UTF-8");
-            Ok((text_result(py, out, mapped)?.into_any().unbind(), n))
+            push_gap(&mut out, &s.as_bytes()[prev..], mapped);
+            Ok((decode_surrogatepass(py, &out)?.into_any().unbind(), n))
         }
         (Hay::Bytes(b), Inner::Bytes(engine)) => {
             if let Some(lit) = &literal {
@@ -2362,6 +2377,7 @@ pub(crate) fn substitute(
                             engine.find_iter(b).map(|m| (m.start(), m.end())),
                             lit,
                             count,
+                            false,
                         )
                     })
                 });
@@ -2394,7 +2410,7 @@ pub(crate) fn substitute(
                 out.extend_from_slice(&b[prev..sb]);
                 match &parsed {
                     Repl::Template(bytes, tpl) => {
-                        template::expand(tpl, bytes, &spans, b, false, &mut out);
+                        template::expand(tpl, bytes, &spans, b, false, false, &mut out);
                     }
                     Repl::Callable(func) => {
                         let m = Match::new(
@@ -2432,24 +2448,38 @@ pub(crate) fn substitute(
     }
 }
 
+/// Append a haystack piece to `out`, restoring surrogate stand-ins when
+/// the haystack was mapped. Replacement text never goes through this.
+#[inline]
+fn push_gap(out: &mut Vec<u8>, gap: &[u8], mapped: bool) {
+    if mapped {
+        crate::utf8::push_restored(out, gap);
+    } else {
+        out.extend_from_slice(gap);
+    }
+}
+
 /// `hay` with up to `count` (0 = all) of the non-overlapping, non-empty
-/// match `spans` replaced by `lit`, and the number replaced.
+/// match `spans` replaced by `lit`, and the number replaced. `mapped`
+/// marks a text haystack holding surrogate stand-ins, restored in the
+/// gaps (the result is then surrogate-pass UTF-8, see `push_restored`).
 fn replace_literal(
     hay: &[u8],
     spans: impl Iterator<Item = (usize, usize)>,
     lit: &[u8],
     count: usize,
+    mapped: bool,
 ) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(hay.len());
     let mut prev = 0;
     let mut n = 0;
     for (start, end) in spans.take(if count == 0 { usize::MAX } else { count }) {
-        out.extend_from_slice(&hay[prev..start]);
+        push_gap(&mut out, &hay[prev..start], mapped);
         out.extend_from_slice(lit);
         prev = end;
         n += 1;
     }
-    out.extend_from_slice(&hay[prev..]);
+    push_gap(&mut out, &hay[prev..], mapped);
     (out, n)
 }
 
@@ -2467,7 +2497,20 @@ fn template_error(
         let (l, c) = error::line_col_bytes(template_bytes, e.pos);
         (Some(e.pos), Some(l), Some(c))
     } else {
-        let text = String::from_utf8_lossy(template_bytes).into_owned();
+        // A surrogate is three bytes (ED A0..BF xx) but one character
+        // in `re`'s positions; a same-length stand-in makes the bytes
+        // valid UTF-8 so offsets still map to characters.
+        let mut bytes = template_bytes.to_vec();
+        let mut i = 0;
+        while i + 2 < bytes.len() {
+            if bytes[i] == 0xED && bytes[i + 1] >= 0xA0 {
+                bytes[i..i + 3].copy_from_slice(&[0xEF, 0xBF, 0xBD]);
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        let text = String::from_utf8(bytes).expect("a str's surrogate-pass UTF-8 is valid");
         let p = error::byte_offset_to_char(&text, e.pos);
         let (l, c) = error::line_col_text(&text, p);
         (Some(p), Some(l), Some(c))
