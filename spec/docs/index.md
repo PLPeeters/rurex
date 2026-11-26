@@ -117,6 +117,9 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   start-anchored engine instead of searching and filtering, so a miss
   stops at the start position; a scanner miss ends the scanner, as in
   CPython.
+- [adr/0027-window-conversion.md](adr/0027-window-conversion.md) —
+  one `pos`/`endpos` window helper for every text method: O(1) on ASCII
+  `str`, and offset conversion counted from the window start.
 
 Workflow files (task/report/ADR lifecycle, session workflow) live in
 `spec/skills/`.
