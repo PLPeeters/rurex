@@ -90,13 +90,16 @@ at the first, so its second conformance command was run by hand.
   this, with its own ADR. The
   strict xfail `non-ascii (cold)` in `tests/test_match_anchored.py`
   fails on XPASS once it is fixed; remove the marker then.
-- [open] `window_bytes` walks characters to max(`pos`, `endpos`) for a
+- [acted] `window_bytes` walks characters to max(`pos`, `endpos`) for a
   non-ASCII `str` in `match`, `search`, `fullmatch`, `findall`,
   `finditer` and `count`, so an explicit `endpos` at or past the end
   walks the whole string; `to_py_spans` converts from offset 0 in
   `search`/`match`. Only the ASCII `match` path skips the walk. A loop
   of `match(s, pos)` or `search(s, pos)` on non-ASCII text stays
   quadratic, warm or cold. A later window-conversion change owns this.
+  Resolved by ADR-0027: ASCII `str` takes no walk, and conversion counts
+  from the window start; the non-ASCII `pos` walk itself stays and is
+  recorded as open in `report-1795714579-o1-window-ascii.md`.
 - [open] `Match.pos` returns the `pos` argument unclamped; `re` returns
   the clamped value (`compile("a").match("a", 5).pos` is 1 in `re`).
   Existed before this work.
