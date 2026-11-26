@@ -201,6 +201,13 @@ INTERPRETER_VERSIONS = {
         "the test loops over it. Other typecodes are covered by "
         "tests/test_buffers.py::test_empty_array_haystack",
     ),
+    "ReTests.test_bug_40736": (
+        (3, 11),
+        None,
+        "the TypeError names the argument's type (\"got 'int'\") only from "
+        "Python 3.11; rurex words it like the running interpreter's `re` "
+        "(tests/test_buffers.py::test_error_parity_unchanged compares them)",
+    ),
     "ImplementationTest.test_deprecated_modules": (
         (3, 11),
         (3, 15),

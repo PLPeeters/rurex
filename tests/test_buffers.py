@@ -96,7 +96,11 @@ def test_iteration_snapshots_bytes_like():
 def test_error_parity_unchanged():
     with pytest.raises(TypeError, match="cannot use a bytes pattern"):
         rurex.search(b"a", "s")
-    with pytest.raises(TypeError, match="got 'int'"):
+    with pytest.raises(TypeError) as theirs:
+        stdre.search(b"a", 5)
+    with pytest.raises(TypeError) as ours:
         rurex.search(b"a", 5)
+    # `re` names the type ("got 'int'") from 3.11 on, not on 3.10.
+    assert str(ours.value) == str(theirs.value)
     with pytest.raises(TypeError, match="repl must be bytes or callable"):
         rurex.sub(b"a", "x", b"a")

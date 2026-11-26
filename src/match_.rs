@@ -213,29 +213,20 @@ impl Match {
         };
         let s = self.string.bind(py);
         if self.bytes_mode {
-            if let Ok(b) = s.cast_exact::<PyBytes>() {
+            // A `bytes` (or subclass) haystack is borrowed; any other
+            // bytes-like `string` (bytearray, memoryview, array, ...) is
+            // read through the buffer protocol, copying only the piece.
+            // Either way the piece is plain `bytes`, like `re.Match.group`.
+            if let Ok(b) = s.cast::<PyBytes>() {
                 let data = b.as_bytes();
                 let (start, end) = clamp_span(start, end, data.len());
-                return Ok(Some(if start == 0 && end == data.len() {
-                    b.clone().into_any()
-                } else {
-                    PyBytes::new(py, &data[start..end]).into_any()
-                }));
+                if start == 0 && end == data.len() && s.cast_exact::<PyBytes>().is_ok() {
+                    return Ok(Some(b.clone().into_any()));
+                }
+                return Ok(Some(PyBytes::new(py, &data[start..end]).into_any()));
             }
-            // A `bytes` subclass or a bytes-like `string` (bytearray,
-            // memoryview, array, ...): the piece is plain `bytes`, like
-            // `re.Match.group`. A bytes-like object must be converted
-            // first, because indexing it with a slice is item-wise, not
-            // byte-wise.
-            let whole = if let Ok(b) = s.cast::<PyBytes>() {
-                b.clone()
-            } else {
-                crate::regex::bytes_like(py, &s.clone().into_any())
-                    .map_err(|_| PyTypeError::new_err("invalid piece"))?
-            };
-            let data = whole.as_bytes();
-            let (start, end) = clamp_span(start, end, data.len());
-            return Ok(Some(PyBytes::new(py, &data[start..end]).into_any()));
+            return crate::regex::bytes_like_slice(py, s, start, end)
+                .map(|piece| Some(piece.into_any()));
         }
         let text = s
             .cast::<PyString>()

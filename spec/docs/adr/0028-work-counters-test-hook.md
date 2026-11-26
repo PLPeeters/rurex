@@ -1,7 +1,7 @@
 # Work counters behind a Cargo feature replace wall-clock cost tests
 
 Date: 2026-12-06
-Status: accepted
+Status: accepted (revised 2026-12-07: added the `copied` counter)
 
 ## Context
 
@@ -22,18 +22,21 @@ not report them.
 ## Decision
 
 1. **A `counters` Cargo feature, off by default.** With it, `src/counters.rs`
-   keeps four thread-local counts and the extension gains a private
+   keeps five thread-local counts and the extension gains a private
    `rurex._counters()` that returns them as a dict and resets them:
    `walked` (characters walked to map `pos`/`endpos` or spans to byte
    offsets), `transcoded` (characters transcoded to UTF-8), `anchored`
    (calls into the start-anchored engine), `searched` (single-step capture
    calls: `search`, `fullmatch`, `finditer` and scanner steps, and the
-   per-match steps of `split` and a callable `sub`). Without the
+   per-match steps of `split` and a callable `sub`), `copied` (bytes
+   copied out of a bytes-like haystack by `Match` reads). Without the
    feature `counters::add` is an empty inline function and `_counters`
    does not exist.
 2. **Tests assert counts.** Each former timing test asserts exact or
    tightly bounded counts that separate the fixed behaviour from the
-   regression: a miss has `anchored == 1`, `searched == 0`, `walked == 0`;
+   regression: a `Match` read over a bytes-like haystack has
+   `copied` equal to the sum of the piece lengths, not the haystack size;
+   a miss has `anchored == 1`, `searched == 0`, `walked == 0`;
    a lexer loop over n positions has `anchored == n`; an ASCII `pos` near
    the end does the same work as `pos=0`; a `search` loop has one
    `searched` call per step and `walked == 0`. The cold non-ASCII

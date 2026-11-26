@@ -21,6 +21,9 @@ pub(crate) enum Counter {
     /// `finditer` and scanner steps, and the per-match steps of `split`
     /// and a callable `sub`.
     Searched,
+    /// Bytes copied out of a bytes-like haystack (bytearray, memoryview,
+    /// array, ...) by `Match` reads.
+    Copied,
 }
 
 #[cfg(feature = "counters")]
@@ -33,7 +36,7 @@ mod on {
     use super::Counter;
 
     thread_local! {
-        static COUNTS: Cell<[u64; 4]> = const { Cell::new([0; 4]) };
+        static COUNTS: Cell<[u64; 5]> = const { Cell::new([0; 5]) };
     }
 
     #[inline]
@@ -55,6 +58,7 @@ mod on {
         out.set_item("transcoded", all[Counter::Transcoded as usize])?;
         out.set_item("anchored", all[Counter::Anchored as usize])?;
         out.set_item("searched", all[Counter::Searched as usize])?;
+        out.set_item("copied", all[Counter::Copied as usize])?;
         Ok(out)
     }
 }

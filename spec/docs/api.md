@@ -193,7 +193,10 @@ escapes, which under the ASCII default mean the raw byte).
 Haystacks and `repl` accept any bytes-like object (`bytearray`,
 `memoryview`, `array.array`, `bytes` subclasses), like `re`;
 `Match.string` keeps the original object and `group()` returns plain
-`bytes`. One-shot methods copy such inputs once per call; `finditer`
+`bytes`. `Match` reads (`group`, `groups`, `groupdict`, `m[...]`,
+`expand`) copy only the slice they return and see the object's current
+contents, clamped to its current length, as `re` does. One-shot methods
+copy such inputs once per call; `finditer`
 and `scanner` copy once at creation — iteration sees a snapshot, so
 unlike `re` (which locks the buffer and raises `BufferError` on
 resize during iteration), mutation is simply invisible to the
@@ -250,7 +253,10 @@ CPPython quirk is preserved: an unknown name in `\g<name>` raises
 
 Error messages and positions follow the Python 3.13+ `re` wording
 on every interpreter version rurex supports (including the
-3.11+ rule that global inline flags must lead the pattern).
+3.11+ rule that global inline flags must lead the pattern). The one
+exception is the `TypeError` for a haystack that is not a buffer
+(`expected string or bytes-like object`): like `re`, it appends
+`, got '<type>'` only from Python 3.11.
 
 `rurex.error` subclasses `Exception` like `re.error` and carries the
 same attribute set: `msg` (short reason), `pattern` (the pattern that
