@@ -85,13 +85,18 @@ stored program.
   `regex` crate, same source and flags) for the match starting exactly
   at the window start, with the text before `pos` still visible to
   `^`/`\b`, so a miss costs what the pattern needs to fail there rather
-  than a scan to the next match. ASCII `str` and `bytes` take `pos`
-  as the byte offset directly. A non-ASCII `str` still pays, per
-  `match`/`prefixmatch` call, an O(max(`pos`, `endpos`)) character walk
-  and an offset conversion from the text start, plus the whole-text
-  transcode when cold; the scanner converts offsets incrementally and
-  does not pay the walk
+  than a scan to the next match
   ([adr/0021-start-anchored-match.md](adr/0021-start-anchored-match.md)).
+- `pos`/`endpos` become byte bounds in one place (`text_window`) for
+  `search`, `match`, `fullmatch`, `findall`, `finditer`, `count` and the
+  scanners. ASCII `str` and `bytes` take the clamped indices as byte
+  offsets directly, so a call costs the same at any `pos`. A non-ASCII
+  `str` walks characters to the farther of the two bounds and reports the
+  character index of the window start; span conversion counts from
+  there, never from the text start. That walk is still O(max(`pos`,
+  `endpos`)) per call, and a cold string also pays the whole-text
+  transcode; the scanner and `finditer` convert incrementally
+  ([adr/0022-window-conversion.md](adr/0022-window-conversion.md)).
 - `sub`/`subn` take a whole-scan literal path when the parsed template
   has no group reference and the pattern cannot match empty text: one
   `find_iter` scan (spans only, no captures) appends each gap and the
@@ -156,7 +161,8 @@ stored program.
   per match: `Match.endpos` for `endpos=None` resolves lazily on
   first read (counting characters is O(n) in the text), capture
   names are shared `Arc` data, and `pos`/`endpos` window conversion
-  walks the text at most once, only as far as the indices given.
+  walks nothing for ASCII `str` or `bytes`, and at most once, only as
+  far as the indices given, for other `str`.
 - Byte-to-character span conversion runs per returned `Match`, so it
   is in place: the group spans the engine filled are rewritten with a
   single sorted-offset walk into a stack buffer (heap only above 16

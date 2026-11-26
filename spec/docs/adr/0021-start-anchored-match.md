@@ -1,7 +1,7 @@
 # Start-anchored `match`: an anchored engine, not a search plus a filter
 
 Date: 2026-11-26
-Status: accepted
+Status: accepted (the non-ASCII window-conversion cost under Consequences was reduced by ADR-0022)
 
 ## Context
 
