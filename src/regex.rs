@@ -763,6 +763,17 @@ fn borrow_buffer(obj: &Bound<'_, PyAny>) -> Option<(PyUntypedBuffer, bool)> {
     Some((buf, immutable))
 }
 
+/// The text `re` returns when the prefilter proves that nothing matched:
+/// an exact `str` itself, a plain copy of a subclass instance (it is
+/// copied, not converted, so no overridden method runs).
+fn unmatched_text<'py>(py: Python<'py>, string: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let ptr = unsafe { pyo3::ffi::PyUnicode_FromObject(string.as_ptr()) };
+    if ptr.is_null() {
+        return Err(PyErr::fetch(py));
+    }
+    Ok(unsafe { Bound::from_owned_ptr(py, ptr) })
+}
+
 /// The haystack of a one-shot call. A bytes-like input is read in place
 /// for the duration of the call, as `re` does, except under the abi3
 /// build, whose 3.10 floor has no `Py_buffer` (ADR-0005): it copies.
@@ -1360,10 +1371,9 @@ impl Regex {
         let mut items: Vec<Bound<'_, PyAny>> = Vec::new();
         let mut keep = extract_hay(bytes_mode, string)?;
         let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
-            // Nothing matched: `re` returns the haystack itself. Only an
-            // exact, compact `str` gets here (a subclass is not compact,
-            // so the prefilter never sees it).
-            return PyList::new(py, [string.clone()]);
+            // Nothing matched: `re` returns the haystack itself. Only a
+            // `str` gets here, since only a cold `str` is prefiltered.
+            return PyList::new(py, [unmatched_text(py, string)?]);
         };
         match (hay, &slf.inner) {
             (Hay::Text(s, mapped), Inner::Text(engine)) => {
@@ -2371,7 +2381,7 @@ pub(crate) fn substitute(
     let ascii = crate::utf8::is_ascii_obj(string);
     let Some(hay) = keep.hay_with(reg.cold().as_ref(), reg.stand_in)? else {
         // Nothing matched: the haystack itself, as in `split_from`.
-        return Ok((string.clone().unbind(), 0));
+        return Ok((unmatched_text(py, string)?.unbind(), 0));
     };
     // Every match becomes the same text, and no match is empty, so the
     // matches are just the engine's non-overlapping spans: no captures,

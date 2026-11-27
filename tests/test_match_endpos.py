@@ -45,10 +45,7 @@ class BytesSub(bytes):
 def _haystacks():
     for text in TEXTS:
         yield text
-        # A subclass holding a lone surrogate cannot be searched at all
-        # (a separate, pre-existing `UnicodeEncodeError`).
-        if not any("\ud800" <= ch <= "\udfff" for ch in text):
-            yield StrSub(text)
+        yield StrSub(text)
     yield LyingLen("abc")
 
 

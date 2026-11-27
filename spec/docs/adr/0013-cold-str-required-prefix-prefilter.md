@@ -3,7 +3,8 @@
 Date: 2026-10-18
 Status: accepted (prefilter derivation timing revised by ADR-0015:
 computed on the first cold transcode, not at compile time; extended to
-`split`/`sub`/`subn` after the original change)
+`split`/`sub`/`subn` after the original change; `str` subclasses reach
+the prefilter since ADR-0030)
 
 ## Context
 
@@ -64,9 +65,9 @@ conservative: a false "impossible" answer would silently drop matches.
    `(string, 0)`, where the string is the haystack itself, as `re`
    returns it for an exact `str`. `sub`/`subn` still parse `repl`
    first, so an invalid template raises as before, and a callable
-   `repl` is not called. A `str` subclass instance is not compact, so
-   it never reaches the prefilter and takes the transcode path for
-   every method (its result is a plain `str` copy, as in `re`).
+   `repl` is not called. (This ADR first excluded `str` subclass
+   instances, which are not compact; ADR-0030 reads them like a compact
+   string, and their no-match answer is a plain `str` copy, as in `re`.)
 
 ## Consequences
 

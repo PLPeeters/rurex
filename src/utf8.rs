@@ -51,6 +51,14 @@
 //!   warm UTF-8 cache must equal `PyUnicode_AsUTF8AndSize`'s bytes,
 //!   and a UCS-2 string's units must match its code points.
 //!
+//! A `str` subclass instance is not compact: its UCS data lives in a
+//! separate allocation behind the `data` pointer that `PyUnicodeObject`
+//! appends to `PyCompactUnicodeObject`, and its `utf8` cache is the same
+//! field as a compact string's. The validation also builds subclass
+//! instances of every width and checks the `data` pointer and the cache
+//! against their text, so a subclass is read exactly like a compact
+//! string (ADR-0030).
+//!
 //! If detection or validation fails, `layout` yields `None` and every
 //! str haystack takes `to_cow` — CPython's encoder, exactly the
 //! pre-optimization behaviour. The fast path is never entered on an
@@ -65,11 +73,11 @@
 
 use pyo3::exceptions::PyUnicodeEncodeError;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyAny, PyString};
 
 use crate::prefilter::Cold;
 use std::slice;
-use std::sync::OnceLock;
 
 #[cfg(target_arch = "x86_64")]
 mod simd;
@@ -112,6 +120,10 @@ pub(crate) struct Layout {
     pub data_ascii: usize,
     /// UCS data start for compact non-ASCII strings.
     pub data_nonascii: usize,
+    /// `void *data` of a non-compact string (a `str` subclass
+    /// instance), the field `PyUnicodeObject` appends to
+    /// `PyCompactUnicodeObject`: where compact non-ASCII data begins.
+    pub data_ptr: usize,
     /// Extra bits before the `state` bitfields: 0 on a GIL build, 6
     /// on a free-threaded one (see `state_bits`).
     pub state_shift: u32,
@@ -154,6 +166,7 @@ impl Layout {
             utf8: length + 32 + extra,
             data_ascii: length + 24 + extra,
             data_nonascii: length + 40 + 2 * extra,
+            data_ptr: length + 40 + 2 * extra,
             state_shift,
         }
     }
@@ -265,13 +278,82 @@ fn validate(py: Python<'_>, l: &Layout) -> bool {
         return false;
     }
 
+    validate_non_compact(py, l)
+}
+
+/// Prove the non-compact reads: a `str` subclass instance of every
+/// width keeps its units behind `data_ptr` and fills the same `utf8`
+/// cache as a compact string.
+fn validate_non_compact(py: Python<'_>, l: &Layout) -> bool {
+    let Ok(cls) = py.eval(c"type('_Sub', (str,), {})", None, None) else {
+        return false;
+    };
+    // (text, kind): ASCII, UCS-1, UCS-2 and UCS-4 storage.
+    for (text, kind) in [("abcde", 1), ("héllo", 1), ("مرحبا", 2), ("😀a😁", 4)] {
+        let Ok(obj) = cls.call1((text,)) else {
+            return false;
+        };
+        let p = obj.as_ptr() as *const u8;
+        let state = read_u32(p, l.state);
+        let units: Vec<u32> = text.chars().map(|c| c as u32).collect();
+        if l.compact(state)
+            || l.kind(state) != kind
+            || l.ascii(state) != text.is_ascii()
+            || read_usize(p, l.length) != units.len()
+        {
+            return false;
+        }
+        let data = read_ptr(p, l.data_ptr);
+        if data.is_null() {
+            return false;
+        }
+        let same = unsafe {
+            match kind {
+                1 => slice::from_raw_parts(data, units.len())
+                    .iter()
+                    .map(|&u| u as u32)
+                    .eq(units.iter().copied()),
+                2 => slice::from_raw_parts(data as *const u16, units.len())
+                    .iter()
+                    .map(|&u| u as u32)
+                    .eq(units.iter().copied()),
+                _ => slice::from_raw_parts(data as *const u32, units.len()) == units,
+            }
+        };
+        if !same {
+            return false;
+        }
+        // The cache of a non-ASCII subclass instance: same fields, same
+        // contract as a compact string's.
+        if !text.is_ascii() {
+            let Ok(bound) = obj.cast::<PyString>() else {
+                return false;
+            };
+            if bound.to_str().is_err() {
+                return false;
+            }
+            let cached_len = read_usize(p, l.utf8_length);
+            let cached_ptr = read_ptr(p, l.utf8);
+            if cached_len != text.len()
+                || cached_ptr.is_null()
+                || unsafe { slice::from_raw_parts(cached_ptr, cached_len) } != text.as_bytes()
+            {
+                return false;
+            }
+        }
+    }
     true
 }
 
 /// The validated layout for this process, or `None` (fast paths off).
 pub(crate) fn layout(py: Python<'_>) -> Option<&'static Layout> {
-    static LAYOUT: OnceLock<Option<Layout>> = OnceLock::new();
-    LAYOUT.get_or_init(|| detect(py)).as_ref()
+    // `detect` builds a class, which allocates GC-tracked objects. On a
+    // free-threaded build that can trigger a stop-the-world collection,
+    // which waits for every attached thread, so a thread blocked in a
+    // plain `OnceLock` while attached would deadlock it. `PyOnceLock`
+    // detaches while it waits.
+    static LAYOUT: PyOnceLock<Option<Layout>> = PyOnceLock::new();
+    LAYOUT.get_or_init(py, || detect(py)).as_ref()
 }
 
 /// A reusable output buffer. The transcoder writes into it and the
@@ -376,7 +458,8 @@ enum Stored {
     Utf8(&'static str),
     /// UCS data ready to transcode.
     Transcode(Kind, usize, *const u8),
-    /// Layout mismatch for this object (non-compact legacy string).
+    /// An object whose storage cannot be read from the validated layout
+    /// (an unready pre-3.12 legacy string, or a kind CPython never writes).
     Unknown,
 }
 
@@ -385,17 +468,29 @@ enum Stored {
 fn inspect<'py>(bound: &Bound<'py, PyString>, l: &Layout) -> Stored {
     let p = bound.as_ptr() as *const u8;
     let state = read_u32(p, l.state);
-    if !l.compact(state) {
-        return Stored::Unknown;
-    }
     let len = read_usize(p, l.length);
-    if l.ascii(state) {
-        // Compact ASCII: one byte per char, valid UTF-8 by
-        // construction.
-        let bytes = unsafe { slice::from_raw_parts(p.add(l.data_ascii), len) };
+    let ascii = l.ascii(state);
+    // A compact string holds its UCS data inline. A non-compact one (a
+    // `str` subclass instance, or a pre-3.12 legacy string) holds it
+    // behind a pointer, which a legacy string that was never readied
+    // leaves null.
+    let data = if !l.compact(state) {
+        let data = read_ptr(p, l.data_ptr);
+        if data.is_null() {
+            return Stored::Unknown;
+        }
+        data
+    } else if ascii {
+        unsafe { p.add(l.data_ascii) }
+    } else {
+        unsafe { p.add(l.data_nonascii) }
+    };
+    if ascii {
+        // ASCII: one byte per char, valid UTF-8 by construction.
+        let bytes = unsafe { slice::from_raw_parts(data, len) };
         return Stored::Utf8(unsafe { std::str::from_utf8_unchecked(bytes) });
     }
-    // Compact non-ASCII: is CPython's UTF-8 cache warm?
+    // Non-ASCII: is CPython's UTF-8 cache warm?
     let cached = unsafe {
         (p.add(l.utf8) as *const std::sync::atomic::AtomicPtr<u8>)
             .as_ref()
@@ -415,10 +510,11 @@ fn inspect<'py>(bound: &Bound<'py, PyString>, l: &Layout) -> Stored {
         // Not a kind CPython produces: take the slow, safe route.
         _ => return Stored::Unknown,
     };
-    Stored::Transcode(kind, len, unsafe { p.add(l.data_nonascii) })
+    Stored::Transcode(kind, len, data)
 }
 
-/// True when `obj` is a `str` whose compact PEP 393 storage is ASCII.
+/// True when `obj` is a `str` (compact or a subclass instance) whose
+/// PEP 393 storage is ASCII.
 ///
 /// That means its UTF-8 view has exactly one byte per character, so
 /// engine byte offsets already are Python character offsets and the
@@ -435,12 +531,12 @@ pub(crate) fn is_ascii_obj(obj: &Bound<'_, PyAny>) -> bool {
         return false;
     };
     let state = read_u32(s.as_ptr() as *const u8, l.state);
-    l.compact(state) && l.ascii(state)
+    l.ascii(state)
 }
 
 /// Three-way borrow: ASCII/cache zero-copy, cold non-ASCII transcoded
 /// in Rust. When the object layout could not be validated (or the
-/// string is a non-compact legacy object) this falls back to
+/// object is a legacy string that was never readied) this falls back to
 /// CPython's encoder via `to_cow`.
 pub(crate) fn utf8_of<'py>(bound: &Bound<'py, PyString>, stand_in: bool) -> PyResult<Utf8Buf<'py>> {
     utf8_of_filtered(bound, None, stand_in)
@@ -840,6 +936,7 @@ mod tests {
             assert_eq!(l.utf8, l.length + 32 + extra);
             assert_eq!(l.data_ascii, l.length + 24 + extra);
             assert_eq!(l.data_nonascii, l.length + 40 + 2 * extra);
+            assert_eq!(l.data_ptr, l.data_nonascii);
             assert!(l.data_nonascii > l.utf8);
             assert!(matches!(l.state_shift, 0 | 6));
         });
@@ -1121,6 +1218,54 @@ mod tests {
                 Utf8Buf::Owned(s) => assert_eq!(s.as_str(), "مرحبا"),
                 Utf8Buf::Borrowed(..) => panic!("cold non-ASCII must own"),
                 Utf8Buf::NoMatch => panic!("no prefilter was passed"),
+            }
+        });
+    }
+
+    /// A `str` subclass instance takes the same three routes as a compact
+    /// string: ASCII borrows, a cold non-ASCII one reports its UCS data
+    /// to transcode, a warm one borrows the cache. A lone surrogate
+    /// transcodes to the stand-in.
+    #[test]
+    fn str_subclass_is_read_like_a_compact_string() {
+        Python::attach(|py| {
+            let l = layout(py).expect("layout");
+            let cls = py
+                .eval(c"type('_Sub', (str,), {})", None, None)
+                .expect("subclass");
+            let sub = |text: &str| {
+                cls.call1((text,))
+                    .expect("instance")
+                    .cast_into::<PyString>()
+                    .expect("str subclass")
+            };
+
+            let obj = sub("hello world");
+            assert!(is_ascii_obj(&obj));
+            assert!(matches!(inspect(&obj, l), Stored::Utf8("hello world")));
+
+            let text = "héllo مرحبا 😀";
+            let obj = sub(text);
+            assert!(!is_ascii_obj(&obj));
+            assert!(matches!(inspect(&obj, l), Stored::Transcode(..)));
+            match utf8_of(&obj, false).unwrap() {
+                Utf8Buf::Owned(s) => assert_eq!(s.as_str(), text),
+                _ => panic!("a cold non-ASCII subclass must transcode"),
+            }
+            let _ = obj.to_str();
+            assert!(matches!(inspect(&obj, l), Stored::Utf8(got) if got == text));
+
+            let lone = py
+                .eval(c"type('_Sub', (str,), {})('a\\ud800b')", None, None)
+                .expect("lone surrogate subclass")
+                .cast_into::<PyString>()
+                .expect("str subclass");
+            match utf8_of(&lone, true).unwrap() {
+                Utf8Buf::Owned(s) => {
+                    assert!(s.mapped());
+                    assert_eq!(s.as_str(), "a\u{F0000}b");
+                }
+                _ => panic!("a lone surrogate subclass must transcode"),
             }
         });
     }
