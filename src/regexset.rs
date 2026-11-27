@@ -94,7 +94,23 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
         validate_pattern(py, &item?, text, &cfg, bytes_mode)?;
     }
 
-    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    // The engine sees `\s` and `\S` as `re` defines them (ADR-0034); the
+    // validation above ran on the text as written.
+    let rewritten: Vec<Option<String>> = texts
+        .iter()
+        .map(|text| {
+            if bytes_mode {
+                None
+            } else {
+                flags::information_separators(text, cfg.unicode, cfg.ignore_whitespace)
+            }
+        })
+        .collect();
+    let refs: Vec<&str> = texts
+        .iter()
+        .zip(&rewritten)
+        .map(|(text, engine)| engine.as_deref().unwrap_or(text))
+        .collect();
     let inner = if bytes_mode {
         let built = regex::bytes::RegexSetBuilder::new(refs)
             .case_insensitive(cfg.case_insensitive)

@@ -1142,12 +1142,22 @@ impl Regex {
         let flags = flags | extra;
         let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
 
-        // The engine and the error-path validator see the adjusted
-        // source (`src`), not the user-visible pattern.
+        // The error-path validator sees the adjusted source (`src`), not
+        // the user-visible pattern. A `str` pattern then gets `\s` and
+        // `\S` rewritten for the engine (ADR-0034): the rewrite moves
+        // offsets, so the validator keeps the text before it, and every
+        // later reader of the pattern (prefilter, retry engine) sees
+        // the engine's text.
         let text: &str = match &src {
             Pattern::Text(s) => s,
             Pattern::Bytes(b) => std::str::from_utf8(b).expect("checked above"),
         };
+        let rewritten = if bytes_mode {
+            None
+        } else {
+            flags::information_separators(text, cfg.unicode, cfg.ignore_whitespace)
+        };
+        let engine_text: &str = rewritten.as_deref().unwrap_or(text);
 
         // Build the engine program first. It parses the pattern itself,
         // so parsing beforehand (as the validator does) made every
@@ -1161,9 +1171,9 @@ impl Regex {
         // or an engine limit (compiled program too large), which has no
         // pattern position.
         let built: Result<Inner, String> = if bytes_mode {
-            Engine::new(text, &cfg, true).map(|re| Inner::Bytes(Box::new(re)))
+            Engine::new(engine_text, &cfg, true).map(|re| Inner::Bytes(Box::new(re)))
         } else {
-            Engine::new(text, &cfg, false).map(|re| Inner::Text(Box::new(re)))
+            Engine::new(engine_text, &cfg, false).map(|re| Inner::Text(Box::new(re)))
         };
         let inner = match built {
             Ok(inner) => inner,
@@ -1187,6 +1197,10 @@ impl Regex {
             }
         };
         let stand_in = !bytes_mode && crate::utf8::pattern_allows_stand_in(text);
+        let src = match rewritten {
+            Some(engine_text) => Pattern::Text(engine_text),
+            None => src,
+        };
         Ok(Regex {
             inner,
             pattern: pat,
