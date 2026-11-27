@@ -77,10 +77,11 @@ returns `0`.
   beyond `Py_ssize_t` now behave as in `re` (clamp, 0, `OverflowError`).
 - [acted] A bytearray resized, or a memoryview released, after the match
   keeps the match-time `endpos`, as in `re`.
-- [open] A `str` subclass that holds a lone surrogate cannot be searched
+- [acted] A `str` subclass that holds a lone surrogate cannot be searched
   at all (`rurex.compile("c").search(Sub("ab\ud800cd"))` raises
   `UnicodeEncodeError`; an exact `str` works). Found while writing the
   `endpos` tests, which skip that combination. Separate from `endpos`.
+  (Fixed: ADR-0032; the `endpos` test no longer skips it.)
 - [acted] `pos` now behaves as in `re` too: negative reads as 0, an int
   beyond `Py_ssize_t` raises `OverflowError`, and `Match.pos` is the
   clamped window start, fixed at construction (owner decision, same

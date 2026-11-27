@@ -140,6 +140,10 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   `Py_buffer` export instead of copying it, releasing the GIL only when
   the buffer is immutable; iterators keep a snapshot, strided views and
   the abi3 wheel still copy.
+- [adr/0032-str-subclass-same-path.md](adr/0032-str-subclass-same-path.md) —
+  a `str` subclass instance is read through the validated layout's
+  non-compact `data` pointer, so stand-ins, the cold-`str` prefilter and
+  the Rust transcode apply to it as to an exact `str`.
 - [adr/0033-deferred-stand-in-collision-scan.md](adr/0033-deferred-stand-in-collision-scan.md) —
   the check that a UCS-4 haystack holds both a lone surrogate and a real
   stand-in-block character runs as one scan at the first surrogate, not
