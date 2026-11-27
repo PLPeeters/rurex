@@ -113,10 +113,11 @@ follow-up note below.
 
 ### Future-task notes
 
-- [open] More than four patterns in rotation on one thread evict each
+- [acted] More than four patterns in rotation on one thread evict each
   other's slot, and each call then rebuilds `capture_locations()` — the
   old per-call cost, not worse, but the win disappears. Raise the slot
   count only with a measurement that shows such a workload.
+  Resolved by ADR-0023: per-pattern cache handoff, no rotation limit.
 - [open] `src/retry.rs` still allocates its slot vector per zero-width
   retry (`vec![None; (groups + 1) * 2]`) and creates a PikeVM cache per
   call. Empty-match-heavy iteration (already a plan-level concern in

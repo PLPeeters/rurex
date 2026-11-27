@@ -5,14 +5,15 @@
 The repository is a single Rust crate that produces one CPython extension
 module, `rurex`.
 
-    regex (crates.io)          the engine
+    regex-automata (crates.io) the engine (regex only for RegexSet)
         |
-    src/regex.rs  Regex        Python-visible type; owns a compiled program
-        |                     (regex::Regex for str, regex::bytes::Regex for bytes)
+    src/engine_cache.rs Engine a compiled meta::Regex that owns its caches
+    src/regex.rs  Regex        Python-visible type; owns Engines (str and
+        |                     bytes patterns differ only in how it is built)
     src/regexset.rs  RegexSet  multi-pattern membership in one scan
     src/match_.rs  Match       span/group view over one match
     src/prefilter.rs           lazily derived first-byte prefilter for cold str
-    src/flags.rs               flag bit constants -> RegexBuilder options
+    src/flags.rs               flag bit constants -> engine configuration
     src/error.rs               regex::Error -> rurex.error (Exception subclass)
         |
     src/lib.rs  #[pymodule]    module init, module-level functions (compile, escape)
@@ -65,9 +66,9 @@ stored program.
 ## Matching path
 
 - `Regex` holds the compiled engine; it is immutable after construction.
-- Text inputs are accepted as `str` (Unicode, `regex::Regex`) or `bytes`
-  (`regex::bytes::Regex`). Which engine is used is fixed at compile time by
-  the pattern's/flag's character mode, not per call.
+- Text inputs are accepted as `str` (Unicode) or `bytes`. The engine is a
+  `regex_automata::meta::Regex` built in text or byte mode, which is fixed
+  at compile time by the pattern's/flag's character mode, not per call.
 - Matching calls release the GIL around the scan when the window is
   large enough to pay for the handoff (`py.detach` above the measured
   4 KB threshold): the borrowed text reference is obtained before the
@@ -118,22 +119,25 @@ stored program.
   shared reference-count paths. The engine does scale (`is_match`:
   1.04× at four workers), so the remaining lever is fewer Python objects
   per call, which is an API question (`plan.md`).
-- Every thread matches with its own clone of the engine (one per
-  pattern, in the same thread-local table as the capture scratch, keyed
-  by the never-reused pattern id). A shared `regex::Regex` serves all
-  threads but its owner through its internal cache pool, and that mutex
-  is what stopped short-haystack scans from scaling: 134 ns per
-  `is_match` at four free-threaded workers against 89 ns for a clone
-  whose pool the thread owns (ADR-0019). A clone shares the immutable
-  program, so matching behaviour is identical.
-- The engine's capture locations are reused: each thread keeps up to
-  four `CaptureLocations` keyed by a never-reused pattern id
-  (`src/regex.rs`), so a `search`, a `finditer` step, a scanner step, a
-  per-step `sub` step or a grouped `findall` match fills scratch instead of
-  allocating a `Captures`. The pattern's id is assigned at compile time
-  from a global counter, because keying by address would let a freed
-  pattern's slot be reused (see
-  [adr/0017-thread-local-capture-locations.md](adr/0017-thread-local-capture-locations.md)).
+- Every engine owns the caches it searches with (`src/engine_cache.rs`,
+  ADR-0023). A search takes a bundle (a lazy-DFA `meta::Cache` plus a
+  capture-location scratch) out of one of the engine's four
+  cache-line-padded atomic slots, runs on it exclusively, and puts it
+  back: no lock, no shared cache. A shared `regex::Regex` serves all
+  threads but its owner through a mutex-guarded pool, which is what
+  stopped short-haystack scans from scaling (134 ns per `is_match` at
+  four free-threaded workers against 89 ns with a cache the thread owns,
+  ADR-0019). A search that finds all four slots taken uses a bounded
+  per-thread table of 16 bundles keyed by a never-reused engine id (a
+  stale entry of a dropped engine is never hit again). Storage is at most
+  four bundles per engine, freed with the pattern, plus 16 per thread.
+- The capture scratch is part of that bundle, so a `search`, a
+  `finditer` step, a scanner step, a per-step `sub` step or a grouped
+  `findall` match fills scratch instead of allocating a `Captures` (see
+  [adr/0017-thread-local-capture-locations.md](adr/0017-thread-local-capture-locations.md),
+  whose scratch location ADR-0023 changed). The `fullmatch` and
+  start-anchored engines are built on first use and own their own
+  slots.
 - A `Match` holds its group spans inline for up to four groups (group 0
   plus three capture groups) and spills to a heap vector above that, so
   the usual `finditer` step allocates nothing for spans. The shared
@@ -193,8 +197,13 @@ is the only expected failure at the boundary and always maps to
 `src/utf8/simd.rs`, and the UCS scan in `src/prefilter.rs`), authorized
 by [adr/0012-simd-transcoder-and-detected-layout.md](adr/0012-simd-transcoder-and-detected-layout.md),
 [adr/0013-cold-str-required-prefix-prefilter.md](adr/0013-cold-str-required-prefix-prefilter.md),
-and [adr/0014-gil-released-transcode.md](adr/0014-gil-released-transcode.md).
-Everything else relies on PyO3 and `regex` handling their own
+and [adr/0014-gil-released-transcode.md](adr/0014-gil-released-transcode.md),
+and to the cache handoff in `src/engine_cache.rs` (two `Box::from_raw`
+calls on slot pointers), authorized by
+[adr/0023-engine-cache-handoff.md](adr/0023-engine-cache-handoff.md).
+A pyclass must not need more than 16-byte alignment, so over-aligned
+state (an `Engine`) sits behind a `Box` (ADR-0023).
+Everything else relies on PyO3 and the regex crates handling their own
 internals. Wrapper types own their data; nothing borrowed from Python
 outlives a call except through PyO3's checked lifetimes.
 
