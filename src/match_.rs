@@ -1,6 +1,5 @@
 //! The `Match` type returned by the matching methods.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use pyo3::exceptions::{PyIndexError, PyTypeError};
@@ -440,17 +439,15 @@ impl Match {
                 .map_err(|_| PyTypeError::new_err("invalid template"))?
                 .as_bytes()
         };
-        let empty: &[Option<String>] = &[];
-        let names = self.names.as_deref().map_or(empty, |v| v.as_slice());
-        let names_map: HashMap<&str, usize> = template::names_map(names);
-        let parsed = template::parse(template_bytes, self.spans_py.len() - 1, &names_map)
+        let parsed = self
+            .re
+            .get()
+            .template(template_bytes)
             .map_err(|e| self.template_error(py, e, template, template_bytes))?;
         let mut out = Vec::new();
-        for piece in &parsed.pieces {
+        for piece in &parsed.template.pieces {
             match piece {
-                template::Piece::Lit(range) => {
-                    out.extend_from_slice(&template_bytes[range.clone()])
-                }
+                template::Piece::Lit(range) => out.extend_from_slice(&parsed.bytes[range.clone()]),
                 template::Piece::Byte(b) => out.push(*b),
                 template::Piece::Char(v) => {
                     if self.bytes_mode {
