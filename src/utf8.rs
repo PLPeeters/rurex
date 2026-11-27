@@ -17,13 +17,17 @@
 //! 3. **Non-ASCII, cache cold** — transcode UCS→UTF-8 in Rust
 //!    into an owned buffer. On x86_64 with AVX2+BMI2 this uses the
 //!    SIMD kernel in `utf8/simd.rs` (measured 2-4x the scalar
-//!    encoder); everything else runs the scalar loop below. Either
-//!    way CPython's cache of a compact `str` is *not* populated: its
-//!    buffer is PyMem_Malloc-owned and only `PyUnicode_AsUTF8AndSize`
-//!    may write it under its own allocator rules. Re-scans of strings
-//!    warmed only by rurex re-transcode at Rust speed — cheap. A
-//!    non-compact `str` (a subclass instance) is filled through
-//!    `PyUnicode_AsUTF8AndSize` first (see below, ADR-0032).
+//!    encoder); everything else runs the scalar loop below. Only the
+//!    call's `[pos - 1, endpos)` window is transcoded (`Window`), so a
+//!    small window on a big string is cheap. rurex never writes the
+//!    cache of a compact `str` itself: its buffer is PyMem_Malloc-owned
+//!    and only `PyUnicode_AsUTF8AndSize` may write it under its own
+//!    allocator rules. A second read of the same compact string through
+//!    its end asks CPython to fill it (`fill_on_reuse`, ADR-0034); until
+//!    then a re-scan re-transcodes at Rust speed -- cheap. A non-compact
+//!    `str` (a subclass instance) is filled through
+//!    `PyUnicode_AsUTF8AndSize` on its first read through the end that
+//!    passes the prefilter (see below, ADR-0032).
 //!
 //! ## Object layout is detected, not assumed
 //!
@@ -75,6 +79,7 @@
 //! builds compiles to the same instruction).
 
 use pyo3::exceptions::PyUnicodeEncodeError;
+use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyAny, PyDict, PyString, PyType};
@@ -105,6 +110,17 @@ pub(crate) enum Kind {
     Ucs1,
     Ucs2,
     Ucs4,
+}
+
+impl Kind {
+    /// Bytes per character in UCS storage.
+    pub(crate) fn width(self) -> usize {
+        match self {
+            Kind::Ucs1 => 1,
+            Kind::Ucs2 => 2,
+            Kind::Ucs4 => 4,
+        }
+    }
 }
 
 /// PEP 393 field offsets for the running interpreter, in bytes from
@@ -377,6 +393,9 @@ pub(crate) fn layout(py: Python<'_>) -> Option<&'static Layout> {
 pub(crate) struct Utf8Scratch {
     buf: Vec<u8>,
     len: usize,
+    /// Character index of the first transcoded character: `0` for a
+    /// whole string, the window's start for a windowed transcode.
+    base: usize,
     /// True when a lone surrogate was mapped to the stand-in block, so
     /// text results must be rebuilt with the surrogates restored.
     mapped: bool,
@@ -403,8 +422,15 @@ impl Utf8Scratch {
         Utf8Scratch {
             buf,
             len: 0,
+            base: 0,
             mapped: false,
         }
+    }
+
+    /// Character index in the original string of the first character
+    /// held (`0` unless the transcode was windowed).
+    pub(crate) fn base(&self) -> usize {
+        self.base
     }
 
     /// Whether the transcode replaced any lone surrogate.
@@ -547,59 +573,113 @@ pub(crate) fn is_ascii_obj(obj: &Bound<'_, PyAny>) -> bool {
 /// Three-way borrow: ASCII/cache zero-copy, cold non-ASCII transcoded
 /// in Rust. When the object layout could not be validated (or the
 /// object is a legacy string that was never readied) this falls back to
-/// CPython's encoder via `to_cow`.
-pub(crate) fn utf8_of<'py>(bound: &Bound<'py, PyString>, stand_in: bool) -> PyResult<Utf8Buf<'py>> {
-    utf8_of_filtered(bound, None, stand_in)
+/// CPython's encoder via `to_cow`. The call sites pass a window and a
+/// prefilter through `utf8_of_filtered`; this is the plain form the unit
+/// tests use.
+#[cfg(test)]
+fn utf8_of<'py>(bound: &Bound<'py, PyString>, stand_in: bool) -> PyResult<Utf8Buf<'py>> {
+    utf8_of_filtered(bound, None, stand_in, None)
 }
 
-/// Like `utf8_of`, but on the cold-transcode path consult the
-/// pattern's first-byte prefilter first: when the pattern's required
-/// first byte is absent from the UCS storage, return `NoMatch` instead
-/// of transcoding. `cold` is the lazily derived prefilter slot, so a
-/// pattern is only parsed for it once a cold string actually needs the
-/// test (ADR-0015). The prefilter is never applied to ASCII strings,
-/// warm CPython caches, or objects whose layout could not be validated.
+/// The `[pos, endpos)` window of a call, as the caller received it
+/// (character indices, not yet clamped).
+#[derive(Clone, Copy)]
+pub(crate) struct Window {
+    pub(crate) pos: usize,
+    pub(crate) endpos: Option<usize>,
+}
+
+impl Window {
+    /// The units `[lo, hi)` of a `len`-character string a call must see.
+    ///
+    /// `lo` is one character before `pos`, so `^`, `\b` and CRLF line
+    /// anchors at `pos` see the character `re` shows them. `hi` is
+    /// `endpos`: `re` treats it as the end of the text, so nothing after
+    /// it is ever read. An `endpos` before `pos` is lifted to `pos`, which
+    /// keeps `text_window` able to see that the window is empty. In UCS
+    /// storage a character index is a unit index, so the bounds cost
+    /// nothing.
+    fn units(self, len: usize) -> (usize, usize) {
+        let pos = self.pos.min(len);
+        let hi = self.endpos.map_or(len, |e| e.min(len)).max(pos);
+        (pos.saturating_sub(1), hi)
+    }
+}
+
+/// Like `utf8_of`, but on the cold-transcode path read only the window
+/// and consult the pattern's first-byte prefilter first.
+///
+/// A cold non-ASCII string is transcoded for the units `window` needs
+/// (see `Window::units`; the whole string without one), and the result
+/// records where it starts (`Utf8Scratch::base`). The prefilter looks at
+/// the same units: a match starts inside `[pos, endpos)`, which the
+/// window contains, so a required first byte missing from the window
+/// means no match. When it is, return `NoMatch` instead of transcoding.
+/// `cold` is the lazily derived prefilter slot, so a pattern is only
+/// parsed for it once a cold string actually needs the test (ADR-0015).
+/// The prefilter is never applied to ASCII strings, warm CPython
+/// caches, or objects whose layout could not be validated.
+///
+/// A read that would transcode through the end of the string, on a
+/// string this thread read the same way just before, fills CPython's
+/// UTF-8 cache instead (`fill_on_reuse`, ADR-0034).
 pub(crate) fn utf8_of_filtered<'py>(
     bound: &Bound<'py, PyString>,
     cold: Option<&Cold<'_>>,
     stand_in: bool,
+    window: Option<Window>,
 ) -> PyResult<Utf8Buf<'py>> {
     if let Some(l) = layout(bound.py()) {
         match inspect(bound, l) {
             Stored::Utf8(s) => return Ok(Utf8Buf::Borrowed(s, false)),
             Stored::Transcode(kind, len, data) => {
+                let (lo, hi) = window.map_or((0, len), |w| w.units(len));
+                // SAFETY: `lo <= hi <= len`, and `data`/`len`/`kind` come
+                // from `inspect` under the validated layout, so the offset
+                // stays inside the string's UCS storage.
+                let part = unsafe { data.add(lo * kind.width()) };
                 if let Some(p) = cold.and_then(Cold::first) {
-                    // SAFETY: `data`/`len`/`kind` come from `inspect`
-                    // under the validated layout.
-                    if !unsafe { p.may_match_ucs(kind, len, data) } {
+                    // SAFETY: as above; `part` spans `hi - lo` units.
+                    if !unsafe { p.may_match_ucs(kind, hi - lo, part) } {
                         return Ok(Utf8Buf::NoMatch);
                     }
                 }
-                // A non-compact string (a `str` subclass instance) fills
-                // CPython's UTF-8 cache, as `to_cow` did before ADR-0032,
-                // so a reused instance is encoded once. A lone surrogate
-                // cannot be encoded, so the fill is skipped when the data
-                // holds one (it would fail after encoding up to it on every
-                // call) and the transcode below maps it when `stand_in` is
-                // set and raises `UnicodeEncodeError` otherwise. A compact
-                // `str` is never filled (ADR-0012). With no surrogate, the
-                // encode can fail only on allocation, and that error is
-                // returned: a Rust transcode after it would abort.
-                let non_compact = !l.compact(read_u32(bound.as_ptr() as *const u8, l.state));
-                // SAFETY: as above, `data`/`len`/`kind` come from `inspect`.
-                if non_compact && !unsafe { has_surrogate(kind, len, data) } {
-                    bound.to_str()?;
-                    if let Stored::Utf8(s) = inspect(bound, l) {
+                // A read through the end of the string may fill CPython's
+                // UTF-8 cache; a call with an earlier `endpos` never does,
+                // because a fill buys a windowed call nothing and, for a
+                // subclass, the probe below would cost O(len) on every
+                // call (ADR-0034).
+                //
+                // A non-compact string (a `str` subclass instance) is
+                // filled on its first such read, as `to_cow` did before
+                // ADR-0032, so a reused instance is encoded once. A lone
+                // surrogate cannot be encoded, so the fill is skipped when
+                // the data holds one (it would fail after encoding up to it
+                // on every call) and the windowed transcode below maps it
+                // when `stand_in` is set and raises `UnicodeEncodeError`
+                // otherwise. A compact `str` takes `fill_on_reuse` instead:
+                // it is filled on its second such read.
+                if hi == len {
+                    if !l.compact(read_u32(bound.as_ptr() as *const u8, l.state)) {
+                        // With no surrogate, the encode can fail only on
+                        // allocation, and that error is returned: a Rust
+                        // transcode after it would abort.
+                        // SAFETY: as above, `data`/`len`/`kind` come from
+                        // `inspect`.
+                        if !unsafe { has_surrogate(kind, len, data) } {
+                            bound.to_str()?;
+                            if let Stored::Utf8(s) = inspect(bound, l) {
+                                return Ok(Utf8Buf::Borrowed(s, false));
+                            }
+                        }
+                    } else if let Some(s) = fill_on_reuse(bound, len, kind)? {
                         return Ok(Utf8Buf::Borrowed(s, false));
                     }
                 }
-                return Ok(Utf8Buf::Owned(transcode_maybe_detached(
-                    bound.py(),
-                    kind,
-                    len,
-                    data,
-                    stand_in,
-                )?));
+                let mut scratch =
+                    transcode_maybe_detached(bound.py(), kind, hi - lo, part, stand_in)?;
+                scratch.base = lo;
+                return Ok(Utf8Buf::Owned(scratch));
             }
             Stored::Unknown => {}
         }
@@ -609,6 +689,79 @@ pub(crate) fn utf8_of_filtered<'py>(
     scratch.buf.extend_from_slice(cow.as_bytes());
     scratch.len = cow.len();
     Ok(Utf8Buf::Owned(scratch))
+}
+
+/// The string this thread last read cold through its end, and whether a
+/// fill was already tried on it and failed. Holds an address, not a
+/// reference: it keeps nothing alive and nothing reads through it.
+///
+/// A successful fill clears the record: the string is warm from then on
+/// and its reads never come back here, so a record left behind would
+/// match a new string allocated at the same address and keep it from ever
+/// being filled.
+///
+/// A wrong match -- a different string allocated at the same address
+/// with the same length and kind -- only asks `fill_on_reuse` to fill
+/// that string's cache, which costs memory and one CPython encode and
+/// cannot change an answer.
+type Seen = Option<((usize, usize, usize), bool)>;
+
+thread_local! {
+    static LAST_COLD_READ: std::cell::Cell<Seen> = const { std::cell::Cell::new(None) };
+}
+
+/// Fill CPython's UTF-8 cache when this thread reads the same cold
+/// string through its end a second time in a row, and borrow the result.
+///
+/// A loop that calls `match(s, pos)` on one string would otherwise
+/// transcode the tail on every call. The first read of a string only
+/// records it, so a one-off call on a short string neither pays for
+/// the fill nor leaves a UTF-8 copy behind. `None` means "transcode":
+/// first read, a different string in between, or a fill that already
+/// failed on this string (a lone surrogate cannot be encoded strictly,
+/// and is not retried on every call). A successful fill clears the record.
+fn fill_on_reuse<'py>(
+    bound: &Bound<'py, PyString>,
+    len: usize,
+    kind: Kind,
+) -> PyResult<Option<&'py str>> {
+    let key = (bound.as_ptr() as usize, len, kind.width());
+    let try_fill = LAST_COLD_READ.with(|last| match last.get() {
+        Some((seen, tried)) if seen == key => {
+            last.set(Some((key, true)));
+            !tried
+        }
+        _ => {
+            last.set(Some((key, false)));
+            false
+        }
+    });
+    if !try_fill {
+        return Ok(None);
+    }
+    let mut size: ffi::Py_ssize_t = 0;
+    // SAFETY: `bound` is a held `str`; the call is made with the GIL
+    // attached. On success the buffer is owned by the string and valid
+    // while the caller holds `bound` (the lifetime `'py`), exactly like
+    // the warm-cache borrow in `inspect`. CPython publishes it with a
+    // release store that `inspect` pairs with an acquire load.
+    let ptr = unsafe { ffi::PyUnicode_AsUTF8AndSize(bound.as_ptr(), &mut size) };
+    if ptr.is_null() {
+        let err = PyErr::fetch(bound.py());
+        // A lone surrogate: leave the string cold. The error is not ours
+        // to raise, the transcode below stands the surrogate in. Any other
+        // error is an allocation failure, and it is returned: a Rust
+        // transcode after it would abort.
+        if err.is_instance_of::<PyUnicodeEncodeError>(bound.py()) {
+            return Ok(None);
+        }
+        return Err(err);
+    }
+    LAST_COLD_READ.with(|last| last.set(None));
+    // SAFETY: CPython guarantees the cache is valid UTF-8 of `size` bytes.
+    Ok(Some(unsafe {
+        std::str::from_utf8_unchecked(slice::from_raw_parts(ptr as *const u8, size as usize))
+    }))
 }
 
 /// Base of the private-use block standing in for lone surrogates.
@@ -828,12 +981,7 @@ fn transcode_maybe_detached(
     data: *const u8,
     stand_in: bool,
 ) -> PyResult<Utf8Scratch> {
-    let source_bytes = len
-        * match kind {
-            Kind::Ucs1 => 1,
-            Kind::Ucs2 => 2,
-            Kind::Ucs4 => 4,
-        };
+    let source_bytes = len * kind.width();
     if source_bytes < TRANSCODE_DETACH_MIN_BYTES {
         return unsafe { transcode(kind, len, data, stand_in) };
     }
@@ -1494,6 +1642,91 @@ mod tests {
             // and no error is set.
             assert!(matches!(inspect(&lone, l), Stored::Transcode(..)));
             assert!(PyErr::take(py).is_none());
+        });
+    }
+    #[test]
+    fn window_units_clamp_and_keep_one_character_of_context() {
+        let units = |pos, endpos| Window { pos, endpos }.units(10);
+        assert_eq!(units(0, None), (0, 10));
+        assert_eq!(units(3, None), (2, 10));
+        assert_eq!(units(3, Some(5)), (2, 5));
+        assert_eq!(units(50, None), (9, 10));
+        assert_eq!(units(50, Some(60)), (9, 10));
+        assert_eq!(units(0, Some(0)), (0, 0));
+        assert_eq!(units(3, Some(1)), (2, 3));
+    }
+
+    /// A windowed transcode holds exactly the window's characters plus
+    /// one before `pos`, and says where it starts, for every storage width.
+    #[test]
+    fn windowed_transcode_holds_the_window_and_one_character_before() {
+        Python::attach(|py| {
+            for text in ["héllo wörld", "مرحبا بك مرحبا", "😀a😀b😀c😀"] {
+                let chars: Vec<char> = text.chars().collect();
+                for (pos, endpos) in [(0, Some(3)), (1, Some(4)), (3, None), (2, Some(2))] {
+                    let obj = PyString::new(py, text);
+                    let window = Window { pos, endpos };
+                    let Utf8Buf::Owned(s) =
+                        utf8_of_filtered(&obj, None, false, Some(window)).unwrap()
+                    else {
+                        panic!("a cold non-ASCII string must transcode");
+                    };
+                    let (lo, hi) = window.units(chars.len());
+                    assert_eq!(s.base(), lo);
+                    assert_eq!(s.as_str(), chars[lo..hi].iter().collect::<String>());
+                }
+            }
+        });
+    }
+
+    /// The first whole-tail read of a cold string transcodes and leaves
+    /// CPython's cache alone; the second fills it. A read with an
+    /// `endpos`, or of another string in between, does not count.
+    #[test]
+    fn a_repeated_whole_tail_read_fills_the_cache() {
+        Python::attach(|py| {
+            let l = layout(py).expect("layout");
+            let read = |obj: &Bound<'_, PyString>, endpos| {
+                let window = Window { pos: 1, endpos };
+                matches!(
+                    utf8_of_filtered(obj, None, false, Some(window)).unwrap(),
+                    Utf8Buf::Borrowed(..)
+                )
+            };
+            let warm = |obj: &Bound<'_, PyString>| matches!(inspect(obj, l), Stored::Utf8(_));
+            let (a, b) = (PyString::new(py, "héllo wörld"), PyString::new(py, "héllo"));
+
+            assert!(!read(&a, Some(4)) && !read(&a, Some(4)));
+            assert!(!read(&a, None) && !warm(&a));
+            assert!(!read(&b, None) && !read(&a, None) && !warm(&a));
+            assert!(read(&a, None) && warm(&a));
+            assert!(read(&a, Some(4)), "a warm string is borrowed");
+        });
+    }
+
+    /// A lone surrogate cannot be encoded strictly, so the fill fails: the
+    /// string stays cold, no exception is left pending, and the record is
+    /// marked tried. The flag is what stops `fill_on_reuse` from calling
+    /// `PyUnicode_AsUTF8AndSize` again; a retry itself is not observable,
+    /// so this test checks the flag only.
+    #[test]
+    fn a_failed_fill_leaves_no_error_and_marks_the_string_tried() {
+        Python::attach(|py| {
+            let l = layout(py).expect("layout");
+            let lone = py_str_from_cps(py, &[0x61, 0xD800, 0xE9]);
+            let key = (lone.as_ptr() as usize, 3, 2);
+            let tried = || LAST_COLD_READ.with(|last| last.get());
+            for (read, expected) in [(0, false), (1, true), (2, true), (3, true)] {
+                match utf8_of_filtered(&lone, None, true, None).unwrap() {
+                    Utf8Buf::Owned(s) => assert_eq!(s.as_str(), "a\u{F0000}\u{E9}"),
+                    _ => panic!("a lone surrogate must transcode"),
+                }
+                // Read 0 only records the string; read 1 is the failed
+                // attempt; later reads leave the record as it is.
+                assert_eq!(tried(), Some((key, expected)), "read {read}");
+                assert!(PyErr::take(py).is_none());
+                assert!(matches!(inspect(&lone, l), Stored::Transcode(..)));
+            }
         });
     }
 }
