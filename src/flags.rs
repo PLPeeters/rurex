@@ -88,8 +88,11 @@ pub fn translate(flags: u32, bytes_mode: bool) -> Result<Config, String> {
 /// - rewrite scoped `(?a:...)` groups to the engine's `(?-u:...)`
 ///   (same shape, non-capturing, ASCII semantics inside).
 ///
-/// Byte-for-byte, positions are preserved except for stripped global
-/// `(?a)` groups.
+/// The text changes length. Every leading global group is removed, and
+/// each `(?a:` grows by one byte (`(?-u:`). A position in the result is
+/// therefore not a position in the input: the validator reads the result,
+/// so an error after either change reports a wrong position (a known
+/// defect, `architecture.md`).
 pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usize> {
     let b = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
@@ -183,7 +186,7 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
                     continue;
                 }
                 if scoped && flags.len() == 1 && flags[0] == b'a' {
-                    // `(?a:` -> `(?-u:` (same length).
+                    // `(?a:` -> `(?-u:`: one byte longer.
                     out.extend_from_slice(b"(?-u:");
                     i = j + 1;
                     continue;
@@ -204,6 +207,186 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
         String::from_utf8(out).unwrap_or_else(|_| text.to_string()),
         extra,
     ))
+}
+
+/// The engine's `\s` is Unicode `White_Space`. In a Unicode `str`
+/// pattern `re` defines `\s` as `str.isspace()`, which adds the
+/// information separators U+001C-U+001F (ADR-0037).
+const SEPARATORS: &str = "\\x1C-\\x1F";
+
+/// Rewrite `\s` and `\S` in a validated `str` pattern so that, wherever
+/// Unicode matching is on, they include and exclude U+001C-U+001F as
+/// `re` does: `\s` becomes `[\s\x1C-\x1F]` and `\S` becomes
+/// `[^\s\x1C-\x1F]`. Both are one class item, so the same text is right
+/// outside a class and as an item inside one (the engine nests classes).
+///
+/// `unicode` and `verbose` are the pattern-wide settings; scoped flag
+/// groups (`(?u:`, `(?-u:`, `(?x:`) override them until their closing
+/// parenthesis. `inline_adjust` writes a `(?-u:` for each `(?a:`, and the
+/// scan cannot tell it from one the user wrote. Escapes, class
+/// bodies and verbose comments are skipped as in `inline_adjust`. A
+/// class item that `re` would reject as a range endpoint (`[\s-a]`) is
+/// left alone: the nested form would compile where the original must
+/// fail. Returns `None` when nothing was rewritten.
+///
+/// The result is for the engine only. Error positions come from the
+/// text before the rewrite, because the rewrite moves offsets.
+pub fn information_separators(text: &str, unicode: bool, verbose: bool) -> Option<String> {
+    let b = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len() + 16);
+    let mut rewrote = false;
+    // (unicode, verbose) in effect, and the enclosing groups' settings.
+    let mut cur = (unicode, verbose);
+    let mut stack: Vec<(bool, bool)> = Vec::new();
+    let mut i = 0usize;
+
+    while i < b.len() {
+        match b[i] {
+            b'\\' => {
+                let end = (i + 2).min(b.len());
+                if cur.0 && matches!(b.get(i + 1), Some(b's' | b'S')) {
+                    push_separator_class(&mut out, b[i + 1] == b'S');
+                    rewrote = true;
+                } else {
+                    out.extend_from_slice(&b[i..end]);
+                }
+                i = end;
+            }
+            b'#' if cur.1 => {
+                let end = b[i..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .map_or(b.len(), |n| i + n);
+                out.extend_from_slice(&b[i..end]);
+                i = end;
+            }
+            b'[' => {
+                out.push(b'[');
+                i += 1;
+                if b.get(i) == Some(&b'^') {
+                    out.push(b'^');
+                    i += 1;
+                }
+                let mut first = true;
+                loop {
+                    // Under verbose mode the engine skips whitespace and
+                    // comments between items, around a range `-` and
+                    // after the `[` or `^`.
+                    let item = skip_verbose_space(text, i, cur.1);
+                    out.extend_from_slice(&b[i..item]);
+                    i = item;
+                    if i >= b.len() || (b[i] == b']' && !first) {
+                        break;
+                    }
+                    first = false;
+                    i += item_len(text, i);
+                    // `X-Y` is a range unless the `-` closes the class.
+                    let dash = skip_verbose_space(text, i, cur.1);
+                    let range_end = skip_verbose_space(text, dash + 1, cur.1);
+                    let range =
+                        b.get(dash) == Some(&b'-') && range_end < b.len() && b[range_end] != b']';
+                    if range {
+                        i = range_end + item_len(text, range_end);
+                    }
+                    if !range && cur.0 && matches!(&b[item..i], b"\\s" | b"\\S") {
+                        push_separator_class(&mut out, b[item + 1] == b'S');
+                        rewrote = true;
+                    } else {
+                        out.extend_from_slice(&b[item..i]);
+                    }
+                }
+                if i < b.len() {
+                    out.push(b']');
+                    i += 1;
+                }
+            }
+            b'(' => {
+                stack.push(cur);
+                let mut j = i + 1;
+                if b.get(j) == Some(&b'?') {
+                    j += 1;
+                    let flags_start = j;
+                    while j < b.len() && b"aimsxuULR-".contains(&b[j]) {
+                        j += 1;
+                    }
+                    if j > flags_start && matches!(b.get(j), Some(b':' | b')')) {
+                        let mut on = true;
+                        for &f in &b[flags_start..j] {
+                            match f {
+                                b'-' => on = false,
+                                b'u' => cur.0 = on,
+                                b'a' => cur.0 = false,
+                                b'x' => cur.1 = on,
+                                _ => {}
+                            }
+                        }
+                        if b[j] == b')' {
+                            // `(?flags)` opens no group: its flags last
+                            // to the end of the enclosing one.
+                            stack.pop();
+                        }
+                        j += 1;
+                    } else {
+                        j = flags_start;
+                    }
+                }
+                out.extend_from_slice(&b[i..j]);
+                i = j;
+            }
+            b')' => {
+                if let Some(outer) = stack.pop() {
+                    cur = outer;
+                }
+                out.push(b')');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    // Only ASCII bytes were inserted, and the copied slices keep their
+    // order, so the output is valid UTF-8.
+    rewrote.then(|| String::from_utf8(out).expect("ASCII edits keep UTF-8"))
+}
+
+/// The length in bytes of the class item at `at`: one character, or a
+/// backslash and the character it escapes. `at` is on a character
+/// boundary and before the end of `text`.
+fn item_len(text: &str, at: usize) -> usize {
+    let char_len = |from: usize| text[from..].chars().next().map_or(0, char::len_utf8);
+    let first = char_len(at);
+    if text.as_bytes()[at] == b'\\' {
+        first + char_len(at + first)
+    } else {
+        first
+    }
+}
+
+/// The offset of the first byte at or after `at` that the engine's
+/// parser reads as pattern text rather than as whitespace or a `#`
+/// comment (`regex-syntax`'s `bump_space`). `at` itself when `verbose`
+/// is off.
+fn skip_verbose_space(text: &str, mut at: usize, verbose: bool) -> usize {
+    while verbose && at < text.len() {
+        let c = text[at..].chars().next().expect("on a character boundary");
+        if c.is_whitespace() {
+            at += c.len_utf8();
+        } else if c == '#' {
+            at = text[at..].find('\n').map_or(text.len(), |n| at + n + 1);
+        } else {
+            break;
+        }
+    }
+    at
+}
+
+/// Append the class that replaces `\s` (or `\S` when `negated`).
+fn push_separator_class(out: &mut Vec<u8>, negated: bool) {
+    out.extend_from_slice(if negated { b"[^\\s" } else { b"[\\s" });
+    out.extend_from_slice(SEPARATORS.as_bytes());
+    out.push(b']');
 }
 
 /// Reject stacked quantifiers the way CPython does (`a**`, `a*{1,2}`
@@ -703,5 +886,100 @@ mod tests {
             translate(1 << 12, false).err().unwrap(),
             "unknown flag bits: 0x1000"
         );
+    }
+
+    #[test]
+    fn separators_rewrite_outside_and_inside_classes() {
+        let sep = |t: &str| information_separators(t, true, false);
+        assert_eq!(sep(r"a\s+").unwrap(), r"a[\s\x1C-\x1F]+");
+        assert_eq!(sep(r"\S").unwrap(), r"[^\s\x1C-\x1F]");
+        assert_eq!(sep(r"[\s]").unwrap(), r"[[\s\x1C-\x1F]]");
+        assert_eq!(sep(r"[^a\S]").unwrap(), r"[^a[^\s\x1C-\x1F]]");
+        assert_eq!(sep(r"[]\s-]").unwrap(), r"[][\s\x1C-\x1F]-]");
+        assert_eq!(sep("\u{e9}\\s").unwrap(), "\u{e9}[\\s\\x1C-\\x1F]");
+    }
+
+    #[test]
+    fn separators_leave_other_text_alone() {
+        let sep = |t: &str, unicode| information_separators(t, unicode, false);
+        // Nothing to do, or Unicode matching is off.
+        assert_eq!(sep(r"abc", true), None);
+        assert_eq!(sep(r"\s[\S]", false), None);
+        // An escaped backslash is not an escape of `s`.
+        assert_eq!(sep(r"\\s", true), None);
+        assert_eq!(sep(r"[\\s]", true), None);
+        // A class escape as a range endpoint stays an error for the engine.
+        assert_eq!(sep(r"[\s-a]", true), None);
+        assert_eq!(sep(r"[a-\s]", true), None);
+        // A `(` in a class or after `\` opens no group.
+        assert_eq!(sep(r"[(?-u:]\s", true).unwrap(), r"[(?-u:][\s\x1C-\x1F]");
+        assert_eq!(sep(r"\((?-u:\s)", true), None);
+    }
+
+    #[test]
+    fn separators_follow_scoped_flags() {
+        let sep = |t: &str, unicode| information_separators(t, unicode, false);
+        assert_eq!(sep(r"(?-u:\s)\s", true).unwrap(), r"(?-u:\s)[\s\x1C-\x1F]");
+        assert_eq!(sep(r"(?u:\s)\s", false).unwrap(), r"(?u:[\s\x1C-\x1F])\s");
+        assert_eq!(
+            sep(r"(?-u:(?u:\s)\s)", true).unwrap(),
+            r"(?-u:(?u:[\s\x1C-\x1F])\s)"
+        );
+        assert_eq!(sep(r"(?i-u:\s)", true), None);
+        // `(?u)` opens no group, so it lasts to the end of the enclosing one.
+        assert_eq!(
+            sep(r"(?:(?u)\s)\s", false).unwrap(),
+            r"(?:(?u)[\s\x1C-\x1F])\s"
+        );
+    }
+
+    #[test]
+    fn verbose_classes_skip_space_and_comments_before_a_range_dash() {
+        // The engine reads these as ranges with a class escape for an
+        // endpoint, so they must stay as they are.
+        for t in [
+            "[\\s -a]",
+            "[A - \\s]",
+            "[\\S -a]",
+            "[\\s #c\n -a]",
+            "[A -#c\n \\s]",
+            "[\\s\n-\na]",
+        ] {
+            assert_eq!(information_separators(t, true, true), None, "{t:?}");
+        }
+        // Without verbose mode the space is a literal, and not a range.
+        assert!(information_separators("[\\s -a]", true, false).is_some());
+        // A `-` that closes the class is a literal, with or without space.
+        assert_eq!(
+            information_separators("[a \\s #c\n -]", true, true).unwrap(),
+            "[a [\\s\\x1C-\\x1F] #c\n -]"
+        );
+        // A `]` inside a comment does not close the class.
+        assert_eq!(
+            information_separators("[a #]\n \\s]", true, true).unwrap(),
+            "[a #]\n [\\s\\x1C-\\x1F]]"
+        );
+        // Unicode whitespace counts, as in the engine.
+        assert_eq!(
+            information_separators("[A\u{a0}-\u{a0}\\s]", true, true),
+            None
+        );
+    }
+
+    #[test]
+    fn separators_skip_verbose_comments() {
+        assert_eq!(
+            information_separators("a # \\s ( [\n\\s", true, true).unwrap(),
+            "a # \\s ( [\n[\\s\\x1C-\\x1F]"
+        );
+        assert_eq!(
+            information_separators("(?x:a # [\n)\\s", true, false).unwrap(),
+            "(?x:a # [\n)[\\s\\x1C-\\x1F]"
+        );
+        // `#` is a literal outside verbose mode. Inside a verbose class
+        // the engine reads it as a comment, as the scan does.
+        assert!(information_separators("# \\s", true, false).is_some());
+        assert!(information_separators("[#]\\s", true, false).is_some());
+        assert_eq!(information_separators("[#]\\s", true, true), None);
     }
 }
