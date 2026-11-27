@@ -77,6 +77,12 @@ Unicode `White_Space` property) does not. The compile step rewrites them
 (ADR-0034); `Pattern.pattern` still returns the text you passed. `bytes`
 patterns and `ASCII` mean `[ \t\n\r\f\v]`, as in `re`.
 
+`ASCII` (and a scoped `(?a:`) limits `\w` `\d` `\s` `\b` `\B` and case
+folding to ASCII and nothing else, as in `re`: `\S` `\W` `\D`, `[^a]`,
+`.` and non-ASCII characters or `\xe9` escapes still match any code point,
+and `IGNORECASE` folds only the ASCII letters (not `K` with U+212A, nor
+`é` with `É`). The compile step arranges this (ADR-0035).
+
 There is no `SWAP_GREED` flag: swapped greediness is pattern syntax,
 `(?U)a+?` (ADR-0004, revised).
 
@@ -351,6 +357,15 @@ the Rust extension and never leaks (the rure-python lesson).
   `^`/`\A` anchors at the window start instead of failing (the
   anchored fallback variant operates on the window); plain
   `fullmatch(text)` is unaffected.
+- Under `ASCII` (or `(?a:`) in a `str` pattern, a class that needs Unicode
+  matching (it is negated, holds `\S`, `\W` or `\D`, or has a member above
+  U+007F) and that holds an unescaped `[`, `&&`, `--` or `~~`, or, with
+  `VERBOSE`, whitespace before its `^`, fails to compile, although `re`
+  accepts it: the engine reads those as nested classes and set
+  operators, so the rewrite leaves the class alone (ADR-0035). Examples: `[^a&&b]`, `[^+--]`, `[a[^b]]`,
+  `(?x)[ ^a]`. Escape the character (`[^a\&&b]`, `[^+\-\-]`, `[a\[^b]]`) or
+  write the `^` right after the `[`. Without `ASCII` such a class
+  compiles, with the engine's meaning.
 - `re`'s absolute-end anchor `\Z` is spelled `\z` by the engine;
   `\Z` in a pattern is a compile error. `\A` works as in `re`.
 - `$` matches at the end of the haystack only — unlike `re`, not
