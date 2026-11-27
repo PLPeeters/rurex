@@ -104,13 +104,13 @@ class Blob(bytes):
 # observable seam for "the transcode never ran": the stand-in block
 # collision makes the transcoder raise UnicodeEncodeError (see
 # test_surrogates.py), so a clean `re`-identical answer proves the
-# prefilter answered before any transcode. A `str` subclass is not a
-# compact string, so it never reaches the prefilter; it is here for
-# result-type parity only.
+# prefilter answered before any transcode. A `str` subclass takes the
+# same path as an exact `str`, so it has the same seam.
 NO_REQUIRED_BYTE = [
     pytest.param(cold_arabic, id="arabic"),
     pytest.param(lambda: Text(cold_arabic()), id="str-subclass"),
     pytest.param(lambda: "\U000f0000\ud800", id="transcode-would-raise"),
+    pytest.param(lambda: Text("\U000f0000\ud800"), id="str-subclass-transcode-would-raise"),
 ]
 SPLIT_SUB_PATTERN = r"@(\w+)"
 
@@ -121,6 +121,23 @@ def same_result(ours, theirs):
     assert ours == theirs
     if isinstance(theirs, (list, tuple)):
         assert [type(x) for x in ours] == [type(x) for x in theirs]
+
+
+@pytest.mark.parametrize("make", NO_REQUIRED_BYTE)
+def test_query_methods_without_the_required_byte_match_re(make):
+    # An exact `str` and a `str` subclass both answer before any transcode;
+    # the last case would raise if either were transcoded.
+    text = make()
+    ours = rurex.compile(PATTERN)
+    ref = stdre.compile(PATTERN)
+
+    assert ours.findall(text) == ref.findall(text) == []
+    assert list(ours.finditer(text)) == list(ref.finditer(text)) == []
+    assert ours.search(text) is ref.search(text) is None
+    assert ours.match(text) is ref.match(text) is None
+    assert ours.fullmatch(text) is ref.fullmatch(text) is None
+    assert ours.is_match(text) is False
+    assert ours.count(text) == 0
 
 
 @pytest.mark.parametrize("make", NO_REQUIRED_BYTE)
