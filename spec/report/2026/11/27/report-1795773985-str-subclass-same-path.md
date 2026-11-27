@@ -100,7 +100,7 @@ validated.
   for an exact `str` and a subclass alike (`TypeError: expected str instance`;
   `re` accepts it): the returned `str` is read back as UTF-8. Found while
   writing the `sub` cases; the new test avoids it. Not fixed here.
-- [open] Ticket 07's window-bounded transcode now has one path for exact
+- [acted] (done in ADR-0031) Ticket 07's window-bounded transcode now has one path for exact
   `str` and subclasses: `inspect` yields `Stored::Transcode(kind, len, data)`
   for both.
 - [open] No timing was taken. A cold non-ASCII subclass used to pay CPython's

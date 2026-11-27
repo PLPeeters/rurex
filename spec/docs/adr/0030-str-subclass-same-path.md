@@ -1,7 +1,8 @@
 # A `str` subclass is read through the same path as an exact `str`
 
 Date: 2026-11-27
-Status: accepted
+Status: accepted (the cold-cache cost under Consequences changed by
+ADR-0031: a window-bounded transcode, and a cache fill on reuse)
 
 ## Context
 

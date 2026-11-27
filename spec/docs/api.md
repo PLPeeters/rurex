@@ -357,8 +357,9 @@ the Rust extension and never leaks (the rure-python lesson).
   by `.` and negated classes, no case mapping), and the mapping is one
   code point per code point, so spans and `pos`/`endpos` are unchanged.
   Three corners still raise `UnicodeEncodeError` rather than risk a
-  wrong answer: a haystack that already contains a character from that
-  stand-in block; a pattern that names it (literally or through a
+  wrong answer: a call whose `[pos, endpos)` window (and the character
+  before `pos`) holds both a character from that stand-in block and a
+  lone surrogate; a pattern that names it (literally or through a
   `\x{...}` escape) or asks for `\p{Co}`/`\p{Cs}`; and a pattern that
   itself contains a surrogate (pattern-side parity is a separate task).
   Strings without a surrogate are untouched, so the fast paths and
@@ -368,6 +369,16 @@ the Rust extension and never leaks (the rure-python lesson).
   a `str` `repl` or callable result is used as given, lone surrogates
   and stand-in-block characters included. Adjacent lone surrogates in a
   result stay two code points, as in `re`.
+- **A `str` read through its end twice in a row keeps a UTF-8 copy.** A
+  non-ASCII `str` is matched as UTF-8. The first call reads only the
+  window it needs (`[pos, endpos)` and the character before `pos`) and
+  leaves the string untouched. When the next call on the same thread reads
+  the same string again through its end (no `endpos`), rurex has CPython
+  fill the string's own UTF-8 cache, which later calls reuse; the copy
+  lives as long as the string and shows in `sys.getsizeof` (up to 4
+  bytes per character, typically 1 to 3). A call with an `endpos`
+  before the end never fills it, and a string holding a lone surrogate is never filled
+  (ADR-0031).
 - Capture groups inside an unbounded loop report the engine's last
   successful iteration; `re` can re-enter a loop body for a final
   empty iteration (`^((x|y)*)*` group 1 is `""` in `re`, `"xyy"`
