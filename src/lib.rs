@@ -58,43 +58,44 @@ static CACHE_GENERATION: AtomicU64 = AtomicU64::new(1);
 ///
 /// Module functions (`rurex.findall(pattern, ...)` and friends) are
 /// call-dense: the same pattern text is used on every call, and the
-/// shared cache charges a lock, a hash and a key allocation each time.
-/// Comparing the pattern bytes against the previous hit by slice avoids
-/// all three. A miss falls through to the shared cache and is then
-/// recorded here; `purge` invalidates the entry through the generation
-/// counter.
+/// shared cache charges a lock and a hash each time. Comparing the
+/// pattern bytes against the previous hit by slice avoids both. A miss
+/// falls through to the shared cache and is then recorded here; `purge`
+/// invalidates the entry through the generation counter.
+///
+/// The slot owns the key buffer for good. A call that misses the slot
+/// writes its pattern into that buffer and looks the shared cache up with
+/// it, so alternating between two patterns allocates nothing on a hit.
 struct LastHit {
+    /// 0 while `rx` does not belong to `key`; real generations start at 1.
     generation: u64,
-    bytes_mode: bool,
-    flags: u32,
-    pattern: Vec<u8>,
-    rx: Py<Regex>,
+    key: CacheKey,
+    rx: Option<Py<Regex>>,
 }
 
-fn last_hit() -> &'static std::thread::LocalKey<RefCell<Option<LastHit>>> {
+impl LastHit {
+    /// Write the pattern into the slot's key buffer, reusing its
+    /// capacity, and mark `rx` as not belonging to it.
+    fn stage(&mut self, bytes_mode: bool, flags: u32, text: &[u8]) {
+        self.generation = 0;
+        self.key.0 = bytes_mode;
+        self.key.2 = flags;
+        self.key.1.clear();
+        self.key.1.extend_from_slice(text);
+    }
+}
+
+fn last_hit() -> &'static std::thread::LocalKey<RefCell<LastHit>> {
     thread_local! {
-        static LAST: RefCell<Option<LastHit>> = const { RefCell::new(None) };
+        static LAST: RefCell<LastHit> = const {
+            RefCell::new(LastHit {
+                generation: 0,
+                key: (false, Vec::new(), 0),
+                rx: None,
+            })
+        };
     }
     &LAST
-}
-
-fn remember_hit(
-    py: Python<'_>,
-    generation: u64,
-    bytes_mode: bool,
-    flags: u32,
-    pattern: &[u8],
-    rx: &Py<Regex>,
-) {
-    last_hit().with(|slot| {
-        *slot.borrow_mut() = Some(LastHit {
-            generation,
-            bytes_mode,
-            flags,
-            pattern: pattern.to_vec(),
-            rx: rx.clone_ref(py),
-        });
-    });
 }
 
 /// Compile (or fetch from the module cache) a pattern for a
@@ -132,32 +133,35 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
     };
 
     let generation = CACHE_GENERATION.load(Ordering::Relaxed);
-    let hit = last_hit().with(|slot| match &*slot.borrow() {
-        Some(h)
-            if h.generation == generation
-                && h.bytes_mode == bytes_mode
-                && h.flags == flags
-                && h.pattern.as_slice() == text =>
+    let hit = last_hit().with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(rx) = &slot.rx
+            && slot.generation == generation
+            && slot.key.0 == bytes_mode
+            && slot.key.2 == flags
+            && slot.key.1.as_slice() == text
         {
-            Some(h.rx.clone_ref(py))
+            return Some(rx.clone_ref(py));
         }
-        _ => None,
+        // Stage this pattern in the slot's own key buffer and ask the
+        // shared cache with it.
+        slot.stage(bytes_mode, flags, text);
+        let rx = CACHE
+            .lock()
+            .expect("pattern cache lock")
+            .map
+            .get(&slot.key)
+            .map(|rx| rx.clone_ref(py))?;
+        slot.rx = Some(rx.clone_ref(py));
+        slot.generation = generation;
+        Some(rx)
     });
     if let Some(rx) = hit {
         return Ok(rx);
     }
 
-    let key: CacheKey = (bytes_mode, text.to_vec(), flags);
-    {
-        let cache = CACHE.lock().expect("pattern cache lock");
-        if let Some(rx) = cache.map.get(&key) {
-            let rx = rx.clone_ref(py);
-            drop(cache);
-            remember_hit(py, generation, bytes_mode, flags, text, &rx);
-            return Ok(rx);
-        }
-    }
     let rx = Py::new(py, Regex::build(pattern, flags)?)?;
+    let key: CacheKey = (bytes_mode, text.to_vec(), flags);
     {
         let mut cache = CACHE.lock().expect("pattern cache lock");
         if cache.map.len() >= MAX_CACHE {
@@ -168,7 +172,12 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
         cache.map.insert(key.clone(), rx.clone_ref(py));
         cache.order.push_back(key);
     }
-    remember_hit(py, generation, bytes_mode, flags, text, &rx);
+    last_hit().with(|slot| {
+        let mut slot = slot.borrow_mut();
+        slot.stage(bytes_mode, flags, text);
+        slot.rx = Some(rx.clone_ref(py));
+        slot.generation = generation;
+    });
     Ok(rx)
 }
 
@@ -480,7 +489,69 @@ fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::escape_bytes;
+    use super::{cached_compile, escape_bytes};
+    use pyo3::prelude::*;
+    use pyo3::types::PyString;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    /// Counts the allocations the calling thread makes, so a test can
+    /// assert that a path allocates nothing. Other test threads run
+    /// concurrently and keep their own counts.
+    struct CountingAlloc;
+
+    thread_local! {
+        static ALLOCS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    // SAFETY: every call is forwarded to `System`; the counter is a
+    // const-initialised `Cell` with no destructor, so touching it from
+    // inside the allocator cannot allocate or recurse.
+    unsafe impl GlobalAlloc for CountingAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let _ = ALLOCS.try_with(|n| n.set(n.get() + 1));
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            let _ = ALLOCS.try_with(|n| n.set(n.get() + 1));
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: CountingAlloc = CountingAlloc;
+
+    fn allocations_in(f: impl FnOnce()) -> usize {
+        let before = ALLOCS.with(Cell::get);
+        f();
+        ALLOCS.with(Cell::get) - before
+    }
+
+    #[test]
+    fn alternating_module_patterns_do_not_allocate_on_a_cache_hit() {
+        Python::attach(|py| {
+            let a = PyString::new(py, r"cache_hit_a(\d+)");
+            let b = PyString::new(py, r"cache_hit_b(\w+)");
+            // The first call compiles and fills the shared cache.
+            let first_a = cached_compile(py, a.as_any(), 0).expect("compile a");
+            let first_b = cached_compile(py, b.as_any(), 0).expect("compile b");
+            let mut hits = Vec::with_capacity(8);
+            let allocations = allocations_in(|| {
+                for _ in 0..4 {
+                    hits.push(cached_compile(py, a.as_any(), 0).expect("hit a"));
+                    hits.push(cached_compile(py, b.as_any(), 0).expect("hit b"));
+                }
+            });
+            assert_eq!(allocations, 0);
+            assert!(hits.iter().step_by(2).all(|rx| rx.is(&first_a)));
+            assert!(hits.iter().skip(1).step_by(2).all(|rx| rx.is(&first_b)));
+        });
+    }
 
     #[test]
     fn escapes_metacharacters() {

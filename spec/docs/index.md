@@ -127,6 +127,11 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   the string's UCS units, from a per-thread cursor that holds a strong
   reference to the last large string (at least 16,384 units), so a
   `search(s, pos)` loop is linear at the cost of keeping that string alive.
+- [adr/0033-constant-per-call-costs.md](adr/0033-constant-per-call-costs.md) —
+  `RegexSet` scans release the GIL only from the 4 KB gate up, the module
+  cache's per-thread front reuses its key buffer so alternating patterns
+  allocate nothing, and parsed replacement templates are cached per
+  pattern.
 
 Workflow files (task/report/ADR lifecycle, session workflow) live in
 `spec/skills/`.
