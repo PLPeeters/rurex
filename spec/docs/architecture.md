@@ -48,6 +48,22 @@ instances with the full `re.error` attribute set (`msg`, `pattern`, `pos`,
 `lineno`, `colno`).
 A rejection that the validator accepts is an engine limit (compiled
 program too large) and maps to `rurex.error` with `None` positions.
+
+The validator reads the text after two earlier passes, which fold
+leading global flags (`(?i)` and the others) into the flag bits and
+rename `(?a:` to `(?-u:`. Both passes change the length of the text, so
+an error that follows a leading flag group or a `(?a:` reports a position
+that differs from `re`'s. This is a known defect.
+
+One text rewrite follows those passes: in a `str` pattern, `\s` and `\S`
+become `[\s\x1C-\x1F]` and `[^\s\x1C-\x1F]` wherever Unicode matching is
+on (the engine's `\s` lacks the information separators that `re`'s has;
+[adr/0037-information-separators-in-whitespace.md](adr/0037-information-separators-in-whitespace.md)).
+The engine and everything derived from the pattern text (prefilter,
+empty-match test, retry engine) read the rewritten text, while the
+validator and the reported positions use the text from before the
+rewrite, and `Pattern.pattern` is the user's original. `RegexSet`
+applies the same rewrite.
 Parsing every accepted pattern twice is what made rurex 1.4–2.5× the
 engine's compile time; [adr/0015-single-parse-compile.md](adr/0015-single-parse-compile.md)
 records the ordering.
