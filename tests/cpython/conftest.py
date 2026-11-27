@@ -89,6 +89,7 @@ EXPECTED = {
     "DebugTests.test_possesive_repeat": "DEBUG flag unsupported (ADR-0004)",
     "DebugTests.test_possesive_repeat_one": "DEBUG flag unsupported (ADR-0004)",
     "ExternalTests.test_re_tests": "backreferences unsupported (ADR-0002)",
+    "ImplementationTest.test_deprecated_modules": "tests CPython stdlib sre_* deprecation shims, not rurex; removed in Python 3.15 (internals)",
     "ImplementationTest.test_overlap_table": "tests CPython implementation internals (re._compiler, _parser, sre_*)",
     "ImplementationTest.test_repeat_minmax_overflow_maxrepeat": "engine compiled-size limit on huge bounded repeats (by-design)",
     "ImplementationTest.test_signedness": "tests CPython implementation internals (re._compiler, _parser, sre_*)",
