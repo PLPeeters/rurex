@@ -164,6 +164,10 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   cache's per-thread front reuses its key buffer so alternating patterns
   allocate nothing, and parsed replacement templates are cached per
   pattern.
+- [adr/0037-information-separators-in-whitespace.md](adr/0037-information-separators-in-whitespace.md) —
+  a compile-time rewrite of `\s`/`\S` in `str` patterns adds the
+  information separators U+001C-U+001F to match `re`, validating the
+  unrewritten text so error positions do not move.
 
 Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.
