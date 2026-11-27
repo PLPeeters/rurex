@@ -5,8 +5,9 @@
 //! as UTF-8 bytes; literal ranges only ever split at ASCII boundaries,
 //! so converting them back with `from_utf8` is lossless.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// One parsed piece of a template.
 #[derive(Debug)]
@@ -38,6 +39,63 @@ impl Template {
         let mut out = Vec::new();
         expand(self, template_bytes, &[], &[], text_mode, false, &mut out);
         Some(out)
+    }
+}
+
+/// A parsed template with the bytes its literal pieces point into, and
+/// the replacement text when it has no group reference (see
+/// `Template::literal`). What the cache holds.
+#[derive(Debug)]
+pub(crate) struct Parsed {
+    pub(crate) bytes: Box<[u8]>,
+    pub(crate) template: Template,
+    pub(crate) literal: Option<Vec<u8>>,
+}
+
+/// Templates one pattern keeps parsed. `re` keeps 512 for all patterns
+/// together; here every pattern has its own, and the module pattern cache
+/// bounds how many patterns module-level calls keep alive.
+pub(crate) const MAX_CACHED: usize = 16;
+
+/// The templates one pattern has parsed, oldest first. A template parses
+/// against the pattern's group count and names, so the cache belongs to
+/// the pattern and is keyed by the template text alone.
+#[derive(Default)]
+pub(crate) struct Cache {
+    entries: VecDeque<Arc<Parsed>>,
+}
+
+impl Cache {
+    pub(crate) const fn new() -> Self {
+        Cache {
+            entries: VecDeque::new(),
+        }
+    }
+
+    /// The parsed form of `bytes`, running `parse` only when it is not
+    /// cached. A template that fails to parse is not cached: it fails
+    /// again, the same way, on the next call.
+    pub(crate) fn get_or_parse(
+        &mut self,
+        bytes: &[u8],
+        text_mode: bool,
+        parse: impl FnOnce() -> Result<Template, TplError>,
+    ) -> Result<Arc<Parsed>, TplError> {
+        if let Some(hit) = self.entries.iter().find(|e| *e.bytes == *bytes) {
+            return Ok(Arc::clone(hit));
+        }
+        let template = parse()?;
+        let literal = template.literal(bytes, text_mode);
+        let parsed = Arc::new(Parsed {
+            bytes: bytes.into(),
+            template,
+            literal,
+        });
+        if self.entries.len() == MAX_CACHED {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(Arc::clone(&parsed));
+        Ok(parsed)
     }
 }
 
@@ -295,6 +353,63 @@ mod tests {
 
     fn parse_str(t: &str, ngroups: usize) -> Result<Template, TplError> {
         parse(t.as_bytes(), ngroups, &HashMap::new())
+    }
+
+    fn cached(cache: &mut Cache, t: &str, parses: &mut usize) -> Result<Arc<Parsed>, TplError> {
+        cache.get_or_parse(t.as_bytes(), true, || {
+            *parses += 1;
+            parse_str(t, 1)
+        })
+    }
+
+    #[test]
+    fn a_cached_template_is_not_parsed_again() {
+        let mut cache = Cache::new();
+        let mut parses = 0;
+        let first = cached(&mut cache, r"\1-x", &mut parses).unwrap();
+        let again = cached(&mut cache, r"\1-x", &mut parses).unwrap();
+        assert_eq!(parses, 1);
+        assert!(Arc::ptr_eq(&first, &again));
+        let other = cached(&mut cache, r"\1-y", &mut parses).unwrap();
+        assert_eq!(parses, 2);
+        assert!(!Arc::ptr_eq(&first, &other));
+    }
+
+    #[test]
+    fn the_cache_keeps_the_literal_replacement() {
+        let mut cache = Cache::new();
+        let mut parses = 0;
+        let plain = cached(&mut cache, r"a\n", &mut parses).unwrap();
+        assert_eq!(plain.literal.as_deref(), Some(b"a\n".as_slice()));
+        let grouped = cached(&mut cache, r"\1", &mut parses).unwrap();
+        assert!(grouped.literal.is_none());
+    }
+
+    #[test]
+    fn the_cache_is_bounded_and_drops_the_oldest_first() {
+        let mut cache = Cache::new();
+        let mut parses = 0;
+        for i in 0..MAX_CACHED + 5 {
+            cached(&mut cache, &format!("t{i}"), &mut parses).unwrap();
+        }
+        assert_eq!(cache.entries.len(), MAX_CACHED);
+        let before = parses;
+        cached(&mut cache, &format!("t{}", MAX_CACHED + 4), &mut parses).unwrap();
+        assert_eq!(parses, before, "the newest entry is still cached");
+        cached(&mut cache, "t0", &mut parses).unwrap();
+        assert_eq!(parses, before + 1, "the oldest entry was dropped");
+    }
+
+    #[test]
+    fn a_template_that_fails_to_parse_is_not_cached() {
+        let mut cache = Cache::new();
+        let mut parses = 0;
+        for _ in 0..2 {
+            let err = cached(&mut cache, r"\2", &mut parses).unwrap_err();
+            assert_eq!(err.msg, "invalid group reference 2");
+        }
+        assert_eq!(parses, 2);
+        assert!(cache.entries.is_empty());
     }
 
     #[test]
