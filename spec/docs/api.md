@@ -362,11 +362,12 @@ the Rust extension and never leaks (the rure-python lesson).
   `\x{...}` escape) or asks for `\p{Co}`/`\p{Cs}`; and a pattern that
   itself contains a surrogate (pattern-side parity is a separate task).
   Strings without a surrogate are untouched, so the fast paths and
-  their cost are unchanged. `sub`/`subn` restore only text taken from
-  the haystack (the gaps and group copies); a `str` `repl` or callable
-  result is used as given, lone surrogates and stand-in-block
-  characters included. Adjacent lone surrogates in a result stay two
-  code points, as in `re`.
+  their cost are unchanged. A `str` subclass instance is matched the
+  same way, and none of its overridden methods is called. `sub`/`subn`
+  restore only text taken from the haystack (the gaps and group copies);
+  a `str` `repl` or callable result is used as given, lone surrogates
+  and stand-in-block characters included. Adjacent lone surrogates in a
+  result stay two code points, as in `re`.
 - Capture groups inside an unbounded loop report the engine's last
   successful iteration; `re` can re-enter a loop body for a final
   empty iteration (`^((x|y)*)*` group 1 is `""` in `re`, `"xyy"`

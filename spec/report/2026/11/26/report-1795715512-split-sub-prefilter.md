@@ -126,9 +126,11 @@ For comparison the baseline `re` was not run; this is rurex before/after.
   was taken on the development laptop (unpinned, see Measured). The
   regexus-grade protocol (pinned CPUs, governor, free-threaded) was not
   met and the numbers are not published.
-- [open] `str` subclasses never reach the prefilter (non-compact layout),
+- [acted] `str` subclasses never reach the prefilter (non-compact layout),
   so a subclass haystack always pays the transcode for every method. It
-  is a rare input, so nothing was done.
+  is a rare input, so nothing was done. (Fixed: ADR-0025 reads a subclass
+  through the non-compact `data` pointer, so it is prefiltered like an
+  exact `str`.)
 
 ### Tooling/process
 

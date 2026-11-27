@@ -371,6 +371,11 @@ fn subn(
 
 #[pymodule]
 fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // Detect the PEP 393 layout now. Detection allocates GC-tracked
+    // objects, so a collection inside it can run a finalizer; done lazily
+    // on a first call, a finalizer that calls rurex would re-enter it
+    // (ADR-0025). Later calls only read the cached result.
+    utf8::layout(m.py());
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(escape, m)?)?;
     m.add_function(wrap_pyfunction!(compile, m)?)?;
