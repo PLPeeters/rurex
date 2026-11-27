@@ -70,6 +70,16 @@ impl Bundle {
     }
 }
 
+/// Why the engine refused a pattern.
+#[derive(Debug)]
+pub struct BuildError {
+    /// The message, as the `regex` crate words it.
+    pub message: String,
+    /// The compiled program exceeded the size limit. The pattern's syntax
+    /// is fine, so there is nothing to explain from its text.
+    pub size_limit: bool,
+}
+
 /// A compiled pattern that owns the caches it searches with.
 pub struct Engine {
     meta: meta::Regex,
@@ -82,7 +92,7 @@ impl Engine {
     /// (`regex::builders`), with the flag translation of `cfg`, so
     /// matches are identical. `bytes` selects byte patterns (no UTF-8
     /// requirement on the haystack or the matches).
-    pub fn new(pattern: &str, cfg: &Config, bytes: bool) -> Result<Engine, String> {
+    pub fn new(pattern: &str, cfg: &Config, bytes: bool) -> Result<Engine, BuildError> {
         meta::Builder::new()
             .configure(
                 meta::Config::new()
@@ -108,12 +118,16 @@ impl Engine {
             })
             .map_err(|e| {
                 // The messages the `regex` crate gives for the same errors.
-                if let Some(limit) = e.size_limit() {
-                    format!("Compiled regex exceeds size limit of {limit} bytes.")
-                } else if let Some(syntax) = e.syntax_error() {
-                    syntax.to_string()
-                } else {
-                    e.to_string()
+                let size_limit = e.size_limit();
+                BuildError {
+                    message: if let Some(limit) = size_limit {
+                        format!("Compiled regex exceeds size limit of {limit} bytes.")
+                    } else if let Some(syntax) = e.syntax_error() {
+                        syntax.to_string()
+                    } else {
+                        e.to_string()
+                    },
+                    size_limit: size_limit.is_some(),
                 }
             })
     }
