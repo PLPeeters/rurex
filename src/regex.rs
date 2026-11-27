@@ -229,28 +229,42 @@ fn to_py_spans(s: &str, ascii: bool, start: (usize, usize), spans: &mut [Option<
 /// single left-to-right walk stops at the farther of the two indices;
 /// `endpos=None` and `pos=0` walk nothing. Unreached indices clamp to the
 /// text end, and `endpos < pos` yields `None`, exactly like `window`.
+///
+/// `s` starts at character `base` of the string (`Hay::Text`'s third
+/// field; `0` unless a cold string was transcoded for the window only).
+/// `pos` and `endpos` stay indices into the whole string: the walk runs
+/// on `s` with them shifted by `base`, and the returned character index
+/// is shifted back. `base` is at most `pos`, and an ASCII view has none.
 fn text_window(
     s: &str,
     ascii: bool,
+    base: usize,
     pos: usize,
     endpos: Option<usize>,
 ) -> Option<(usize, usize, usize)> {
     if ascii {
         return window(pos, endpos, s.len()).map(|(pb, eb)| (pb, eb, pb));
     }
-    let far = endpos.map_or(pos, |e| pos.max(e));
-    let mut pb = if pos == 0 { Some(0) } else { None };
+    let (rel_pos, rel_end) = (
+        pos - base,
+        match endpos {
+            Some(e) => Some(e.checked_sub(base)?),
+            None => None,
+        },
+    );
+    let far = rel_end.map_or(rel_pos, |e| rel_pos.max(e));
+    let mut pb = if rel_pos == 0 { Some(0) } else { None };
     // `endpos = 0` is the one bound the walk below cannot discover,
     // because the walk is skipped when nothing is farther than 0.
-    let mut eb = if endpos == Some(0) { 0 } else { s.len() };
+    let mut eb = if rel_end == Some(0) { 0 } else { s.len() };
     let mut seen = 0;
     if far > 0 {
         for (i, (b, _)) in s.char_indices().enumerate() {
             seen = i + 1;
-            if i == pos {
+            if i == rel_pos {
                 pb = Some(b);
             }
-            if endpos == Some(i) {
+            if rel_end == Some(i) {
                 eb = b;
             }
             if i >= far {
@@ -261,7 +275,7 @@ fn text_window(
     counters::add(Counter::Walked, seen);
     // A `pos` past the last character clamps to the text end, whose
     // character index is the whole walk's count.
-    let pc = if pb.is_some() { pos } else { seen };
+    let pc = base + if pb.is_some() { rel_pos } else { seen };
     window(pb.unwrap_or(s.len()), Some(eb), s.len()).map(|(pb, eb)| (pb, eb, pc))
 }
 
@@ -482,10 +496,11 @@ fn window(pos: usize, end: Option<usize>, len: usize) -> Option<(usize, usize)> 
 }
 
 pub(crate) enum Hay<'a> {
-    /// The UTF-8 view, plus whether a lone surrogate was mapped to a
-    /// stand-in (in which case text results are rebuilt from the
-    /// original object).
-    Text(&'a str, bool),
+    /// The UTF-8 view, whether a lone surrogate was mapped to a stand-in
+    /// (in which case text results are rebuilt from the original
+    /// object), and the character index of the view's first character:
+    /// `0` unless the view is a windowed transcode of a cold string.
+    Text(&'a str, bool, usize),
     Bytes(&'a [u8]),
 }
 
@@ -718,10 +733,11 @@ impl<'py> HayKeep<'py> {
     /// CPython UTF-8 cache is warm are borrowed zero-copy; cold
     /// non-ASCII strings are transcoded in Rust (several times
     /// faster than CPython's encoder) into `owned`. CPython's cache
-    /// is never populated by us.
+    /// is only populated on a repeated whole-string read
+    /// (`utf8::fill_on_reuse`, ADR-0033).
     pub(crate) fn hay(&mut self, stand_in: bool) -> PyResult<Hay<'_>> {
         Ok(self
-            .hay_impl(None, stand_in)?
+            .hay_impl(None, stand_in, None)?
             .expect("without a prefilter a haystack always exists"))
     }
 
@@ -730,30 +746,35 @@ impl<'py> HayKeep<'py> {
     /// only parsed for it when a cold string actually reaches the test.
     /// `None` means the prefilter proved that no match can exist in this
     /// haystack, so the caller returns its no-match answer without
-    /// transcoding or scanning.
+    /// transcoding or scanning. With a `window`, a cold string is
+    /// transcoded and prefiltered for that window only (`Hay::Text`'s
+    /// third field says where the view starts).
     pub(crate) fn hay_with(
         &mut self,
         cold: Option<&prefilter::Cold<'_>>,
         stand_in: bool,
+        window: Option<crate::utf8::Window>,
     ) -> PyResult<Option<Hay<'_>>> {
-        self.hay_impl(cold, stand_in)
+        self.hay_impl(cold, stand_in, window)
     }
 
     fn hay_impl(
         &mut self,
         cold: Option<&prefilter::Cold<'_>>,
         stand_in: bool,
+        window: Option<crate::utf8::Window>,
     ) -> PyResult<Option<Hay<'_>>> {
         match self {
             HayKeep::Text(bound, owned) => {
-                match crate::utf8::utf8_of_filtered(bound, cold, stand_in)? {
-                    crate::utf8::Utf8Buf::Borrowed(s, mapped) => Ok(Some(Hay::Text(s, mapped))),
+                match crate::utf8::utf8_of_filtered(bound, cold, stand_in, window)? {
+                    crate::utf8::Utf8Buf::Borrowed(s, mapped) => Ok(Some(Hay::Text(s, mapped, 0))),
                     crate::utf8::Utf8Buf::Owned(s) => {
-                        let mapped = s.mapped();
+                        let (mapped, base) = (s.mapped(), s.base());
                         *owned = Some(s);
                         Ok(Some(Hay::Text(
                             owned.as_ref().expect("just stored").as_str(),
                             mapped,
+                            base,
                         )))
                     }
                     crate::utf8::Utf8Buf::NoMatch => Ok(None),
@@ -1278,14 +1299,19 @@ impl Regex {
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
         let re = this.clone_ref(py);
         let mut keep = extract_hay(bytes_mode, string)?;
-        let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
+        let Some(hay) = keep.hay_with(
+            slf.cold().as_ref(),
+            slf.stand_in,
+            Some(crate::utf8::Window { pos, endpos }),
+        )?
+        else {
             return Ok(None);
         };
         let engine = slf.start_anchored()?;
         match hay {
-            Hay::Text(s, _mapped) => {
+            Hay::Text(s, _mapped, base) => {
                 let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, pc)) = text_window(s, ascii, pos, endpos) else {
+                let Some((pb, eb, pc)) = text_window(s, ascii, base, pos, endpos) else {
                     return Ok(None);
                 };
                 let ep = text_endpos(string, endpos)?;
@@ -1337,13 +1363,18 @@ impl Regex {
         let re = this.clone_ref(py);
         let mut keep = extract_hay(bytes_mode, string)?;
         let detach = keep.detachable();
-        let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
+        let Some(hay) = keep.hay_with(
+            slf.cold().as_ref(),
+            slf.stand_in,
+            Some(crate::utf8::Window { pos, endpos }),
+        )?
+        else {
             return Ok(None);
         };
         match hay {
-            Hay::Text(s, _mapped) => {
+            Hay::Text(s, _mapped, base) => {
                 let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, pc)) = text_window(s, ascii, pos, endpos) else {
+                let Some((pb, eb, pc)) = text_window(s, ascii, base, pos, endpos) else {
                     return Ok(None);
                 };
                 let ep = text_endpos(string, endpos)?;
@@ -1466,19 +1497,30 @@ impl Regex {
         };
         // `None` from the prefilter means no match can exist, which is
         // the same state as an invalid window: an exhausted iterator.
-        let (window_ok, effective_endpos) =
-            match keep.hay_with(slf.cold().as_ref(), slf.stand_in)? {
-                Some(Hay::Text(s, _)) => (
-                    text_window(s, crate::utf8::is_ascii_obj(string), pos, endpos),
-                    text_endpos(string, endpos)?,
-                ),
-                Some(Hay::Bytes(b)) => (
-                    window(pos, endpos, b.len()).map(|(pb, eb)| (pb, eb, 0)),
-                    clamp_endpos(endpos, b.len()),
-                ),
-                // No match can exist, so no `Match` reads this value.
-                None => (None, 0),
-            };
+        let (window_ok, effective_endpos) = match keep.hay_with(
+            slf.cold().as_ref(),
+            slf.stand_in,
+            Some(crate::utf8::Window { pos, endpos }),
+        )? {
+            Some(Hay::Text(s, _, base)) => (
+                text_window(s, crate::utf8::is_ascii_obj(string), base, pos, endpos),
+                text_endpos(string, endpos)?,
+            ),
+            Some(Hay::Bytes(b)) => (
+                window(pos, endpos, b.len()).map(|(pb, eb)| (pb, eb, 0)),
+                clamp_endpos(endpos, b.len()),
+            ),
+            // No match can exist, so no `Match` reads this value.
+            None => (None, 0),
+        };
+        // A cold string was transcoded for the window only, so the
+        // iterator keeps that view: the byte bounds below are relative to
+        // it, and re-reading the string per step would also fill
+        // CPython's UTF-8 cache with the whole text.
+        let utf8 = match &mut keep {
+            HayKeep::Text(_, owned) => owned.take(),
+            _ => None,
+        };
         let names = slf.names.clone();
         // An invalid window (endpos < pos after clamping) yields an
         // exhausted iterator immediately. Offset conversion counts from
@@ -1500,8 +1542,7 @@ impl Regex {
             end_b,
             chars_seen,
             bytes_seen: scan,
-            utf8: None,
-            mapped: false,
+            utf8,
             names,
             bytes_mode,
             done,
@@ -1517,13 +1558,13 @@ impl Regex {
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
         let mut items: Vec<Bound<'_, PyAny>> = Vec::new();
         let mut keep = extract_hay(bytes_mode, string)?;
-        let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
+        let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in, None)? else {
             // Nothing matched: `re` returns the haystack itself. Only a
             // `str` gets here, since only a cold `str` is prefiltered.
             return PyList::new(py, [unmatched_text(py, string)?]);
         };
         match (hay, &slf.inner) {
-            (Hay::Text(s, mapped), Inner::Text(engine)) => {
+            (Hay::Text(s, mapped, _), Inner::Text(engine)) => {
                 let retry = slf.retry_engine().map(Arc::as_ref);
                 let mut prev = 0usize;
                 let mut scan = 0usize;
@@ -1614,13 +1655,18 @@ impl Regex {
         let re = this.clone_ref(py);
         let mut keep = extract_hay(bytes_mode, string)?;
         let detach = keep.detachable();
-        let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
+        let Some(hay) = keep.hay_with(
+            slf.cold().as_ref(),
+            slf.stand_in,
+            Some(crate::utf8::Window { pos, endpos }),
+        )?
+        else {
             return Ok(None);
         };
         match hay {
-            Hay::Text(s, _mapped) => {
+            Hay::Text(s, _mapped, base) => {
                 let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, pc)) = text_window(s, ascii, pos, endpos) else {
+                let Some((pb, eb, pc)) = text_window(s, ascii, base, pos, endpos) else {
                     return Ok(None);
                 };
                 let ep = text_endpos(string, endpos)?;
@@ -1685,13 +1731,18 @@ impl Regex {
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
         let mut keep = extract_hay(bytes_mode, string)?;
         let detach = keep.detachable();
-        let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
+        let Some(hay) = keep.hay_with(
+            slf.cold().as_ref(),
+            slf.stand_in,
+            Some(crate::utf8::Window { pos, endpos }),
+        )?
+        else {
             return Ok(0);
         };
         match hay {
-            Hay::Text(s, _mapped) => {
+            Hay::Text(s, _mapped, base) => {
                 let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, _)) = text_window(s, ascii, pos, endpos) else {
+                let Some((pb, eb, _)) = text_window(s, ascii, base, pos, endpos) else {
                     return Ok(0);
                 };
                 let engine = match &slf.inner {
@@ -1730,13 +1781,18 @@ impl Regex {
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
         let mut keep = extract_hay(bytes_mode, string)?;
         let detach = keep.detachable();
-        let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
+        let Some(hay) = keep.hay_with(
+            slf.cold().as_ref(),
+            slf.stand_in,
+            Some(crate::utf8::Window { pos, endpos }),
+        )?
+        else {
             return Ok(PyList::empty(py));
         };
         match (hay, &slf.inner) {
-            (Hay::Text(s, mapped), Inner::Text(engine)) => {
+            (Hay::Text(s, mapped, base), Inner::Text(engine)) => {
                 let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, _)) = text_window(s, ascii, pos, endpos) else {
+                let Some((pb, eb, _)) = text_window(s, ascii, base, pos, endpos) else {
                     return Ok(PyList::empty(py));
                 };
                 let retry = slf.retry_engine().map(Arc::as_ref);
@@ -1822,11 +1878,11 @@ impl Regex {
     fn is_match<'py>(&self, py: Python<'py>, string: &Bound<'py, PyAny>) -> PyResult<bool> {
         let mut keep = extract_hay(matches!(self.inner, Inner::Bytes(_)), string)?;
         let detach = keep.detachable();
-        let Some(hay) = keep.hay_with(self.cold().as_ref(), self.stand_in)? else {
+        let Some(hay) = keep.hay_with(self.cold().as_ref(), self.stand_in, None)? else {
             return Ok(false);
         };
         match hay {
-            Hay::Text(s, _mapped) => {
+            Hay::Text(s, _mapped, _) => {
                 let re = match &self.inner {
                     Inner::Text(re) => re,
                     Inner::Bytes(_) => unreachable!(),
@@ -1917,7 +1973,6 @@ impl Regex {
             chars_seen: it.chars_seen,
             bytes_seen: it.bytes_seen,
             utf8: it.utf8,
-            mapped: it.mapped,
             names: it.names,
             bytes_mode: it.bytes_mode,
             done: it.done,
@@ -2537,7 +2592,7 @@ pub(crate) fn substitute(
 
     let detach = keep.detachable();
     let ascii = crate::utf8::is_ascii_obj(string);
-    let Some(hay) = keep.hay_with(reg.cold().as_ref(), reg.stand_in)? else {
+    let Some(hay) = keep.hay_with(reg.cold().as_ref(), reg.stand_in, None)? else {
         // Nothing matched: the haystack itself, as in `split_from`.
         return Ok((unmatched_text(py, string)?.unbind(), 0));
     };
@@ -2552,7 +2607,7 @@ pub(crate) fn substitute(
         Repl::Callable(_) => None,
     };
     match (hay, &reg.inner) {
-        (Hay::Text(s, mapped), Inner::Text(engine)) => {
+        (Hay::Text(s, mapped, _), Inner::Text(engine)) => {
             if let Some(lit) = &literal {
                 let (out, n) = maybe_detach(py, detach, s.len(), || {
                     engine.with(|engine, _| {
@@ -2828,13 +2883,13 @@ pub struct FindIter {
     /// haystack from its start (text mode only).
     chars_seen: usize,
     bytes_seen: usize,
-    /// The transcoded UTF-8, kept for the iterator's lifetime when the
-    /// cold path had to materialise it (see `utf8_of`). Borrowed (ASCII
-    /// or warm) haystacks leave this empty and are re-borrowed per step.
+    /// The view `utf8_of_filtered` transcoded at creation, kept for the
+    /// iterator's lifetime: a cold string's window (`bytes_seen`, `scan`
+    /// and `end_b` are byte offsets into it), or the whole text when the
+    /// layout was not validated. Borrowed haystacks (ASCII, a warm cache,
+    /// or one `fill_on_reuse` filled) leave this empty and are re-borrowed
+    /// per step.
     utf8: Option<crate::utf8::Utf8Scratch>,
-    /// Whether the text view had a surrogate mapped to a stand-in (see
-    /// `SreScanner::mapped`); carried into a scanner built from here.
-    mapped: bool,
     names: Option<Arc<Vec<Option<String>>>>,
     bytes_mode: bool,
     done: bool,
@@ -2862,27 +2917,14 @@ impl FindIter {
         match (&re_ref.inner, self.bytes_mode) {
             (Inner::Text(engine), false) => {
                 let bound = self.string.bind(py);
-                // One extraction per step: it is the cheap borrow path
-                // (ASCII data or CPython's warm cache). Only when it
-                // fails -- a haystack with a lone surrogate -- do we
-                // transcode ourselves and keep the buffer for the
-                // iterator's lifetime.
-                let borrowed = if self.utf8.is_none() {
-                    bound.extract::<&str>().ok()
-                } else {
-                    None
-                };
-                if self.utf8.is_none() && borrowed.is_none() {
-                    if let crate::utf8::Utf8Buf::Owned(scratch) =
-                        crate::utf8::utf8_of(bound.cast::<PyString>()?, re_ref.stand_in)?
-                    {
-                        self.mapped = scratch.mapped();
-                        self.utf8 = Some(scratch);
-                    }
-                }
+                // A cold string was transcoded at creation and the
+                // iterator kept that view. Otherwise the creation view
+                // was a borrow (ASCII data or CPython's UTF-8 cache,
+                // which is never freed), so extracting again is the
+                // same cheap borrow.
                 let s: &str = match &self.utf8 {
                     Some(scratch) => scratch.as_str(),
-                    None => borrowed.expect("extracted or transcoded above"),
+                    None => bound.extract::<&str>()?,
                 };
                 let hay = &s[..self.end_b];
                 let scan = self.scan;
@@ -2989,10 +3031,8 @@ pub struct SreScanner {
     end_b: usize,
     chars_seen: usize,
     bytes_seen: usize,
+    /// The view kept from creation (see `FindIter::utf8`).
     utf8: Option<crate::utf8::Utf8Scratch>,
-    /// Whether the text view had a surrogate mapped to a stand-in; set
-    /// on the first step from the transcoder.
-    mapped: bool,
     names: Option<Arc<Vec<Option<String>>>>,
     bytes_mode: bool,
     done: bool,
@@ -3011,27 +3051,14 @@ impl SreScanner {
         match (&re_ref.inner, self.bytes_mode) {
             (Inner::Text(engine), false) => {
                 let bound = self.string.bind(py);
-                // One extraction per step: it is the cheap borrow path
-                // (ASCII data or CPython's warm cache). Only when it
-                // fails -- a haystack with a lone surrogate -- do we
-                // transcode ourselves and keep the buffer for the
-                // iterator's lifetime.
-                let borrowed = if self.utf8.is_none() {
-                    bound.extract::<&str>().ok()
-                } else {
-                    None
-                };
-                if self.utf8.is_none() && borrowed.is_none() {
-                    if let crate::utf8::Utf8Buf::Owned(scratch) =
-                        crate::utf8::utf8_of(bound.cast::<PyString>()?, re_ref.stand_in)?
-                    {
-                        self.mapped = scratch.mapped();
-                        self.utf8 = Some(scratch);
-                    }
-                }
+                // A cold string was transcoded at creation and the
+                // iterator kept that view. Otherwise the creation view
+                // was a borrow (ASCII data or CPython's UTF-8 cache,
+                // which is never freed), so extracting again is the
+                // same cheap borrow.
                 let s: &str = match &self.utf8 {
                     Some(scratch) => scratch.as_str(),
-                    None => borrowed.expect("extracted or transcoded above"),
+                    None => bound.extract::<&str>()?,
                 };
                 let hay = &s[..self.end_b];
                 let scan = self.scan;
@@ -3247,6 +3274,8 @@ impl Scanner {
         let s = string.extract::<&str>().map_err(|_| {
             PyTypeError::new_err("cannot scan a bytes-like object with a str scanner")
         })?;
+        // `s` is the object's own UTF-8 (extracted above, so a lone surrogate
+        // already failed), so no result text needs a stand-in restored.
         // Everything needed after `slf` is consumed by into_pyobject.
         let actions: Vec<Py<PyAny>> = slf.actions.iter().map(|a| a.clone_ref(py)).collect();
         let last_match_cell = slf.last_match.clone();
@@ -3264,7 +3293,6 @@ impl Scanner {
             chars_seen: 0,
             bytes_seen: 0,
             utf8: None,
-            mapped: false,
             names: None,
             bytes_mode: false,
             done: false,
@@ -3284,7 +3312,7 @@ impl Scanner {
             }
             i_char = j_char;
             i_byte = state.bytes_seen;
-            let token = text_result(py, &s[byte_start..state.bytes_seen], state.mapped)?;
+            let token = text_result(py, &s[byte_start..state.bytes_seen], false)?;
             let Some(lastindex) = m.lastindex() else {
                 break;
             };
@@ -3304,7 +3332,7 @@ impl Scanner {
                 result.push(value.into_bound(py));
             }
         }
-        let rest = text_result(py, &s[i_byte..], state.mapped)?;
+        let rest = text_result(py, &s[i_byte..], false)?;
         Ok((PyList::new(py, result)?, rest.into_any()))
     }
 }
@@ -3325,21 +3353,21 @@ mod tests {
 
     #[test]
     fn ascii_window_is_the_clamped_indices_without_a_walk() {
-        assert_eq!(text_window("abcdef", true, 2, Some(4)), Some((2, 4, 2)));
-        assert_eq!(text_window("abcdef", true, 9, None), Some((6, 6, 6)));
-        assert_eq!(text_window("abcdef", true, 0, Some(0)), Some((0, 0, 0)));
-        assert_eq!(text_window("abcdef", true, 3, Some(2)), None);
+        assert_eq!(text_window("abcdef", true, 0, 2, Some(4)), Some((2, 4, 2)));
+        assert_eq!(text_window("abcdef", true, 0, 9, None), Some((6, 6, 6)));
+        assert_eq!(text_window("abcdef", true, 0, 0, Some(0)), Some((0, 0, 0)));
+        assert_eq!(text_window("abcdef", true, 0, 3, Some(2)), None);
     }
 
     #[test]
     fn non_ascii_window_reports_the_character_index_of_its_start() {
         // "é" is 2 bytes, "\u{1f600}" is 4.
         let s = "é\u{1f600}aé";
-        assert_eq!(text_window(s, false, 0, None), Some((0, 9, 0)));
-        assert_eq!(text_window(s, false, 1, None), Some((2, 9, 1)));
-        assert_eq!(text_window(s, false, 2, Some(3)), Some((6, 7, 2)));
-        assert_eq!(text_window(s, false, 3, Some(0)), None);
-        assert_eq!(text_window(s, false, 0, Some(0)), Some((0, 0, 0)));
+        assert_eq!(text_window(s, false, 0, 0, None), Some((0, 9, 0)));
+        assert_eq!(text_window(s, false, 0, 1, None), Some((2, 9, 1)));
+        assert_eq!(text_window(s, false, 0, 2, Some(3)), Some((6, 7, 2)));
+        assert_eq!(text_window(s, false, 0, 3, Some(0)), None);
+        assert_eq!(text_window(s, false, 0, 0, Some(0)), Some((0, 0, 0)));
     }
 
     #[test]
@@ -3347,9 +3375,22 @@ mod tests {
         let s = "é\u{1f600}a";
         // A `pos` at or past the end clamps to the text end, whose
         // character index is the character count, not `pos`.
-        assert_eq!(text_window(s, false, 3, None), Some((7, 7, 3)));
-        assert_eq!(text_window(s, false, 50, None), Some((7, 7, 3)));
-        assert_eq!(text_window(s, false, 50, Some(60)), Some((7, 7, 3)));
-        assert_eq!(text_window(s, false, 1, Some(50)), Some((2, 7, 1)));
+        assert_eq!(text_window(s, false, 0, 3, None), Some((7, 7, 3)));
+        assert_eq!(text_window(s, false, 0, 50, None), Some((7, 7, 3)));
+        assert_eq!(text_window(s, false, 0, 50, Some(60)), Some((7, 7, 3)));
+        assert_eq!(text_window(s, false, 0, 1, Some(50)), Some((2, 7, 1)));
+    }
+    /// A view that starts at character `base` of the string: the bounds
+    /// are byte offsets into the view, the character index is the
+    /// string's own.
+    #[test]
+    fn text_window_over_a_view_that_starts_mid_string() {
+        // The string "ab😀éd"; the view holds its characters from 2 on.
+        let view = "😀éd";
+        assert_eq!(text_window(view, false, 2, 3, None), Some((4, 7, 3)));
+        assert_eq!(text_window(view, false, 2, 3, Some(4)), Some((4, 6, 3)));
+        assert_eq!(text_window(view, false, 2, 2, Some(3)), Some((0, 4, 2)));
+        assert_eq!(text_window(view, false, 2, 5, None), Some((7, 7, 5)));
+        assert_eq!(text_window(view, false, 2, 3, Some(1)), None);
     }
 }

@@ -144,6 +144,11 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   a `str` subclass instance is read through the validated layout's
   non-compact `data` pointer, so stand-ins, the cold-`str` prefilter and
   the Rust transcode apply to it as to an exact `str`.
+- [adr/0033-window-bounded-transcode.md](adr/0033-window-bounded-transcode.md) —
+  a cold non-ASCII `str` is transcoded (and prefiltered) for the call's
+  `[pos - 1, endpos)` window only, and CPython's UTF-8 cache is filled when
+  the same string is read through its end twice in a row; the non-ASCII
+  lexer loop stays quadratic until the warm `pos` walk is removed.
 
 Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

@@ -115,9 +115,10 @@ or a density: the same document (1024 K characters, word and match
 counts equal within 2%) rendered as compact ASCII, Latin-1 (UCS-1 non-
 ASCII), Cyrillic (UCS-2) and Cyrillic plus one astral character (UCS-4),
 each `str` measured with CPython's UTF-8 cache cold and warm, plus the
-same characters as UTF-8 `bytes`. rurex matches UTF-8 and its transcode
-path never writes that cache, so a cold `str` pays one UCS-to-UTF-8
-encode per call while
+same characters as UTF-8 `bytes`. rurex matches UTF-8 and writes that
+cache only for a string that one thread reads through its end twice in a
+row, so a cold `str` (the harness rotates over equal copies) pays one
+UCS-to-UTF-8 encode per call while
 `re`, which matches the UCS buffer directly, pays nothing; the warm row
 is what the borrow path looks like once anything in the process has
 encoded the string. Rows are compared at equal character count, not

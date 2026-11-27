@@ -92,6 +92,22 @@ def _available_cpus():
         return set(range(os.cpu_count() or 1))
 
 
+def forget_last_cold_read():
+    """Clear what rurex remembers of this thread's last cold read.
+
+    rurex fills a string's UTF-8 cache when a thread reads the same cold
+    string through its end twice in a row, and it identifies that string
+    by address, length and storage width (ADR-0033). A document allocated
+    at the address of a freed string of the same length and width, which
+    the allocator readily hands out, would be taken for that string and
+    filled by its first call. Reading one short fresh string replaces
+    the record with a key no benchmark document can match. Call it on the
+    measuring thread after the cold documents exist and before the timer
+    starts.
+    """
+    rurex.compile("(?s).").search("é" + str(time.perf_counter_ns()))
+
+
 def require_plain_build():
     """Exit when the installed rurex is the counting test build (ADR-0028).
 

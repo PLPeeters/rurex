@@ -97,8 +97,8 @@ stored program.
   `str` walks characters to the farther of the two bounds and reports the
   character index of the window start; span conversion counts from
   there, never from the text start. That walk is still O(max(`pos`,
-  `endpos`)) per call, and a cold string also pays the whole-text
-  transcode; the scanner and `finditer` convert incrementally
+  `endpos`)) per call, for a warm string; a cold string is transcoded for
+  the window only (below); the scanner and `finditer` convert incrementally
   ([adr/0027-window-conversion.md](adr/0027-window-conversion.md)).
 - `sub`/`subn` take a whole-scan literal path when the parsed template
   has no group reference and the pattern cannot match empty text: one
@@ -242,7 +242,8 @@ UTF-8, so a `str` haystack must be viewed as UTF-8, in three ways
 1. ASCII — the UCS-1 data is already valid UTF-8, borrowed zero-copy;
 2. non-ASCII whose CPython UTF-8 cache is warm — borrowed zero-copy
    (rurex's transcode path never writes that cache: it is
-   `PyMem_Malloc`-owned; the entry points that do fill it are below);
+   `PyMem_Malloc`-owned; the entry points that do fill it, among them
+   `PyUnicode_AsUTF8AndSize`, are below);
 3. non-ASCII with a cold cache — first checked against the pattern's
    required first byte (below); only if that byte occurs is it
    transcoded into an owned buffer, by the AVX2 kernel where available
@@ -252,19 +253,35 @@ UTF-8, so a `str` haystack must be viewed as UTF-8, in three ways
    run during the encode; shorter sources stay GIL-held because the
    handoff would cost more than the encode (ADR-0014).
 
-Five paths do make CPython fill that cache, because they take the
-haystack through `extract::<&str>`, which calls `PyUnicode_AsUTF8`: the
-per-step fetch of `FindIter` and of `SreScanner`, the legacy
-`Scanner.scan`, the first `Match.endpos` read when `endpos` is `None`,
-and the `PyUnicode_AsUTF8AndSize` fallback that every operation takes
-when layout detection fails. Every other operation (`search`, `match`,
-`fullmatch`, `findall`, `split`, `sub`, `count`) only reads the cache
-through the detected layout. The consequence is per call, not per
-string: a program that only calls `sub` on a cold non-ASCII document
-re-encodes it on every call, while one `finditer` step — or one
-`endpos` read — leaves every later call on that string borrowing the
-cached bytes. The benchmark's warm encoding regime is built from
-exactly that step (`docs/benchmarks.md`, ADR-0025).
+Three paths make CPython fill that cache: the reuse fill described
+next; the legacy `Scanner.scan`, which takes the haystack through
+`extract::<&str>` (`PyUnicode_AsUTF8`); and the `to_cow` fallback
+(`PyUnicode_AsUTF8AndSize`) that every operation takes when layout
+detection fails and for one object whose layout cannot be validated, such
+as a legacy string that was never readied. No other path fills it. The per-step fetch of
+`FindIter` and of `SreScanner` calls `extract::<&str>` only when the
+creation view was already a borrow, so it finds a filled cache or ASCII
+data, and `Match.endpos` is a stored field. One `finditer` step does not
+warm a string. The benchmark's warm encoding regime is built with two
+whole-string reads in a row, and its cold regime rotates over equal
+copies so that no string is read twice in a row (`docs/benchmarks.md`,
+ADR-0025).
+
+A cold call transcodes, and runs the prefilter over, only the units it
+can read: `[pos - 1, endpos)` clamped to the string, because a UCS index
+is a unit index and the engine looks back one character (`Window::units`;
+the whole string for `split`, `sub`, `is_match` and the regex set). The
+view's first character index travels as `Utf8Scratch::base` and
+`Hay::Text`'s third field, and `text_window` translates `pos`/`endpos`
+through it. `finditer` and the scanner keep that view for their lifetime.
+A read that goes through the end of the string, on a string the same
+thread read the same way just before, fills CPython's cache with
+`PyUnicode_AsUTF8AndSize` instead (`fill_on_reuse`, keyed on a
+thread-local address record that holds no reference) and every later
+call borrows it. A lone-surrogate string cannot be filled and is not
+retried. Measured effect, the remaining quadratic lexer loop, and the
+rejected alternatives:
+[adr/0033-window-bounded-transcode.md](adr/0033-window-bounded-transcode.md).
 
 A `str` subclass instance is not compact: its UCS data sits behind
 the `data` pointer that `PyUnicodeObject` appends to the compact
