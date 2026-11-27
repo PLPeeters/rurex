@@ -92,12 +92,18 @@ stored program.
   `search`, `match`, `fullmatch`, `findall`, `finditer`, `count` and the
   scanners. ASCII `str` and `bytes` take the clamped indices as byte
   offsets directly, so a call costs the same at any `pos`. A non-ASCII
-  `str` walks characters to the farther of the two bounds and reports the
-  character index of the window start; span conversion counts from
-  there, never from the text start. That walk is still O(max(`pos`,
-  `endpos`)) per call, for a warm string; a cold string is transcoded for
-  the window only (below); the scanner and `finditer` convert incrementally
-  ([adr/0027-window-conversion.md](adr/0027-window-conversion.md)).
+  `str` reports the character index of the window start, and span
+  conversion counts from there, never from the text start. For a warm
+  string (`view_window`, when the view is the string's own UTF-8 cache) the
+  byte offsets come from a vectorized count over the string's UCS units,
+  starting at a per-thread cursor when the string has at least 16,384 units
+  (`WarmText`, `Cursor` in `src/utf8.rs`); the cursor holds a strong
+  reference to that string, which is why its address cannot be confused with
+  another's. Any other view (a cold string is transcoded for the window
+  only, below) walks characters; the scanner and `finditer` convert
+  incrementally
+  ([adr/0027-window-conversion.md](adr/0027-window-conversion.md),
+  [adr/0032-warm-pos-from-ucs-units.md](adr/0032-warm-pos-from-ucs-units.md)).
 - `sub`/`subn` take a whole-scan literal path when the parsed template
   has no group reference and the pattern cannot match empty text: one
   `find_iter` scan (spans only, no captures) appends each gap and the
@@ -254,9 +260,10 @@ thread read the same way just before, fills CPython's cache with
 `PyUnicode_AsUTF8AndSize` instead (`fill_on_reuse`, keyed on a
 thread-local address record that holds no reference) and every later
 call borrows it. A lone-surrogate string cannot be filled and is not
-retried. Measured effect, the remaining quadratic lexer loop, and the
-rejected alternatives:
-[adr/0031-window-bounded-transcode.md](adr/0031-window-bounded-transcode.md).
+retried. Measured effect and the rejected alternatives:
+[adr/0031-window-bounded-transcode.md](adr/0031-window-bounded-transcode.md);
+the warm read that followed the fill, and the lexer loop it makes linear:
+[adr/0032-warm-pos-from-ucs-units.md](adr/0032-warm-pos-from-ucs-units.md).
 
 A `str` subclass instance is not compact: its UCS data sits behind
 the `data` pointer that `PyUnicodeObject` appends to the compact

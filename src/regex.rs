@@ -22,6 +22,7 @@ use crate::match_::{Match, Spans};
 use crate::prefilter::{self, Prefilter};
 use crate::retry::RetryEngine;
 use crate::template;
+use crate::utf8::WarmText;
 
 enum Inner {
     Text(Box<Engine>),
@@ -219,10 +220,13 @@ fn to_py_spans(s: &str, ascii: bool, start: (usize, usize), spans: &mut [Option<
 /// the character index of `start` (the count `to_py_spans` and the
 /// per-match loops begin from), for a haystack whose UTF-8 view `s` is
 /// the text. `ascii` means one character is one byte, so the bounds are
-/// the clamped indices themselves and nothing is walked. Otherwise a
-/// single left-to-right walk stops at the farther of the two indices;
-/// `endpos=None` and `pos=0` walk nothing. Unreached indices clamp to the
-/// text end, and `endpos < pos` yields `None`, exactly like `window`.
+/// the clamped indices themselves and nothing is walked. When `units` is
+/// given, `s` is the string's filled UTF-8 cache and the offsets are
+/// counted over its UCS units from the cursor or the text start
+/// (`WarmText`, ADR-0032). Otherwise a single left-to-right walk stops at
+/// the farther of the two indices; `endpos=None` and `pos=0` walk nothing.
+/// Unreached indices clamp to the text end, and `endpos < pos` yields
+/// `None`, exactly like `window`.
 ///
 /// `s` starts at character `base` of the string (`Hay::Text`'s third
 /// field; `0` unless a cold string was transcoded for the window only).
@@ -233,11 +237,28 @@ fn text_window(
     s: &str,
     ascii: bool,
     base: usize,
+    units: Option<&WarmText<'_>>,
     pos: usize,
     endpos: Option<usize>,
 ) -> Option<(usize, usize, usize)> {
     if ascii {
         return window(pos, endpos, s.len()).map(|(pb, eb)| (pb, eb, pb));
+    }
+    if let Some(units) = units {
+        // `s` is the string's filled UTF-8 cache, so `base` is 0 and the
+        // units give both byte offsets without decoding `s`.
+        let n = units.len();
+        let (p, e) = (pos.min(n), endpos.map_or(n, |e| e.min(n)));
+        if e < p {
+            return None;
+        }
+        let pb = units.bytes_before(p);
+        let eb = if e == n {
+            s.len()
+        } else {
+            pb + units.utf8_len(p, e)
+        };
+        return Some((pb, eb, p));
     }
     let (rel_pos, rel_end) = (
         pos - base,
@@ -270,6 +291,29 @@ fn text_window(
     // character index is the whole walk's count.
     let pc = base + if pb.is_some() { rel_pos } else { seen };
     window(pb.unwrap_or(s.len()), Some(eb), s.len()).map(|(pb, eb)| (pb, eb, pc))
+}
+
+/// `text_window` for the call sites: a view that is the string's filled
+/// UTF-8 cache gets its offsets from the string's UCS units, whose cost
+/// is a vectorized count rather than a decode (ADR-0032).
+fn view_window(
+    string: &Bound<'_, PyAny>,
+    s: &str,
+    ascii: bool,
+    base: usize,
+    pos: usize,
+    endpos: Option<usize>,
+) -> Option<(usize, usize, usize)> {
+    let units = if ascii || base > 0 || (pos == 0 && endpos.is_none()) {
+        None
+    } else {
+        crate::utf8::warm_units(string, s)
+    };
+    let window = text_window(s, ascii, base, units.as_ref(), pos, endpos);
+    if let (Some(units), Some((pb, _, pc))) = (&units, window) {
+        units.remember(string, pc, pb);
+    }
+    window
 }
 
 fn next_boundary(s: &str, at: usize) -> usize {
@@ -1164,7 +1208,7 @@ impl Regex {
         match hay {
             Hay::Text(s, _mapped, base) => {
                 let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, pc)) = text_window(s, ascii, base, pos, endpos) else {
+                let Some((pb, eb, pc)) = view_window(string, s, ascii, base, pos, endpos) else {
                     return Ok(None);
                 };
                 let ep = text_endpos(string, endpos)?;
@@ -1227,7 +1271,7 @@ impl Regex {
         match hay {
             Hay::Text(s, _mapped, base) => {
                 let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, pc)) = text_window(s, ascii, base, pos, endpos) else {
+                let Some((pb, eb, pc)) = view_window(string, s, ascii, base, pos, endpos) else {
                     return Ok(None);
                 };
                 let ep = text_endpos(string, endpos)?;
@@ -1356,7 +1400,14 @@ impl Regex {
             Some(crate::utf8::Window { pos, endpos }),
         )? {
             Some(Hay::Text(s, _, base)) => (
-                text_window(s, crate::utf8::is_ascii_obj(string), base, pos, endpos),
+                view_window(
+                    string,
+                    s,
+                    crate::utf8::is_ascii_obj(string),
+                    base,
+                    pos,
+                    endpos,
+                ),
                 text_endpos(string, endpos)?,
             ),
             Some(Hay::Bytes(b)) => (
@@ -1519,7 +1570,7 @@ impl Regex {
         match hay {
             Hay::Text(s, _mapped, base) => {
                 let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, pc)) = text_window(s, ascii, base, pos, endpos) else {
+                let Some((pb, eb, pc)) = view_window(string, s, ascii, base, pos, endpos) else {
                     return Ok(None);
                 };
                 let ep = text_endpos(string, endpos)?;
@@ -1595,7 +1646,7 @@ impl Regex {
         match hay {
             Hay::Text(s, _mapped, base) => {
                 let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, _)) = text_window(s, ascii, base, pos, endpos) else {
+                let Some((pb, eb, _)) = view_window(string, s, ascii, base, pos, endpos) else {
                     return Ok(0);
                 };
                 let engine = match &slf.inner {
@@ -1645,7 +1696,7 @@ impl Regex {
         match (hay, &slf.inner) {
             (Hay::Text(s, mapped, base), Inner::Text(engine)) => {
                 let ascii = crate::utf8::is_ascii_obj(string);
-                let Some((pb, eb, _)) = text_window(s, ascii, base, pos, endpos) else {
+                let Some((pb, eb, _)) = view_window(string, s, ascii, base, pos, endpos) else {
                     return Ok(PyList::empty(py));
                 };
                 let retry = slf.retry_engine().map(Arc::as_ref);
@@ -3162,21 +3213,30 @@ mod tests {
 
     #[test]
     fn ascii_window_is_the_clamped_indices_without_a_walk() {
-        assert_eq!(text_window("abcdef", true, 0, 2, Some(4)), Some((2, 4, 2)));
-        assert_eq!(text_window("abcdef", true, 0, 9, None), Some((6, 6, 6)));
-        assert_eq!(text_window("abcdef", true, 0, 0, Some(0)), Some((0, 0, 0)));
-        assert_eq!(text_window("abcdef", true, 0, 3, Some(2)), None);
+        assert_eq!(
+            text_window("abcdef", true, 0, None, 2, Some(4)),
+            Some((2, 4, 2))
+        );
+        assert_eq!(
+            text_window("abcdef", true, 0, None, 9, None),
+            Some((6, 6, 6))
+        );
+        assert_eq!(
+            text_window("abcdef", true, 0, None, 0, Some(0)),
+            Some((0, 0, 0))
+        );
+        assert_eq!(text_window("abcdef", true, 0, None, 3, Some(2)), None);
     }
 
     #[test]
     fn non_ascii_window_reports_the_character_index_of_its_start() {
         // "é" is 2 bytes, "\u{1f600}" is 4.
         let s = "é\u{1f600}aé";
-        assert_eq!(text_window(s, false, 0, 0, None), Some((0, 9, 0)));
-        assert_eq!(text_window(s, false, 0, 1, None), Some((2, 9, 1)));
-        assert_eq!(text_window(s, false, 0, 2, Some(3)), Some((6, 7, 2)));
-        assert_eq!(text_window(s, false, 0, 3, Some(0)), None);
-        assert_eq!(text_window(s, false, 0, 0, Some(0)), Some((0, 0, 0)));
+        assert_eq!(text_window(s, false, 0, None, 0, None), Some((0, 9, 0)));
+        assert_eq!(text_window(s, false, 0, None, 1, None), Some((2, 9, 1)));
+        assert_eq!(text_window(s, false, 0, None, 2, Some(3)), Some((6, 7, 2)));
+        assert_eq!(text_window(s, false, 0, None, 3, Some(0)), None);
+        assert_eq!(text_window(s, false, 0, None, 0, Some(0)), Some((0, 0, 0)));
     }
 
     #[test]
@@ -3184,10 +3244,13 @@ mod tests {
         let s = "é\u{1f600}a";
         // A `pos` at or past the end clamps to the text end, whose
         // character index is the character count, not `pos`.
-        assert_eq!(text_window(s, false, 0, 3, None), Some((7, 7, 3)));
-        assert_eq!(text_window(s, false, 0, 50, None), Some((7, 7, 3)));
-        assert_eq!(text_window(s, false, 0, 50, Some(60)), Some((7, 7, 3)));
-        assert_eq!(text_window(s, false, 0, 1, Some(50)), Some((2, 7, 1)));
+        assert_eq!(text_window(s, false, 0, None, 3, None), Some((7, 7, 3)));
+        assert_eq!(text_window(s, false, 0, None, 50, None), Some((7, 7, 3)));
+        assert_eq!(
+            text_window(s, false, 0, None, 50, Some(60)),
+            Some((7, 7, 3))
+        );
+        assert_eq!(text_window(s, false, 0, None, 1, Some(50)), Some((2, 7, 1)));
     }
     /// A view that starts at character `base` of the string: the bounds
     /// are byte offsets into the view, the character index is the
@@ -3196,10 +3259,56 @@ mod tests {
     fn text_window_over_a_view_that_starts_mid_string() {
         // The string "ab😀éd"; the view holds its characters from 2 on.
         let view = "😀éd";
-        assert_eq!(text_window(view, false, 2, 3, None), Some((4, 7, 3)));
-        assert_eq!(text_window(view, false, 2, 3, Some(4)), Some((4, 6, 3)));
-        assert_eq!(text_window(view, false, 2, 2, Some(3)), Some((0, 4, 2)));
-        assert_eq!(text_window(view, false, 2, 5, None), Some((7, 7, 5)));
-        assert_eq!(text_window(view, false, 2, 3, Some(1)), None);
+        assert_eq!(text_window(view, false, 2, None, 3, None), Some((4, 7, 3)));
+        assert_eq!(
+            text_window(view, false, 2, None, 3, Some(4)),
+            Some((4, 6, 3))
+        );
+        assert_eq!(
+            text_window(view, false, 2, None, 2, Some(3)),
+            Some((0, 4, 2))
+        );
+        assert_eq!(text_window(view, false, 2, None, 5, None), Some((7, 7, 5)));
+        assert_eq!(text_window(view, false, 2, None, 3, Some(1)), None);
+    }
+
+    /// The unit count gives the same bounds as walking the UTF-8 view,
+    /// for every window over each width of storage and from every anchor
+    /// (before, at and after `pos`).
+    #[test]
+    fn unit_counts_give_the_walk_s_bounds() {
+        use crate::utf8::Units;
+        let ucs1: Vec<u8> = "aé b\u{ff}z".chars().map(|c| c as u8).collect();
+        let ucs2: Vec<u16> = "a日é\u{7ff}\u{800}b".chars().map(|c| c as u16).collect();
+        let ucs4: Vec<u32> = "é😀a日\u{ffff}\u{10000}b"
+            .chars()
+            .map(|c| c as u32)
+            .collect();
+        let cases = [
+            ("aé b\u{ff}z", Units::One(&ucs1)),
+            ("a日é\u{7ff}\u{800}b", Units::Two(&ucs2)),
+            ("é😀a日\u{ffff}\u{10000}b", Units::Four(&ucs4)),
+        ];
+        for (s, units) in cases {
+            let n = units.len();
+            let starts: Vec<usize> = s
+                .char_indices()
+                .map(|(b, _)| b)
+                .chain(std::iter::once(s.len()))
+                .collect();
+            let mut text = WarmText::new(units);
+            for (anchor, &byte) in starts.iter().enumerate() {
+                text.anchor = (anchor, byte);
+                for pos in 0..n + 3 {
+                    for endpos in std::iter::once(None).chain((0..n + 3).map(Some)) {
+                        assert_eq!(
+                            text_window(s, false, 0, Some(&text), pos, endpos),
+                            text_window(s, false, 0, None, pos, endpos),
+                            "{s:?} anchor {anchor} {pos} {endpos:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

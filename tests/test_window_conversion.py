@@ -50,6 +50,7 @@ TEXTS = [
     "a\ud800b",
     "héllo wörld",
     "\U0001f600\U0001f600 é\U0001f600b",
+    "日本語 ab 日本 b é",
 ]
 
 
@@ -59,12 +60,22 @@ def _windows(text):
     return [(p, e) for p in [*range(n + 3), n + 5] for e in ends]
 
 
-def _compiled(pattern, text):
-    """`(rurex, re, text)` for one pattern/text pair, or None when bytes can't hold it."""
+def _compiled(pattern, text, warm=False):
+    """`(rurex, re, text)` for one pattern/text pair, or None when it can't be built.
+
+    Bytes cannot hold a non-ASCII text, and a warm `str` (CPython's UTF-8
+    cache filled, so the call borrows it) cannot hold a lone surrogate.
+    The warm copy is a new object, so the cache fill reaches no other test.
+    """
     if isinstance(pattern, bytes):
         if not text.isascii():
             return None
         text = text.encode()
+    elif warm:
+        try:
+            text = warm_utf8_cache(text.encode().decode())
+        except UnicodeEncodeError:
+            return None
     return rurex.compile(pattern), stdre.compile(pattern), text
 
 
@@ -82,11 +93,12 @@ LOOKS_BEFORE_POS = {r"^b", r"(?m)^b", r"\bb", r"\Bb", r"\Ab"}
 LOOKS_BEFORE_POS |= {p.encode() for p in LOOKS_BEFORE_POS}
 
 
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
 @pytest.mark.parametrize("method", ["search", "fullmatch"])
 @pytest.mark.parametrize("pattern", list(_pattern_params()))
-def test_single_match_equals_re_over_windows(method, pattern):
+def test_single_match_equals_re_over_windows(method, pattern, warm):
     for text in TEXTS:
-        if (case := _compiled(pattern, text)) is None:
+        if (case := _compiled(pattern, text, warm)) is None:
             continue
         ours, theirs, text = case
         for pos, endpos in _windows(text):
@@ -105,10 +117,11 @@ def test_single_match_equals_re_over_windows(method, pattern):
                 )
 
 
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
 @pytest.mark.parametrize("pattern", list(_pattern_params()))
-def test_iteration_equals_re_over_windows(pattern):
+def test_iteration_equals_re_over_windows(pattern, warm):
     for text in TEXTS:
-        if (case := _compiled(pattern, text)) is None:
+        if (case := _compiled(pattern, text, warm)) is None:
             continue
         ours, theirs, text = case
         for pos, endpos in _windows(text):
@@ -199,6 +212,23 @@ def test_ascii_search_loop_scales_linearly():
     # Linear growth is 10x for 10x the text; a walk to `pos` per call is
     # about 100x. 30x leaves room for a debug build on a shared runner.
     assert t_big < 30 * t_small, (t_small, t_big)
+
+
+@pytest.mark.parametrize("unit", ["é", "日", "\U0001f600"], ids=["ucs1", "ucs2", "ucs4"])
+def test_warm_non_ascii_search_loop_scales_linearly(unit):
+    # `m.end()` feeds the next `pos`, so every call starts deep in a string
+    # whose UTF-8 cache is filled; finding the byte offset of `pos` must
+    # not count or decode the characters before it. Both strings are over
+    # the cursor's size threshold, where a count per call is the quadratic
+    # cost (about 90x for this 10x growth). Linear growth measures 9.8x to
+    # 10.4x in a release build; 20x leaves room for timer noise.
+    p = rurex.compile("b")
+    make = lambda k: warm_utf8_cache((unit + "ab ") * k)  # noqa: E731
+    small, big = make(30_000), make(300_000)
+    assert _search_loop(p, big) == 300_000
+    t_small = best(lambda: _search_loop(p, small), 1, repeat=3)
+    t_big = best(lambda: _search_loop(p, big), 1, repeat=3)
+    assert t_big < 20 * t_small, (t_small, t_big)
 
 
 def test_ascii_fullmatch_loop_scales_linearly():
