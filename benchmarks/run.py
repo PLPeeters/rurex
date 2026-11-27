@@ -13,8 +13,10 @@ The whole matrix holds `/tmp/core4.lock` so another benchmark cannot use
 the same cores.
 """
 
+import functools
 import hashlib
 import importlib.machinery
+import itertools
 import json
 import os
 import pathlib
@@ -42,10 +44,15 @@ PATHO_TIMEOUT_S = 2.0
 
 # A cold encoding-regime row must not speed up across its repeats; a
 # warm row is expected to be far faster than the cold row it pairs with.
+# The drift test is a coarse check. The exact one is `utf8_cached`.
 COLD_DRIFT_MIN = 0.85
 WARM_SLOWER_MAX = 1.10
 RE_CONTROL_TOLERANCE = 0.25
 WARMER_PROBE_CHARS = 100_000
+# A cold row rotates over this many equal strings. rurex fills the UTF-8
+# cache of a string that one thread reads through its end twice in a row
+# (ADR-0034), so two consecutive calls must never get the same object.
+COLD_COPIES = 2
 
 
 def time_per_call(op, quick=False):
@@ -60,9 +67,9 @@ def time_per_call_checked(op, quick=False):
     """Per-call median plus the first-to-last repeat ratio.
 
     A cold-row measurement must not warm CPython's UTF-8 cache while it
-    runs: rurex never writes that cache, so a ratio far below 1 means
-    something else did, and the row no longer measures what it claims
-    (ADR-0025).
+    runs, so a ratio far below 1 means something did, and the row no
+    longer measures what it claims (ADR-0025). The ratio is a coarse
+    check; `measure_point` also tests the cold strings themselves.
     """
     timer = timeit.Timer(op)
     number, _ = timer.autorange()
@@ -75,13 +82,35 @@ def time_per_call_checked(op, quick=False):
 _warmer_checked = False
 
 
+def cold_copies(text, count=COLD_COPIES):
+    """`count` distinct `str` objects equal to `text`, none with a UTF-8
+    cache. Each concatenation allocates a new object, so a copy is cold
+    whatever state `text` has. rurex's record of its last cold read is
+    cleared too: a copy allocated at the address of a freed string would
+    otherwise be filled by its first call."""
+    copies = [text[:1] + text[1:] for _ in range(count)]
+    measurement.forget_last_cold_read()
+    return copies
+
+
+def utf8_cached(text):
+    """True when CPython holds a UTF-8 copy of the non-ASCII `str`.
+
+    `sys.getsizeof` counts that copy, and a fresh equal copy has none,
+    so the comparison needs no engine and no counters.
+    """
+    return sys.getsizeof(text) > sys.getsizeof(text[:1] + text[1:])
+
+
 def check_warmer():
-    """Prove the warmer works once, before any warm row is trusted.
+    """Prove the cold and warm regimes work once, before any row is trusted.
 
     A per-row "warm is faster than cold" rule cannot distinguish a
     broken warmer from an operation that is simply expensive on its own
     (a split that returns 40 000 parts hides a 0.5 ms encode), so the
     mechanism is verified once on a probe where the encode dominates.
+    Both states are also read off the strings, so the proof does not
+    rest on timing alone.
     """
     global _warmer_checked
     if _warmer_checked:
@@ -91,15 +120,21 @@ def check_warmer():
     )
     rx = rurex.compile(r"\S+")
 
-    def best():
+    def best(texts):
         t0 = time.perf_counter()
-        for _ in range(5):
-            rx.search(probe)
-        return (time.perf_counter() - t0) / 5
+        for text in itertools.islice(itertools.cycle(texts), 6):
+            rx.search(text)
+        return (time.perf_counter() - t0) / 6
 
-    cold = best()
-    warm_utf8(probe)
-    warm = best()
+    cold_texts = cold_copies(probe)
+    cold = best(cold_texts)
+    if any(utf8_cached(text) for text in cold_texts):
+        raise SystemExit("warmer self-check failed: a cold probe was filled")
+    (warm_text,) = cold_copies(probe, 1)
+    warm_utf8(warm_text)
+    if not utf8_cached(warm_text):
+        raise SystemExit("warmer self-check failed: the warmer filled nothing")
+    warm = best([warm_text])
     if not warm < cold * 0.5:
         raise SystemExit(
             f"warmer self-check failed: cold {fmt(cold)}, warm {fmt(warm)}"
@@ -111,14 +146,36 @@ def check_warmer():
 def warm_utf8(obj):
     """Fill CPython's per-string UTF-8 cache.
 
-    Only `PyUnicode_AsUTF8` fills it, and rurex reaches that through
-    `extract::<&str>` in `FindIter`, so one step of a `finditer` is
-    enough. It runs outside the timed region and is documented in
-    ADR-0025; the `re` columns are the control that it worked, because
-    `re` never encodes and must not change between the cold and warm
-    rows.
+    rurex fills it when one thread reads a string through its end twice
+    in a row (ADR-0034), so two searches with a pattern that has no
+    required first byte do it. It runs outside the timed region and is
+    documented in ADR-0025; the `re` columns are the control that it
+    worked, because `re` never encodes and must not change between the
+    cold and warm rows.
     """
-    next(iter(rurex.compile("(?s).").finditer(obj)), None)
+    measurement.forget_last_cold_read()
+    rx = rurex.compile("(?s).")
+    rx.search(obj)
+    rx.search(obj)
+
+
+def rotating(call, texts):
+    """A zero-argument op that applies `call` to the next of `texts`.
+
+    A `cold` row times this, so two consecutive calls never read the same
+    object. Preparing the copies outside the timer keeps the copy cost
+    out of the measurement; the rotation adds one `next()` to a call that
+    costs hundreds of microseconds.
+    """
+    rotation = itertools.cycle(texts)
+    return lambda: call(next(rotation))
+
+
+def bound_call(rx, op_name, repl):
+    """`rx`'s `op_name` method as a one-argument callable on the haystack."""
+    if op_name == "sub":
+        return functools.partial(rx.sub, repl)
+    return getattr(rx, op_name)
 
 
 def threaded_pile_point(pattern, text, nthreads, pile):
@@ -198,10 +255,16 @@ def measure_point(op_name, pattern, text, quick, value=None, pile=8000,
     re_rx = stdre.compile(pattern)
     rurex_rx = rurex.compile(pattern)
 
-    # A warm row is warm before the timer starts; a cold row must stay
-    # cold, which is asserted from the repeat ratio below.
+    # A warm row is warm before the timer starts. A cold row rotates over
+    # equal copies so that none is read twice in a row, and the copies are
+    # checked after the timing (below).
+    cold_texts = None
     if regime is not None and regime.endswith("-warm"):
         warm_utf8(text)
+        if not utf8_cached(text):
+            raise SystemExit(f"warm row {regime}: the warmer filled nothing")
+    elif regime is not None and regime.endswith("-cold"):
+        cold_texts = cold_copies(text)
 
     if op_name == "threaded_search":
         nthreads = threads if threads is not None else value
@@ -248,8 +311,16 @@ def measure_point(op_name, pattern, text, quick, value=None, pile=8000,
 
     if regime is None:
         return time_per_call(op_re, quick), time_per_call(op_ru, quick)
+    if cold_texts is not None:
+        op_re = rotating(bound_call(re_rx, op_name, repl), cold_texts)
+        op_ru = rotating(bound_call(rurex_rx, op_name, repl), cold_texts)
     re_s, re_drift = time_per_call_checked(op_re, quick)
     ru_s, ru_drift = time_per_call_checked(op_ru, quick)
+    if cold_texts is not None and any(map(utf8_cached, cold_texts)):
+        raise SystemExit(
+            f"cold row {regime} was filled while it ran; the row would "
+            "not measure the transcode"
+        )
     if not regime.endswith("-warm"):
         for who, drift in (("re", re_drift), ("rurex", ru_drift)):
             if drift < COLD_DRIFT_MIN:

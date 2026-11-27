@@ -368,11 +368,16 @@ the Rust extension and never leaks (the rure-python lesson).
   by `.` and negated classes, no case mapping), and the mapping is one
   code point per code point, so spans and `pos`/`endpos` are unchanged.
   Two corners still raise `UnicodeEncodeError` rather than risk a
-  wrong answer: a haystack that holds both a lone surrogate and a real
-  character from that stand-in block, in either order (a block
-  character alone is ordinary text and matches like `re`); and a
-  haystack that holds a lone surrogate when the pattern names the
-  block (literally or through a `\x{...}` escape) or asks for `\p{Co}`.
+  wrong answer: a call whose `[pos, endpos)` window (and the character
+  before `pos`) holds both a lone surrogate and a real character from
+  that stand-in block, in either order (a block character alone is
+  ordinary text and matches like `re`); and a haystack whose window
+  holds a lone surrogate when the pattern names the block (literally or
+  through a `\x{...}` escape) or asks for `\p{Co}`. In both corners the
+  window is the units the call reads, `[pos - 1, endpos)`, or the whole
+  string for `split`, `sub`, `is_match` and a regex set. A lone surrogate
+  outside it does not raise. A string that holds a lone surrogate never
+  has a UTF-8 cache, so it always takes this path.
   Such a pattern compiles and matches every other haystack normally.
   (The engine rejects `\p{Cs}` at compile time.) A pattern that itself
   contains a surrogate is rejected at compile time (pattern-side parity
@@ -381,14 +386,17 @@ the Rust extension and never leaks (the rure-python lesson).
   and cost are unchanged. A `str` subclass instance is matched the
   same way as an exact `str`, and none of its overridden methods is
   called. A subclass instance fills its own UTF-8 cache with CPython's
-  encoder on first use, as before, so a reused instance is encoded
-  once; rurex never fills the cache of an exact `str`. A call that the
-  prefilter proves has no match does not fill the cache and is about 20
-  times faster for a new subclass instance. A subclass instance that
-  holds a lone surrogate cannot be encoded, so rurex transcodes it on
-  every call, as for an exact `str`, after one pass over its units to
-  find the surrogate (about 3% of a search at the end of a
-  600K-character haystack; ADR-0032). The import-time layout
+  encoder on its first read through the end, so a reused instance is
+  encoded once; an exact `str` is filled only by the reuse fill
+  described below. A call with an `endpos` before the end does not fill
+  a subclass instance either. A call that the prefilter proves has no
+  match does not fill the cache and is about 20 times faster for a new
+  subclass instance. A subclass instance that holds a lone surrogate
+  cannot be encoded, so rurex transcodes it on every call, as for an
+  exact `str`. A read through the end first makes one pass over its
+  units to find the surrogate (about 3% of a search at the end of a
+  600K-character haystack; ADR-0032); a call with an earlier `endpos`
+  skips the pass and reads its window only. The import-time layout
   detection must validate for this. If detection fails, every `str`
   falls back to CPython's encoder, and a lone surrogate raises
   `UnicodeEncodeError`. `sub`/`subn` restore only text taken from the
@@ -397,6 +405,18 @@ the Rust extension and never leaks (the rure-python lesson).
   included. Adjacent lone surrogates in a result stay two code points,
   as in `re` (see
   [adr/0023-surrogate-pass-utf8-results.md](adr/0023-surrogate-pass-utf8-results.md)).
+- **A `str` read through its end twice in a row keeps a UTF-8 copy.** A
+  non-ASCII `str` is matched as UTF-8. The first call reads only the
+  window it needs (`[pos, endpos)` and the character before `pos`) and
+  leaves the string untouched. When the next call on the same thread reads
+  the same string again through its end (no `endpos`), rurex has CPython
+  fill the string's own UTF-8 cache, which later calls reuse; the copy
+  lives as long as the string and shows in `sys.getsizeof` (up to 4
+  bytes per character, typically 1 to 3). A call with an `endpos`
+  before the end never fills it, and a string holding a lone surrogate is
+  never filled (ADR-0034). An instance of a `str` subclass is the one
+  exception: its first read through the end that passes the prefilter
+  fills it (ADR-0032).
 - Capture groups inside an unbounded loop report the engine's last
   successful iteration; `re` can re-enter a loop body for a final
   empty iteration (`^((x|y)*)*` group 1 is `""` in `re`, `"xyy"`
