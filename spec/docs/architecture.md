@@ -50,15 +50,26 @@ A rejection that the validator accepts is an engine limit (compiled
 program too large) and maps to `rurex.error` with `None` positions.
 
 One text rewrite follows those passes and is the only one that moves
-offsets: in a `str` pattern, `\s` and `\S` become `[\s\x1C-\x1F]` and
+offsets. In a `str` pattern, `\s` and `\S` become `[\s\x1C-\x1F]` and
 `[^\s\x1C-\x1F]` wherever Unicode matching is on (the engine's `\s`
 lacks the information separators that `re`'s has;
 [adr/0037-information-separators-in-whitespace.md](adr/0037-information-separators-in-whitespace.md)).
-The engine and everything derived from the pattern text (prefilter,
-empty-match test, retry engine) read the rewritten text, while the
-validator and the reported positions use the text from before the
-rewrite, and `Pattern.pattern` is the user's original. `RegexSet`
-applies the same rewrite.
+Where it is off (the `ASCII` flag, or `(?a:`, which becomes `(?-u:`) the
+engine refuses every construct that could match invalid UTF-8, so the
+rewrite turns each one into a Unicode island, `(?u-i:…)`: negated
+classes, `\S` `\W` `\D`, `.` and classes with a member above U+007F,
+with ASCII-only case folding spelled out in the island
+([adr/0038-ascii-str-patterns-use-unicode-islands.md](adr/0038-ascii-str-patterns-use-unicode-islands.md)).
+The scan follows scoped flag groups and verbose mode. The engine and
+everything derived from the pattern text (prefilter, empty-match test,
+retry engine) read the rewritten text, while the validator and the
+reported positions use the text from before the rewrite, and
+`Pattern.pattern` is the user's original. The validator parses with the
+engine's UTF-8 check off first, so an invalid-UTF-8 error from a
+rewritten-away construct does not hide a real one, then with it on, for
+what the engine still refuses in a class the rewrite leaves as written.
+`RegexSet` applies the same rewrite, builds the set first and runs the
+validator only on the first pattern that fails to compile alone.
 Parsing every accepted pattern twice is what made rurex 1.4–2.5× the
 engine's compile time; [adr/0015-single-parse-compile.md](adr/0015-single-parse-compile.md)
 records the ordering.
