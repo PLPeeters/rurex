@@ -1,7 +1,8 @@
 # One window conversion for every `pos`/`endpos` method, counted from the window start
 
 Date: 2026-11-26
-Status: accepted
+Status: accepted (the cold whole-text transcode under Consequences was
+replaced by ADR-0034; the warm `pos` walk remains)
 
 ## Context
 

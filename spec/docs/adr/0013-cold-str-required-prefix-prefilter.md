@@ -4,7 +4,8 @@ Date: 2026-10-18
 Status: accepted (prefilter derivation timing revised by ADR-0015:
 computed on the first cold transcode, not at compile time; extended to
 `split`/`sub`/`subn` after the original change; `str` subclasses reach
-the prefilter since ADR-0032)
+the prefilter since ADR-0032; it reads only the call's window since
+ADR-0034)
 
 ## Context
 

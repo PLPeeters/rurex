@@ -28,12 +28,16 @@ Two properties the driver relies on:
   and a `match(buf, pos)` call on a mutable buffer, the two shapes the
   engine-cache and buffer-borrowing changes are measured on.
 
-- `cold-ucs4` and `mapped-sub` build their documents fresh inside the
-  timed loop, because CPython caches the UTF-8 form per `str` object;
-  every other form is warmed once with `suite.warm_utf8_cache` before
-  the timer starts. The warmer is the engine-independent one on purpose:
-  both A/B sides must start from the same storage state, which is not
-  true of a warmer that goes through the library under test.
+- `cold-ucs4` and `mapped-sub` hand every round `COLD_STRINGS` new
+  documents and time a rotation over them, so a call never reads the
+  object the previous call read. CPython caches the UTF-8 form per `str`
+  object, and rurex fills that cache when one thread reads a string
+  through its end twice in a row (ADR-0034); one reused object would be
+  warm from its second call on. Every other form is warmed once with
+  `suite.warm_utf8_cache` before the timer starts. The warmer is the
+  engine-independent one on purpose: both A/B sides must start from the
+  same storage state, which is not true of a warmer that goes through
+  the library under test.
 """
 
 import hashlib
@@ -54,6 +58,8 @@ DOC_CHARS = 256 * 1024
 MARKER = "@user"
 ROUNDS = 5
 TARGET_S = 0.25
+# Documents a cold round rotates over. At least 2: a string read twice in
+# a row has its UTF-8 cache filled (ADR-0034).
 COLD_STRINGS = 36
 # Patterns one `rotating-32` round rotates through, and calls one
 # `bytes-like-match` round makes.
@@ -65,8 +71,9 @@ class Form(NamedTuple):
     """One named scenario.
 
     `storage` is what the document must be (`str` kinds by name, or
-    `bytes`); `fresh` marks a form whose timed calls must each get a new
-    `str` object, so no UTF-8 cache can serve them; `patterns` marks a
+    `bytes`); `fresh` marks a form whose timed calls rotate over
+    `COLD_STRINGS` new `str` objects, so none is read twice in a row and
+    no UTF-8 cache can serve them; `patterns` marks a
     round that rotates over several compiled patterns on one document;
     `mutable` builds the document as a `bytearray`, which is what a
     `match(buf, pos)` call borrows instead of copying.
@@ -184,7 +191,8 @@ def build(form):
 
     `builder()` yields the list of `Call`s for one timed round: a warm
     form hands out the same warmed object every time, a fresh form hands
-    out new objects, because CPython caches the UTF-8 form per `str`.
+    out new objects, because CPython caches the UTF-8 form per `str` and
+    rurex fills it for a string read twice in a row.
     """
     import rurex
 
@@ -226,9 +234,10 @@ def build(form):
 
     if form.fresh:
         def builder():
-            return [Call(doc, lambda doc=doc: one(doc))
-                    for doc in (make_document(form)
-                                for _ in range(COLD_STRINGS))]
+            docs = [make_document(form) for _ in range(COLD_STRINGS)]
+            # Runs on the measuring thread, before its timer starts.
+            measurement.forget_last_cold_read()
+            return [Call(doc, lambda doc=doc: one(doc)) for doc in docs]
     else:
         doc = make_document(form)
         if isinstance(doc, str):
