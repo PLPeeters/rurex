@@ -2,7 +2,8 @@
 
 Date: 2026-11-26
 Status: accepted (the cold whole-text transcode under Consequences was
-replaced by ADR-0033; the warm `pos` walk remains)
+replaced by ADR-0033; the non-ASCII `pos` walk, decision 1 and
+Consequences, was replaced by ADR-0034)
 
 ## Context
 
@@ -23,8 +24,9 @@ before `pos` once per call.
    character index)` for every text method. A compact ASCII `str`
    (`utf8::is_ascii_obj`, O(1) from the PEP 393 state) takes the clamped
    indices as bytes with no walk; the character index equals the byte
-   offset. A non-ASCII `str` takes the existing single walk to the farther
-   bound and reports the character index it reached. `window_bytes` is
+   offset. A non-ASCII `str` took a single walk to the farther
+   bound and reported the character index it reached (ADR-0034 replaced the
+   walk of a warm string with a count over its UCS units). `window_bytes` is
    folded into it, so `match` uses the same code as the other methods.
 2. **Conversion starts at the window start.** `search`, `fullmatch` and
    `match` pass `(start byte, start char)` to `to_py_spans`;
@@ -41,12 +43,13 @@ before `pos` once per call.
   short string, and a `search(s, pos)` loop scales linearly (10x text:
   11x time, `re` 10x).
 - Non-ASCII `str`: the conversion no longer re-counts characters before
-  `pos`, but locating `pos` as a byte offset still walks them, because
-  UTF-8 has no character index. The call stays O(max(`pos`, `endpos`)),
-  so a `search(s, pos)` loop over non-ASCII text stays quadratic; a cold
-  string also still pays the whole-text transcode (ADR-0012), which the
-  window-bounded transcode change (cold strings only) will address. The
-  `pos` walk on a warm non-ASCII `str` has no owning change yet.
+  `pos`, but locating `pos` as a byte offset still walked them, because
+  UTF-8 has no character index. The call stayed O(max(`pos`, `endpos`)),
+  so a `search(s, pos)` loop over non-ASCII text stayed quadratic; a cold
+  string also paid the whole-text transcode (ADR-0012), which ADR-0033
+  replaced with a window-bounded one. ADR-0034 removed the walk of a warm
+  string: the offset is counted over the UCS units, from a per-thread
+  cursor for large strings, and the loop is linear.
 
 ## Alternatives rejected
 

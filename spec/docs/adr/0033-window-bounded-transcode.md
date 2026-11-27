@@ -1,7 +1,8 @@
 # A cold non-ASCII `str` is transcoded for the call's window, and cached on reuse
 
 Date: 2026-11-27
-Status: accepted
+Status: accepted (the warm `pos` walk that kept the lexer loop quadratic,
+under Consequences, was replaced by ADR-0034)
 
 ## Context
 
@@ -55,7 +56,9 @@ change covers both.
    The first read on a string only records it, so a one-off call on a short
    string pays nothing and leaves no UTF-8 copy behind. A call with an
    explicit `endpos` below the end never fills, because the filled string
-   would make its next window cost the O(pos) walk of a warm string (ADR-0027).
+   would have made its next window cost the O(pos) walk of a warm string
+   (ADR-0027). ADR-0034 made that read cheap, but a fill still buys such a
+   call nothing, so the rule stays.
    A prefiltered no-match records nothing.
 6. **The record is an address, nothing reads through it.** The cell holds
    no reference and no pointer that is dereferenced. A different string
@@ -137,12 +140,16 @@ cache bytes added instead of 1,000,005).
 ## Consequences
 
 - AC1 holds: a small window costs the same at any string length.
-- AC2 does not hold. The lexer loop is 2.3 times faster than before, and a
-  cold string now costs what a warm one does, but doubling the text still
-  multiplies the time by four. A no-`endpos` `match(s, pos)` loop fills the
-  cache on its second call and then reads a warm string, whose `pos` to byte
-  offset walk is O(pos) per call (ADR-0027). Ticket 09 owns that walk; this
-  ADR cannot remove it.
+- AC2 did not hold when this ADR was written, and holds with ADR-0034. The
+  lexer loop was 2.3 times faster than before, and a cold string cost what a
+  warm one did, but doubling the text still multiplied the time by four. A
+  no-`endpos` `match(s, pos)` loop fills the cache on its second call and
+  then reads a warm string, whose `pos` to byte offset walk was O(pos) per
+  call (ADR-0027); the table above shows that quadratic state. ADR-0034
+  replaced the walk with a count over the UCS units from a per-thread
+  cursor: the same loop over 200k characters takes 0.027 s instead of
+  16.7 s, ten times the text takes 9.9 to 10.3 times the time, and cold
+  and warm cost the same.
 - A string that is read through its end twice in a row keeps a UTF-8 copy
   until it is freed: up to 4 bytes per character (typically 1 to 3; Latin-1
   accented text 2, most other BMP text 2 to 3), on top of the UCS storage.
@@ -194,7 +201,9 @@ cache bytes added instead of 1,000,005).
   the same view to the same walk, so it cannot reach linear time either. It
   keeps an arbitrary string alive until the thread overwrites the entry,
   and it needs its own invalidation. CPython's own cache is tied to the
-  string's lifetime and needs nothing.
+  string's lifetime and needs nothing. (ADR-0034 later accepted the lifetime
+  cost for a different cache: the last large warm string's `pos` to byte
+  offset, which does make the loop linear.)
 - **Fill CPython's cache on the first read.** A one-off call on a short
   string would pay CPython's encoder (about 0.45 GB/s, ADR-0012) and leave
   a UTF-8 copy behind for nothing.

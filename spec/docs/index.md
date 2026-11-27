@@ -119,7 +119,8 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   CPython.
 - [adr/0027-window-conversion.md](adr/0027-window-conversion.md) —
   one `pos`/`endpos` window helper for every text method: O(1) on ASCII
-  `str`, and offset conversion counted from the window start.
+  `str`, and offset conversion counted from the window start. The
+  non-ASCII `pos` walk was replaced by ADR-0034.
 - [adr/0028-work-counters-test-hook.md](adr/0028-work-counters-test-hook.md) —
   a `counters` Cargo feature exposes `rurex._counters()`; the cost tests
   assert work counts instead of wall-clock ratios, and CI makes a missing
@@ -147,8 +148,13 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
 - [adr/0033-window-bounded-transcode.md](adr/0033-window-bounded-transcode.md) —
   a cold non-ASCII `str` is transcoded (and prefiltered) for the call's
   `[pos - 1, endpos)` window only, and CPython's UTF-8 cache is filled when
-  the same string is read through its end twice in a row; the non-ASCII
-  lexer loop stays quadratic until the warm `pos` walk is removed.
+  the same string is read through its end twice in a row; the warm `pos`
+  walk that kept the non-ASCII lexer loop quadratic was replaced by ADR-0034.
+- [adr/0034-warm-pos-from-ucs-units.md](adr/0034-warm-pos-from-ucs-units.md) —
+  on a warm non-ASCII `str` the byte offset of `pos`/`endpos` is counted over
+  the string's UCS units, from a per-thread cursor that holds a strong
+  reference to the last large string (at least 16,384 units), so a
+  `search(s, pos)` loop is linear at the cost of keeping that string alive.
 
 Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

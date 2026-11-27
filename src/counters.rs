@@ -11,7 +11,8 @@
 /// engine ran and how many characters rurex walked or transcoded.
 #[derive(Clone, Copy)]
 pub(crate) enum Counter {
-    /// Characters walked to map `pos`/`endpos` or spans to byte offsets.
+    /// Characters walked to map `pos`/`endpos` or spans to byte offsets,
+    /// including units counted over a warm string's UCS data.
     Walked,
     /// Characters (UCS code units) transcoded to UTF-8.
     Transcoded,
