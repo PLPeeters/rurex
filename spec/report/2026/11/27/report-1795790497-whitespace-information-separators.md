@@ -169,9 +169,10 @@ Interpreter: free-threaded 3.14.2. Line numbers are those of e6e8940.
 
 ### Future-task notes
 
-- [open] `\S` and `[^\s]` in an `ASCII` (or `(?a:`) `str` pattern fail to
+- [acted] `\S` and `[^\s]` in an `ASCII` (or `(?a:`) `str` pattern fail to
   compile ("pattern can match invalid UTF-8") although `re` accepts them.
   That predates this task and is not covered here.
+  Fixed by ticket 15 (ADR-0038, report-1795793290-ascii-negated-classes.md).
 - [open] Under `re.ASCII`, `re` itself answers `(?u:\s)` differently for
   `fullmatch` (matches U+001C) and `finditer` (does not), so the tests
   compare only `fullmatch` there. If CPython fixes that, extend the test.
