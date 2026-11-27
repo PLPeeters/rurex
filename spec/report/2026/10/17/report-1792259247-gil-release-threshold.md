@@ -53,9 +53,10 @@ must be Markdown, not HTML.
 - [open] The 4 KB threshold is a flat constant; if a pattern-aware
   estimate ever matters (very slow patterns on just-below-threshold
   texts), scale it by an NFA-size proxy.
-- [open] RegexSet `is_match`/`matches` still detach unconditionally
+- [acted] RegexSet `is_match`/`matches` still detach unconditionally
   (regexset.rs, 4 sites) — same treatment if set scans of small
-  haystacks in hot loops ever show up.
+  haystacks in hot loops ever show up. Resolved by ticket 08 /
+  ADR-0036: set scans now go through `maybe_detach` and its 4 KB gate.
 
 ### Tooling/process
 
