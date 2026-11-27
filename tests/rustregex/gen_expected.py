@@ -6,6 +6,12 @@ driver changes or corpus re-vendoring:
     python gen_expected.py
 
 Classification rules live here; the drivers stay declarative.
+
+Rows carry an optional `python` version condition (tests/ledger_version.py)
+that a triage run cannot derive. The run keeps the condition of every
+row it regenerates, and keeps verbatim any row whose condition excludes
+this interpreter (the case passes here, so the run cannot see it). Run
+on the oldest supported interpreter, where every row applies.
 """
 
 import ast
@@ -18,6 +24,8 @@ warnings.simplefilter("ignore")
 import corpus  # noqa: E402
 import engine  # noqa: E402
 import parity  # noqa: E402
+from expected import ROWS  # noqa: E402
+from ledger_version import applies  # noqa: E402
 
 SPECIAL_A = {
     "regression/empty-flag-expr": (
@@ -59,7 +67,7 @@ DOLLAR_END_ONLY = (
 )
 B_EMPTY_STRING = (
     "\\B on the empty haystack: engine reports (0,0), CPython "
-    "does not — by-design engine semantics"
+    "before 3.14 does not — by-design engine semantics"
 )
 
 
@@ -176,6 +184,13 @@ def main():
                 bk, r = classify_b_seqdiff(c, b[1])
                 rows.append((c.case_id, "B", bk, r))
 
+    seen = {(r[0], r[1]) for r in rows}
+    rows += [
+        (cid, layer, bk, reason)
+        for (cid, layer), (bk, reason, py) in ROWS.items()
+        if (cid, layer) not in seen and not applies(py)
+    ]
+
     bad = [r for r in rows if r[3] in (None, "UNINSPECTED")]
     if bad:
         for r in bad[:10]:
@@ -205,18 +220,26 @@ Layers: **A** = rurex vs corpus expectations (binding conformance),
 | corpus-ahead-of-pinned-crate | corpus expects engine behavior added upstream after the Cargo.lock-pinned 1.13.1 |
 | follow-up | genuine defect or open question — see `Future-task notes` in the session report |
 
-Regenerate with `python gen_expected.py` (after driver changes or
-corpus re-vendoring), then re-review the diff.
+The optional `python` column is a version condition, `<X.Y` (empty =
+every interpreter). On an interpreter the condition excludes, the row
+is treated as absent, so its case must pass there; use it where newer
+stdlib `re` releases adopted engine behavior. The generator cannot
+derive it: it preserves the column, so edit it by hand.
 
-| case | layer | bucket | reason |
-|---|---|---|---|
+Regenerate with `python gen_expected.py` (after driver changes or
+corpus re-vendoring) on the oldest supported interpreter, then
+re-review the diff.
+
+| case | layer | bucket | reason | python |
+|---|---|---|---|---|
 """
     with open("EXPECTED.md", "w") as f:
         f.write(hdr)
         for cid, layer, bk, reason in sorted(
             rows, key=lambda r: (r[0], r[1])
         ):
-            f.write(f"| {cid} | {layer} | {bk} | {reason} |\n")
+            py = ROWS.get((cid, layer), (None, None, ""))[2]
+            f.write(f"| {cid} | {layer} | {bk} | {reason} | {py} |\n")
     print("wrote EXPECTED.md")
 
 

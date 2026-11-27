@@ -7,6 +7,12 @@ Run manually from tests/divergences after driver changes or corpus
 re-vendoring:
 
     python gen_expected.py
+
+Rows carry an optional `python` version condition (tests/ledger_version.py)
+that a triage run cannot derive. The run keeps the condition of every
+row it regenerates, and keeps verbatim any row whose condition excludes
+this interpreter (the case passes here, so the run cannot see it). Run
+on the oldest supported interpreter, where every row applies.
 """
 
 import collections
@@ -18,6 +24,8 @@ warnings.simplefilter("ignore")
 import red_corpus  # noqa: E402
 import red_engine  # noqa: E402
 import red_live  # noqa: E402
+from red_expected import ROWS  # noqa: E402
+from ledger_version import applies  # noqa: E402
 
 # rurex is a superset: the engine accepts these and `re` does not.
 SUPERSET_MARKERS = (
@@ -99,6 +107,13 @@ def main():
             rows.append((c.cid, bucket))
             counts[bucket] += 1
 
+    seen = {cid for cid, _ in rows}
+    rows += [
+        (cid, bucket)
+        for cid, (bucket, py) in ROWS.items()
+        if cid not in seen and not applies(py)
+    ]
+
     print("mode E:", dict(mode_e))
     print("mode L buckets:")
     for k, n in counts.most_common():
@@ -114,13 +129,21 @@ constructs (ADR-0011); the harness enforces exhaustiveness in both
 directions. Mode E (vs the recorded Rust answers) currently has zero
 `discuss` rows and needs no ledger.
 
-| case | bucket |
-|---|---|
+The optional `python` column is a version condition, `<X.Y` (empty =
+every interpreter). On an interpreter the condition excludes, the row
+is treated as absent, so its case must pass there; use it where newer
+stdlib `re` releases adopted engine behavior. The generator cannot
+derive it: it preserves the column, so edit it by hand. Regenerate on
+the oldest supported interpreter.
+
+| case | bucket | python |
+|---|---|---|
 """
     with open("EXPECTED.md", "w") as f:
         f.write(hdr)
         for cid, bucket in sorted(rows):
-            f.write(f"| {cid} | {bucket} |\n")
+            py = ROWS.get(cid, (None, ""))[1]
+            f.write(f"| {cid} | {bucket} | {py} |\n")
     print("wrote EXPECTED.md,", len(rows), "rows")
 
 
