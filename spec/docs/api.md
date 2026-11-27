@@ -71,6 +71,12 @@ bits (`unknown flag bits: 0x…`). `ASCII` on `bytes` is a no-op, as in
 `re`. `Pattern.flags` reports the normalized value like `re` does:
 `UNICODE` is forced on for `str` patterns compiled without `ASCII`.
 
+In a Unicode `str` pattern `\s` and `\S` follow `str.isspace()`, like
+`re`: `\s` includes U+001C-U+001F, which the engine's own `\s` (the
+Unicode `White_Space` property) does not. The compile step rewrites them
+(ADR-0034); `Pattern.pattern` still returns the text you passed. `bytes`
+patterns and `ASCII` mean `[ \t\n\r\f\v]`, as in `re`.
+
 There is no `SWAP_GREED` flag: swapped greediness is pattern syntax,
 `(?U)a+?` (ADR-0004, revised).
 
