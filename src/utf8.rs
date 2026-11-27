@@ -488,6 +488,33 @@ enum Stored {
     Unknown,
 }
 
+/// Where the string's UCS data starts, or `None` for a non-compact
+/// string that never had any.
+///
+/// A compact string holds its UCS data inline. A non-compact one (a `str`
+/// subclass instance, or a pre-3.12 legacy string) holds it behind a
+/// pointer, which a legacy string that was never readied leaves null.
+fn ucs_data(p: *const u8, l: &Layout, state: u32) -> Option<*const u8> {
+    if !l.compact(state) {
+        let data = read_ptr(p, l.data_ptr);
+        (!data.is_null()).then_some(data)
+    } else if l.ascii(state) {
+        Some(unsafe { p.add(l.data_ascii) })
+    } else {
+        Some(unsafe { p.add(l.data_nonascii) })
+    }
+}
+
+/// Load the pointer of CPython's UTF-8 cache (null while it is cold).
+fn utf8_cache(p: *const u8, l: &Layout) -> *const u8 {
+    unsafe {
+        (p.add(l.utf8) as *const std::sync::atomic::AtomicPtr<u8>)
+            .as_ref()
+            .expect("non-null address")
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 /// Inspect the string object: borrow UTF-8 when it is already there,
 /// otherwise report the UCS buffer to transcode.
 fn inspect<'py>(bound: &Bound<'py, PyString>, l: &Layout) -> Stored {
@@ -495,20 +522,8 @@ fn inspect<'py>(bound: &Bound<'py, PyString>, l: &Layout) -> Stored {
     let state = read_u32(p, l.state);
     let len = read_usize(p, l.length);
     let ascii = l.ascii(state);
-    // A compact string holds its UCS data inline. A non-compact one (a
-    // `str` subclass instance, or a pre-3.12 legacy string) holds it
-    // behind a pointer, which a legacy string that was never readied
-    // leaves null.
-    let data = if !l.compact(state) {
-        let data = read_ptr(p, l.data_ptr);
-        if data.is_null() {
-            return Stored::Unknown;
-        }
-        data
-    } else if ascii {
-        unsafe { p.add(l.data_ascii) }
-    } else {
-        unsafe { p.add(l.data_nonascii) }
+    let Some(data) = ucs_data(p, l, state) else {
+        return Stored::Unknown;
     };
     if ascii {
         // ASCII: one byte per char, valid UTF-8 by construction.
@@ -516,12 +531,7 @@ fn inspect<'py>(bound: &Bound<'py, PyString>, l: &Layout) -> Stored {
         return Stored::Utf8(unsafe { std::str::from_utf8_unchecked(bytes) });
     }
     // Non-ASCII: is CPython's UTF-8 cache warm?
-    let cached = unsafe {
-        (p.add(l.utf8) as *const std::sync::atomic::AtomicPtr<u8>)
-            .as_ref()
-            .expect("non-null address")
-            .load(std::sync::atomic::Ordering::Acquire)
-    };
+    let cached = utf8_cache(p, l);
     if !cached.is_null() {
         let cached_len = read_usize(p, l.utf8_length);
         let bytes = unsafe { slice::from_raw_parts(cached, cached_len) };
@@ -536,6 +546,207 @@ fn inspect<'py>(bound: &Bound<'py, PyString>, l: &Layout) -> Stored {
         _ => return Stored::Unknown,
     };
     Stored::Transcode(kind, len, data)
+}
+
+/// The UCS units of a non-ASCII `str` whose CPython UTF-8 cache is filled
+/// (ADR-0027), borrowed for the call.
+///
+/// A character index is a unit index, and the UTF-8 length of the units
+/// before it depends on those units alone, so the byte offset of any
+/// character comes from counting units: a vectorized pass with no decoding
+/// and no state kept between calls.
+pub(crate) enum Units<'a> {
+    One(&'a [u8]),
+    Two(&'a [u16]),
+    Four(&'a [u32]),
+}
+
+/// UTF-8 bytes of a run of units: one each, plus one for every unit that
+/// needs two or more, and so on up the threshold list. The sum runs in
+/// chunks of `$chunk` units into an `$acc` counter, small enough that the
+/// counter cannot overflow and wide enough to stay a vector compare-and-add.
+macro_rules! utf8_len {
+    ($units:expr, $acc:ty, $chunk:expr, $($threshold:expr),+) => {{
+        let units = $units;
+        let mut total = units.len();
+        for chunk in units.chunks($chunk) {
+            let mut extra: $acc = 0;
+            for &u in chunk {
+                $(extra += (u >= $threshold) as $acc;)+
+            }
+            total += extra as usize;
+        }
+        total
+    }};
+}
+
+impl Units<'_> {
+    /// Characters in the string.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Units::One(u) => u.len(),
+            Units::Two(u) => u.len(),
+            Units::Four(u) => u.len(),
+        }
+    }
+
+    /// UTF-8 bytes of the characters `[from, to)`. A warm string holds no
+    /// lone surrogate (strict encoding would have failed), so a UCS-2 unit
+    /// takes one to three bytes and a UCS-4 unit one to four.
+    pub(crate) fn utf8_len(&self, from: usize, to: usize) -> usize {
+        match self {
+            Units::One(u) => utf8_len!(&u[from..to], u32, 1 << 16, 0x80u8),
+            Units::Two(u) => utf8_len!(&u[from..to], u16, 1 << 14, 0x80u16, 0x800u16),
+            Units::Four(u) => utf8_len!(&u[from..to], u32, 1 << 16, 0x80u32, 0x800u32, 0x1_0000u32),
+        }
+    }
+}
+
+/// Strings with fewer units than this never use the cursor: counting
+/// their units costs less than the cursor lookup and the reference it
+/// would hold.
+const CURSOR_MIN_UNITS: usize = 1 << 14;
+
+/// The last large warm string this thread located a `pos` in, and where.
+///
+/// It holds a strong reference, so the string cannot be freed and its
+/// address cannot name a different string while the entry lives: a hit on
+/// the address is a hit on the same string, whose text never changes.
+/// The price is that the string outlives its last user reference until
+/// the thread's next qualifying call replaces the entry, or the thread
+/// exits (ADR-0027).
+struct Cursor {
+    string: Py<PyString>,
+    /// Character index and the byte offset of that character in the
+    /// string's UTF-8 cache.
+    chars: usize,
+    bytes: usize,
+}
+
+thread_local! {
+    static CURSOR: std::cell::Cell<Option<Cursor>> = const { std::cell::Cell::new(None) };
+}
+
+/// A warm string's units plus a known `(character, byte)` pair in its
+/// UTF-8 cache, from which any other offset is a count over the
+/// characters between the two.
+pub(crate) struct WarmText<'a> {
+    units: Units<'a>,
+    pub(crate) anchor: (usize, usize),
+}
+
+impl<'a> WarmText<'a> {
+    pub(crate) fn new(units: Units<'a>) -> Self {
+        WarmText {
+            units,
+            anchor: (0, 0),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.units.len()
+    }
+
+    /// The known `(character, byte)` pair nearest to character `to`: the
+    /// text start when `to` is closer to it than to the anchor, the anchor
+    /// otherwise.
+    fn origin(&self, to: usize) -> (usize, usize) {
+        let (chars, _) = self.anchor;
+        if to < chars && to < chars - to {
+            (0, 0)
+        } else {
+            self.anchor
+        }
+    }
+
+    /// UTF-8 bytes before character `to`: counted from the nearer of the
+    /// text start and the anchor, forwards or backwards.
+    pub(crate) fn bytes_before(&self, to: usize) -> usize {
+        let (chars, bytes) = self.origin(to);
+        if to >= chars {
+            bytes + self.units.utf8_len(chars, to)
+        } else {
+            bytes - self.units.utf8_len(to, chars)
+        }
+    }
+
+    /// UTF-8 bytes of the characters `[from, to)`.
+    pub(crate) fn utf8_len(&self, from: usize, to: usize) -> usize {
+        self.units.utf8_len(from, to)
+    }
+
+    /// Record that character `chars` of `string` starts at byte `bytes`,
+    /// for the next call on the same string. Replaces the entry of any
+    /// other string, whose reference is released after the cell holds the
+    /// new entry: the release can run a `str` subclass's `__del__`, which
+    /// may call back in.
+    pub(crate) fn remember(&self, string: &Bound<'_, PyAny>, chars: usize, bytes: usize) {
+        if self.len() < CURSOR_MIN_UNITS {
+            return;
+        }
+        let _released = CURSOR
+            .try_with(|cell| match cell.take() {
+                Some(mut cursor) if cursor.string.as_ptr() == string.as_ptr() => {
+                    cursor.chars = chars;
+                    cursor.bytes = bytes;
+                    cell.set(Some(cursor));
+                    None
+                }
+                old => {
+                    let string = string.cast::<PyString>().expect("a str").clone().unbind();
+                    cell.set(Some(Cursor {
+                        string,
+                        chars,
+                        bytes,
+                    }));
+                    old
+                }
+            })
+            .ok()
+            .flatten();
+    }
+}
+
+/// The units of `obj` when `view` is its filled UTF-8 cache, else `None`,
+/// anchored at this thread's cursor when it points into `obj`. Comparing
+/// the view's address with the cache's is exact: a view that is a
+/// transcode, a window or another string's text never shares it.
+pub(crate) fn warm_units<'py>(obj: &Bound<'py, PyAny>, view: &str) -> Option<WarmText<'py>> {
+    let s = obj.cast::<PyString>().ok()?;
+    let l = layout(obj.py())?;
+    let p = s.as_ptr() as *const u8;
+    let state = read_u32(p, l.state);
+    if l.ascii(state) || utf8_cache(p, l) != view.as_ptr() {
+        return None;
+    }
+    let data = ucs_data(p, l, state)?;
+    let len = read_usize(p, l.length);
+    // SAFETY: `data`, `len` and the kind come from the validated layout,
+    // so the storage holds `len` units of that width, aligned as CPython
+    // reads them; the string outlives `'py`.
+    let units = unsafe {
+        match l.kind(state) {
+            1 => Units::One(slice::from_raw_parts(data, len)),
+            2 => Units::Two(slice::from_raw_parts(data as *const u16, len)),
+            4 => Units::Four(slice::from_raw_parts(data as *const u32, len)),
+            _ => return None,
+        }
+    };
+    let mut text = WarmText::new(units);
+    if len >= CURSOR_MIN_UNITS {
+        text.anchor = CURSOR
+            .try_with(|cell| {
+                let cursor = cell.take();
+                let anchor = match &cursor {
+                    Some(c) if c.string.as_ptr() == obj.as_ptr() => (c.chars, c.bytes),
+                    _ => (0, 0),
+                };
+                cell.set(cursor);
+                anchor
+            })
+            .unwrap_or((0, 0));
+    }
+    Some(text)
 }
 
 /// True when `obj` is a `str` (compact or a subclass instance) whose
@@ -1391,6 +1602,39 @@ mod tests {
             }
         });
     }
+
+    /// A position nearer the text start than the anchor counts from the
+    /// start; any other counts from the anchor, in either direction.
+    #[test]
+    fn bytes_before_counts_from_the_nearer_known_point() {
+        let units = vec![0xe9u8; 1000];
+        let mut text = WarmText::new(Units::One(&units));
+        text.anchor = (900, 1800);
+        assert_eq!(text.origin(5), (0, 0));
+        assert_eq!(text.origin(449), (0, 0));
+        assert_eq!(text.origin(450), (900, 1800));
+        assert_eq!(text.origin(899), (900, 1800));
+        assert_eq!(text.origin(900), (900, 1800));
+        assert_eq!(text.origin(1000), (900, 1800));
+        for to in [0, 5, 449, 450, 899, 900, 950, 1000] {
+            assert_eq!(text.bytes_before(to), 2 * to);
+        }
+    }
+
+    /// A run longer than a counting chunk, of the widest character each
+    /// storage width holds, so a counter that overflows would show.
+    #[test]
+    fn unit_counts_over_long_runs_do_not_overflow() {
+        let n = 200_000;
+        let ucs1 = vec![0xe9u8; n];
+        let ucs2 = vec![0x65e5u16; n];
+        let ucs4 = vec![0x1f600u32; n];
+        assert_eq!(Units::One(&ucs1).utf8_len(0, n), 2 * n);
+        assert_eq!(Units::Two(&ucs2).utf8_len(0, n), 3 * n);
+        assert_eq!(Units::Four(&ucs4).utf8_len(0, n), 4 * n);
+        assert_eq!(Units::Two(&ucs2).utf8_len(7, n - 3), 3 * (n - 10));
+    }
+
     #[test]
     fn window_units_clamp_and_keep_one_character_of_context() {
         let units = |pos, endpos| Window { pos, endpos }.units(10);

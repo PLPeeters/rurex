@@ -2,7 +2,8 @@
 
 Date: 2026-11-26
 Status: accepted (the non-ASCII window-conversion cost under Consequences was reduced by ADR-0022; the per-thread cache in decision 3 was replaced by ADR-0023; the cold
-whole-text transcode under Consequences was replaced by ADR-0026)
+whole-text transcode under Consequences was replaced by ADR-0026; the warm
+`pos` walk under Consequences by ADR-0027)
 
 ## Context
 

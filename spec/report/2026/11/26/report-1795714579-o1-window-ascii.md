@@ -28,7 +28,8 @@
 
 ### Future-task notes
 
-- [open] A non-ASCII `str` still walks characters to max(`pos`, `endpos`)
+- [acted] (ADR-0027 counts the offset over the UCS units from a per-thread
+  cursor; the loop is linear.) A non-ASCII `str` still walks characters to max(`pos`, `endpos`)
   to find the window's byte offsets (UTF-8 has no character index), so
   one call costs O(pos + window) and a `search(s, pos)` loop over
   non-ASCII text stays quadratic, warm or cold. Only the span conversion

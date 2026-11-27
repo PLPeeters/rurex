@@ -93,7 +93,7 @@ other numbers are in ADR-0026.
 
 ### Future-task notes
 
-- [open] The lexer loop is still quadratic: after the fill it reads a warm
+- [acted] (ADR-0027: the loop is linear, cold and warm alike.) The lexer loop is still quadratic: after the fill it reads a warm
   string, whose `pos` to byte offset walk is O(pos) per call. Ticket 09 owns
   it. When it lands, the warm and cold columns of ADR-0026's table should
   both go linear, and the "AC2 does not hold" consequence should be rewritten.
