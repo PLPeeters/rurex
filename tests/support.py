@@ -1,7 +1,10 @@
 """Helpers shared by the differential and cost-scaling test files."""
 
 import ctypes
+import sys
 import time
+
+import rurex
 
 
 def same_match(ours, theirs, context):
@@ -31,3 +34,22 @@ def warm_utf8_cache(text):
     ctypes.pythonapi.PyUnicode_AsUTF8.restype = ctypes.c_char_p
     ctypes.pythonapi.PyUnicode_AsUTF8(text)
     return text
+
+
+def borrows_bytes_like():
+    """Whether one-shot calls read a bytes-like haystack in place.
+
+    True except in the abi3 build, which copies it (ADR-0029). Detected by
+    the call holding its buffer: a resize from `repl` is refused only then.
+    """
+    probe = bytearray(b"a")
+    try:
+        rurex.sub(b"a", lambda m: probe.append(0) or b"", probe)
+    except BufferError:
+        return True
+    return False
+
+
+def gil_enabled():
+    """False on a free-threaded build running without the GIL."""
+    return getattr(sys, "_is_gil_enabled", lambda: True)()
