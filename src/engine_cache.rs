@@ -1,0 +1,717 @@
+//! The matching engine and the search state it runs with (ADR-0028).
+//!
+//! An [`Engine`] is a compiled `regex-automata` program plus the state a
+//! search needs and that is expensive to rebuild: a [`meta::Cache`] (the
+//! lazy DFA, the PikeVM scratch, ...) and a capture-group scratch,
+//! together a `Bundle`. The `regex` crate keeps such caches in a pool
+//! whose fast path belongs to one owner thread, so a pattern shared
+//! across threads serves every thread but its owner through a mutex
+//! (ADR-0019). The engine owns its bundles instead.
+//!
+//! - **Handoff.** The engine has `SLOTS` cache-line-padded `AtomicPtr`
+//!   slots, each holding at most one boxed bundle. A search takes a
+//!   bundle out of a slot with an atomic swap, runs on it, and puts it
+//!   back. Whoever holds a bundle owns it exclusively: no lock, no
+//!   shared cache, and a hot pattern keeps a warm lazy DFA across
+//!   threads, including threads that come and go (an `asyncio.to_thread`
+//!   worker pool). Bundles are built on first use.
+//! - **Busy path.** A search that finds every slot taken (more than
+//!   `SLOTS` concurrent searches on one engine, or a closure running
+//!   inside a closure on the same engine, at any depth) falls back to a
+//!   per-thread table of `TABLE_SLOTS` bundles with least-recently-used
+//!   eviction, keyed by the engine's never-reused id. The search borrows
+//!   its bundle out of the table and returns it afterwards. A stale
+//!   entry of a dropped engine is never hit again; it ages out by
+//!   eviction, or is freed when its thread exits.
+//! - **Bounds.** At most `SLOTS` bundles per engine, freed with the
+//!   engine, plus at most `TABLE_SLOTS` per thread for the busy path
+//!   (those outlive the engine until evicted or the thread exits).
+//!
+//! `Engine` is over-aligned (128-byte slots). A `#[pyclass]` lives in a
+//! `tp_alloc` object that is 16-byte aligned at best, so a pyclass must
+//! hold an `Engine` behind a `Box` (ADR-0028).
+//!
+//! A pattern owns up to three engines: the main one, the anchored
+//! `fullmatch` variant, and the start-anchored one (ADR-0026). The
+//! latter two are built lazily, so a pattern that never uses them pays
+//! nothing for them.
+
+use crate::flags::Config;
+use regex_automata::util::iter::Searcher;
+use regex_automata::util::syntax;
+use regex_automata::{Anchored, Input, MatchKind, PatternID, meta, util::captures::Captures};
+use std::cell::RefCell;
+use std::ptr;
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+
+/// Bundles per engine. Four lets four concurrent searches on one shared
+/// pattern each keep a warm cache; more concurrency uses the busy path.
+const SLOTS: usize = 4;
+
+/// Bundles a thread keeps for the busy path.
+const TABLE_SLOTS: usize = 16;
+
+/// Engine ids are never reused, so a busy-path table entry left by a
+/// dropped engine can never be mistaken for a live one.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// What one search needs besides the program: a cache and scratch.
+struct Bundle {
+    cache: meta::Cache,
+    locs: Locs,
+}
+
+impl Bundle {
+    fn new(re: &meta::Regex) -> Self {
+        Bundle {
+            cache: re.create_cache(),
+            locs: Locs(re.create_captures()),
+        }
+    }
+}
+
+/// A compiled pattern that owns the caches it searches with.
+pub struct Engine {
+    meta: meta::Regex,
+    handoff: Handoff<Bundle>,
+    id: u64,
+}
+
+impl Engine {
+    /// The engine configuration the `regex` crate gives its own engine
+    /// (`regex::builders`), with the flag translation of `cfg`, so
+    /// matches are identical. `bytes` selects byte patterns (no UTF-8
+    /// requirement on the haystack or the matches).
+    pub fn new(pattern: &str, cfg: &Config, bytes: bool) -> Result<Engine, String> {
+        meta::Builder::new()
+            .configure(
+                meta::Config::new()
+                    .nfa_size_limit(Some(10 * (1 << 20)))
+                    .hybrid_cache_capacity(2 * (1 << 20))
+                    .match_kind(MatchKind::LeftmostFirst)
+                    .utf8_empty(!bytes),
+            )
+            .syntax(
+                syntax::Config::new()
+                    .case_insensitive(cfg.case_insensitive)
+                    .multi_line(cfg.multi_line)
+                    .dot_matches_new_line(cfg.dot_matches_new_line)
+                    .ignore_whitespace(cfg.ignore_whitespace)
+                    .unicode(cfg.unicode)
+                    .utf8(!bytes),
+            )
+            .build(pattern)
+            .map(|meta| Engine {
+                meta,
+                handoff: Handoff::new(),
+                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            })
+            .map_err(|e| {
+                // The messages the `regex` crate gives for the same errors.
+                if let Some(limit) = e.size_limit() {
+                    format!("Compiled regex exceeds size limit of {limit} bytes.")
+                } else if let Some(syntax) = e.syntax_error() {
+                    syntax.to_string()
+                } else {
+                    e.to_string()
+                }
+            })
+    }
+
+    /// Number of capture groups including the implicit group 0.
+    pub fn captures_len(&self) -> usize {
+        self.meta.group_info().group_len(PatternID::ZERO)
+    }
+
+    /// Capture names by group index (index 0 unnamed).
+    pub fn capture_names(&self) -> impl Iterator<Item = Option<&str>> {
+        self.meta.group_info().pattern_names(PatternID::ZERO)
+    }
+
+    /// Run `f` with a handle on this engine, bound to a cache and
+    /// capture-location scratch that nothing else uses for the duration.
+    ///
+    /// A closure that calls `with` on the same engine again (or runs
+    /// while more than `SLOTS` other searches hold it) takes the busy
+    /// path; it never blocks and never shares a cache, however deep the
+    /// nesting.
+    #[inline]
+    pub fn with<R>(&self, f: impl FnOnce(&Search<'_>, &mut Locs) -> R) -> R {
+        match self.handoff.take(|| Bundle::new(&self.meta)) {
+            Some(mut held) => self.drive(held.get(), f),
+            None => self.busy(f),
+        }
+    }
+
+    #[inline]
+    fn drive<R>(&self, bundle: &mut Bundle, f: impl FnOnce(&Search<'_>, &mut Locs) -> R) -> R {
+        let Bundle { cache, locs } = bundle;
+        let search = Search {
+            re: &self.meta,
+            cache: RefCell::new(cache),
+        };
+        f(&search, locs)
+    }
+
+    /// The busy path: a bundle from this thread's table, lent for the
+    /// duration of `f`. The bundle is out of the table while `f` runs, so
+    /// `f` may call `with` again, at any depth: a nested busy level takes
+    /// (or builds) a bundle of its own.
+    #[cold]
+    #[inline(never)]
+    fn busy<R>(&self, f: impl FnOnce(&Search<'_>, &mut Locs) -> R) -> R {
+        let bundle = BUSY
+            .with(|table| table.borrow_mut().take(self.id))
+            .unwrap_or_else(|| Box::new(Bundle::new(&self.meta)));
+        let mut lent = Lent {
+            id: self.id,
+            bundle: Some(bundle),
+        };
+        self.drive(lent.bundle.as_mut().expect("present until drop"), f)
+    }
+}
+
+thread_local! {
+    /// The busy path's per-thread bundles, keyed by engine id.
+    static BUSY: RefCell<Table<Box<Bundle>>> = RefCell::new(Table::new());
+}
+
+/// A bundle lent from `BUSY`; returns itself to the table on drop, also
+/// when the search panics.
+struct Lent {
+    id: u64,
+    bundle: Option<Box<Bundle>>,
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        if let Some(bundle) = self.bundle.take() {
+            // `Err` only while the thread is exiting; the bundle is then
+            // dropped with the closure.
+            let _ = BUSY.try_with(|table| table.borrow_mut().put(self.id, bundle));
+        }
+    }
+}
+
+/// A match span, like `regex::Match` without the haystack.
+#[derive(Clone, Copy)]
+pub struct Found {
+    start: usize,
+    end: usize,
+}
+
+impl Found {
+    #[inline]
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    #[inline]
+    pub fn end(&self) -> usize {
+        self.end
+    }
+}
+
+/// Capture-group scratch, like `regex::CaptureLocations`.
+pub struct Locs(Captures);
+
+impl Locs {
+    /// Span of group `i`, if it participated in the last match.
+    #[inline]
+    pub fn get(&self, i: usize) -> Option<(usize, usize)> {
+        self.0.get_group(i).map(|s| (s.start, s.end))
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.0.group_len()
+    }
+}
+
+/// An engine bound to the cache a search owns, as a closure of
+/// [`Engine::with`] sees it. The haystack is `&str` for text patterns
+/// and `&[u8]` for byte patterns.
+pub struct Search<'a> {
+    re: &'a meta::Regex,
+    cache: RefCell<&'a mut meta::Cache>,
+}
+
+impl<'a> Search<'a> {
+    #[inline]
+    pub fn is_match<H: AsRef<[u8]> + ?Sized>(&self, hay: &H) -> bool {
+        let input = Input::new(hay.as_ref()).earliest(true);
+        self.re
+            .search_half_with(&mut self.cache.borrow_mut(), &input)
+            .is_some()
+    }
+
+    /// The leftmost-first match at or after `at`. `at` must not exceed
+    /// the haystack length.
+    #[inline]
+    pub fn find_at<H: AsRef<[u8]> + ?Sized>(&self, hay: &H, at: usize) -> Option<Found> {
+        let hay = hay.as_ref();
+        let input = Input::new(hay).span(at..hay.len());
+        self.re
+            .search_with(&mut self.cache.borrow_mut(), &input)
+            .map(|m| Found {
+                start: m.start(),
+                end: m.end(),
+            })
+    }
+
+    /// Like `find_at`, with the groups of the match written to `locs`.
+    #[inline]
+    pub fn captures_read_at<H: AsRef<[u8]> + ?Sized>(
+        &self,
+        locs: &mut Locs,
+        hay: &H,
+        at: usize,
+    ) -> Option<Found> {
+        let hay = hay.as_ref();
+        self.captures(locs, Input::new(hay).span(at..hay.len()))
+    }
+
+    /// Like `captures_read_at`, for the match that starts exactly at
+    /// `at`. The haystack before `at` stays visible to look-behind
+    /// assertions.
+    #[inline]
+    pub fn captures_anchored_at(&self, locs: &mut Locs, hay: &[u8], at: usize) -> Option<Found> {
+        self.captures(
+            locs,
+            Input::new(hay).span(at..hay.len()).anchored(Anchored::Yes),
+        )
+    }
+
+    #[inline]
+    fn captures(&self, locs: &mut Locs, input: Input<'_>) -> Option<Found> {
+        self.re
+            .search_captures_with(&mut self.cache.borrow_mut(), &input, &mut locs.0);
+        locs.0.get_match().map(|m| Found {
+            start: m.start(),
+            end: m.end(),
+        })
+    }
+
+    /// Non-overlapping matches, with the empty-match rules of
+    /// `regex::Regex::find_iter`.
+    pub fn find_iter<'s, 'h, H: AsRef<[u8]> + ?Sized>(&'s self, hay: &'h H) -> Matches<'s, 'a, 'h> {
+        Matches {
+            search: self,
+            it: Searcher::new(Input::new(hay.as_ref())),
+        }
+    }
+}
+
+/// The iterator of [`Search::find_iter`].
+pub struct Matches<'s, 'a, 'h> {
+    search: &'s Search<'a>,
+    it: Searcher<'h>,
+}
+
+impl Iterator for Matches<'_, '_, '_> {
+    type Item = Found;
+
+    fn next(&mut self) -> Option<Found> {
+        let Matches { search, it } = self;
+        it.advance(|input| Ok(search.re.search_with(&mut search.cache.borrow_mut(), input)))
+            .map(|m| Found {
+                start: m.start(),
+                end: m.end(),
+            })
+    }
+}
+
+/// Marks a slot whose bundle has not been built yet. Never dereferenced.
+const fn unbuilt<T>() -> *mut T {
+    ptr::without_provenance_mut(1)
+}
+
+/// One slot per cache line pair: threads that swap on neighbouring
+/// slots of one engine would otherwise bounce a single line between
+/// cores (128 bytes covers Apple's line size and x86's adjacent-line
+/// prefetch). Measured: four unpadded slots cost 4x at four workers.
+#[repr(align(128))]
+struct Padded<T>(AtomicPtr<T>);
+
+/// `SLOTS` pointer slots. Each holds a `Box<T>` owned by the slot,
+/// `unbuilt()`, or null while a search holds the bundle.
+///
+/// Invariant: a non-null pointer other than `unbuilt()` in a slot came
+/// from `Box::into_raw` and is owned by the slot. `take` swaps the slot
+/// to null and so becomes the only owner; `Held::drop` stores the box
+/// back. A pointer is never dereferenced before the swap that removed it
+/// from the slot, so no two threads touch one bundle, and the Release
+/// store / Acquire swap pair publishes the bundle's contents.
+struct Handoff<T: Send> {
+    slots: [Padded<T>; SLOTS],
+}
+
+impl<T: Send> Handoff<T> {
+    fn new() -> Self {
+        Handoff {
+            slots: std::array::from_fn(|_| Padded(AtomicPtr::new(unbuilt()))),
+        }
+    }
+
+    /// A bundle from a free slot, built by `make` if the slot was never
+    /// used; `None` when every slot is held.
+    #[inline]
+    fn take(&self, make: impl FnOnce() -> T) -> Option<Held<'_, T>> {
+        let hint = hint();
+        for k in 0..SLOTS {
+            let slot = &self.slots[(hint + k) % SLOTS].0;
+            // A held slot is null; look before paying for the swap.
+            if slot.load(Ordering::Relaxed).is_null() {
+                continue;
+            }
+            let p = slot.swap(ptr::null_mut(), Ordering::Acquire);
+            if p.is_null() {
+                continue;
+            }
+            let bundle = if p == unbuilt() {
+                Box::new(make())
+            } else {
+                // SAFETY: the type's invariant. `p` is a `Box::into_raw`
+                // pointer that the swap above removed from the slot, so
+                // this is the only owner.
+                unsafe { Box::from_raw(p) }
+            };
+            return Some(Held {
+                slot,
+                bundle: Some(bundle),
+            });
+        }
+        None
+    }
+}
+
+impl<T: Send> Drop for Handoff<T> {
+    fn drop(&mut self) {
+        for slot in &mut self.slots {
+            let p = *slot.0.get_mut();
+            if !p.is_null() && p != unbuilt() {
+                // SAFETY: the type's invariant. `&mut self` means no
+                // `Held` borrowing this handoff exists, so every slot
+                // holds its bundle (or `unbuilt()`), owned by the slot.
+                drop(unsafe { Box::from_raw(p) });
+            }
+        }
+    }
+}
+
+/// A bundle taken from a slot; puts itself back on drop, also when the
+/// search panics.
+struct Held<'a, T> {
+    slot: &'a AtomicPtr<T>,
+    bundle: Option<Box<T>>,
+}
+
+impl<T> Held<'_, T> {
+    #[inline]
+    fn get(&mut self) -> &mut T {
+        self.bundle.as_mut().expect("present until drop")
+    }
+}
+
+impl<T> Drop for Held<'_, T> {
+    fn drop(&mut self) {
+        if let Some(b) = self.bundle.take() {
+            // The slot is null while this guard exists and only the
+            // guard stores into it, so a plain store cannot overwrite a
+            // bundle.
+            self.slot.store(Box::into_raw(b), Ordering::Release);
+        }
+    }
+}
+
+/// Which slot a thread tries first, so threads spread over the slots.
+#[inline]
+fn hint() -> usize {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        static HINT: usize = NEXT.fetch_add(1, Ordering::Relaxed) as usize;
+    }
+    HINT.with(|h| *h)
+}
+
+/// Up to `TABLE_SLOTS` bundles keyed by engine id, evicting the least
+/// recently used. A search takes its bundle out and puts it back, so the
+/// table is never borrowed while a search runs.
+struct Table<T> {
+    /// 0 = empty; ids start at 1.
+    ids: [u64; TABLE_SLOTS],
+    /// Counter value at the slot's last put; 0 for an empty slot, so
+    /// those are filled first.
+    stamps: [u64; TABLE_SLOTS],
+    slots: [Option<T>; TABLE_SLOTS],
+    tick: u64,
+}
+
+impl<T> Table<T> {
+    fn new() -> Self {
+        Table {
+            ids: [0; TABLE_SLOTS],
+            stamps: [0; TABLE_SLOTS],
+            slots: std::array::from_fn(|_| None),
+            tick: 0,
+        }
+    }
+
+    /// Remove and return the bundle for `id`, if resident.
+    fn take(&mut self, id: u64) -> Option<T> {
+        let i = self.ids.iter().position(|&x| x == id)?;
+        self.ids[i] = 0;
+        self.stamps[i] = 0;
+        self.slots[i].take()
+    }
+
+    /// Store `bundle` as the most recently used. If `id` is already
+    /// resident (a nested search of the same engine finished first), the
+    /// resident one is kept and `bundle` is dropped. A full table evicts
+    /// its least recently used bundle.
+    fn put(&mut self, id: u64, bundle: T) {
+        self.tick += 1;
+        let i = match self.ids.iter().position(|&x| x == id) {
+            Some(i) => i,
+            None => {
+                let victim = self
+                    .stamps
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|&(_, &t)| t)
+                    .map(|(i, _)| i)
+                    .expect("TABLE_SLOTS > 0");
+                self.slots[victim] = Some(bundle);
+                self.ids[victim] = id;
+                victim
+            }
+        };
+        self.stamps[i] = self.tick;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flags::Config;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    /// A payload that counts how many are alive and how many were built.
+    struct Probe {
+        alive: Arc<AtomicUsize>,
+    }
+
+    impl Probe {
+        fn new(alive: &Arc<AtomicUsize>) -> Probe {
+            alive.fetch_add(1, Ordering::SeqCst);
+            Probe {
+                alive: Arc::clone(alive),
+            }
+        }
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.alive.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn handoff_reuses_the_bundle_it_gets_back() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let h: Handoff<Probe> = Handoff::new();
+        for _ in 0..10 {
+            drop(h.take(|| Probe::new(&alive)).expect("a free slot"));
+        }
+        // One bundle was built once and kept in its slot.
+        assert_eq!(alive.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn handoff_is_busy_once_every_slot_is_held() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let h: Handoff<Probe> = Handoff::new();
+        let held: Vec<_> = (0..SLOTS)
+            .map(|_| h.take(|| Probe::new(&alive)).expect("a free slot"))
+            .collect();
+        assert!(h.take(|| Probe::new(&alive)).is_none());
+        assert_eq!(alive.load(Ordering::SeqCst), SLOTS);
+        drop(held);
+        assert!(h.take(|| Probe::new(&alive)).is_some());
+    }
+
+    #[test]
+    fn dropping_a_handoff_frees_its_bundles() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let h: Handoff<Probe> = Handoff::new();
+        let held: Vec<_> = (0..SLOTS)
+            .map(|_| h.take(|| Probe::new(&alive)).expect("a free slot"))
+            .collect();
+        drop(held);
+        assert_eq!(alive.load(Ordering::SeqCst), SLOTS);
+        drop(h);
+        assert_eq!(alive.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn dropping_an_unused_handoff_frees_nothing_and_touches_nothing() {
+        // The never-built marker is not a real pointer; dropping it must
+        // not dereference it.
+        drop(Handoff::<Probe>::new());
+    }
+
+    #[test]
+    fn a_panicking_search_returns_its_bundle() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let h: Handoff<Probe> = Handoff::new();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = h.take(|| Probe::new(&alive)).expect("a free slot");
+            panic!("search failed");
+        }));
+        assert!(r.is_err());
+        // The bundle is back in its slot, not leaked and not lost.
+        assert_eq!(alive.load(Ordering::SeqCst), 1);
+        drop(h);
+        assert_eq!(alive.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn handoff_never_gives_one_bundle_to_two_threads() {
+        struct Exclusive(std::sync::atomic::AtomicBool);
+        let h: Handoff<Exclusive> = Handoff::new();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..20_000 {
+                        if let Some(mut held) =
+                            h.take(|| Exclusive(std::sync::atomic::AtomicBool::new(false)))
+                        {
+                            let b = held.get();
+                            assert!(!b.0.swap(true, Ordering::Relaxed), "bundle shared");
+                            std::hint::spin_loop();
+                            b.0.store(false, Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// Run `with` nested `depth` levels deep; every level searches a
+    /// haystack of its own length and the sum of the match ends comes back.
+    fn nested(engine: &Engine, depth: usize) -> usize {
+        engine.with(|search, locs| {
+            let inner = if depth > 1 {
+                nested(engine, depth - 1)
+            } else {
+                0
+            };
+            let hay = "a".repeat(depth);
+            let found = search
+                .captures_read_at(locs, &hay, 0)
+                .expect("a+ matches its haystack");
+            assert_eq!(locs.get(0), Some((0, depth)));
+            inner + found.end()
+        })
+    }
+
+    #[test]
+    fn nested_with_runs_past_the_slots_at_any_depth() {
+        // Levels beyond `SLOTS` find every slot held and take the busy
+        // path, which must itself tolerate being entered while a busy
+        // level is running.
+        let engine = Engine::new("a+", &Config::default(), false).expect("compiles");
+        for depth in [1, SLOTS, SLOTS + 1, SLOTS + 6, 2 * TABLE_SLOTS] {
+            assert_eq!(nested(&engine, depth), depth * (depth + 1) / 2);
+        }
+    }
+
+    #[test]
+    fn a_panic_on_the_busy_path_returns_its_bundle() {
+        let engine = Engine::new("a+", &Config::default(), false).expect("compiles");
+        fn dive(engine: &Engine, depth: usize) {
+            engine.with(|_, _| {
+                if depth == 0 {
+                    panic!("search failed");
+                }
+                dive(engine, depth - 1);
+            })
+        }
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dive(&engine, SLOTS + 2)));
+        assert!(r.is_err());
+        assert_eq!(nested(&engine, SLOTS + 3), (SLOTS + 3) * (SLOTS + 4) / 2);
+    }
+
+    #[test]
+    fn nested_with_across_two_engines() {
+        let a = Engine::new("a+", &Config::default(), false).expect("compiles");
+        let b = Engine::new("a+", &Config::default(), false).expect("compiles");
+        fn go(a: &Engine, b: &Engine, depth: usize) -> usize {
+            if depth == 0 {
+                return 0;
+            }
+            let (outer, inner) = if depth % 2 == 0 { (a, b) } else { (b, a) };
+            outer.with(|search, _| {
+                let hay = "a".repeat(depth);
+                search.find_at(&hay, 0).expect("matches").end() + go(inner, outer, depth - 1)
+            })
+        }
+        assert_eq!(go(&a, &b, 14), 14 * 15 / 2);
+    }
+
+    #[test]
+    fn table_evicts_the_least_recently_used_id() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let mut t: Table<Probe> = Table::new();
+        for id in 1..=TABLE_SLOTS as u64 {
+            t.put(id, Probe::new(&alive));
+        }
+        // Use id 1 again, so id 2 is now the least recently used.
+        let one = t.take(1).expect("id 1 is resident");
+        t.put(1, one);
+        t.put(100, Probe::new(&alive));
+        assert_eq!(alive.load(Ordering::SeqCst), TABLE_SLOTS);
+        assert!(t.take(2).is_none(), "id 2 was evicted");
+        assert!(t.take(1).is_some(), "id 1 survived");
+        assert!(t.take(100).is_some());
+    }
+
+    #[test]
+    fn table_take_removes_the_bundle_and_frees_its_slot() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let mut t: Table<Probe> = Table::new();
+        for id in 1..=TABLE_SLOTS as u64 {
+            t.put(id, Probe::new(&alive));
+        }
+        let lent = t.take(5).expect("resident");
+        assert!(t.take(5).is_none());
+        // The freed slot takes the next id; nothing else is evicted.
+        t.put(99, Probe::new(&alive));
+        for id in (1..=TABLE_SLOTS as u64).filter(|&id| id != 5) {
+            assert!(t.take(id).is_some(), "id {id} still resident");
+        }
+        drop(lent);
+    }
+
+    #[test]
+    fn table_keeps_the_resident_bundle_when_an_id_is_put_twice() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let mut t: Table<Probe> = Table::new();
+        t.put(7, Probe::new(&alive));
+        t.put(7, Probe::new(&alive));
+        assert_eq!(alive.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn table_cycling_past_its_size_stays_bounded() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let mut t: Table<Probe> = Table::new();
+        for round in 0..3 {
+            for id in 1..=(TABLE_SLOTS as u64 * 2) {
+                t.put(id + round, Probe::new(&alive));
+            }
+        }
+        assert_eq!(alive.load(Ordering::SeqCst), TABLE_SLOTS);
+    }
+}

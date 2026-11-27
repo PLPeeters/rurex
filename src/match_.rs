@@ -553,3 +553,6 @@ impl Match {
             .unwrap_or_else(|_| error::PatternError::new_err(e.msg))
     }
 }
+
+// A pyclass must not need more than 16-byte alignment (ADR-0028).
+const _: () = assert!(std::mem::align_of::<Match>() <= 16);

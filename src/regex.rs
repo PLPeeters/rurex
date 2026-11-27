@@ -2,9 +2,7 @@
 //! lazy `FindIter` returned by `finditer`.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
@@ -14,8 +12,8 @@ use pyo3::types::PyGenericAlias;
 use pyo3::types::{
     PyAny, PyBytes, PyDict, PyList, PyMemoryView, PySlice, PyString, PyTuple, PyType,
 };
-use regex_automata::{Anchored, Input, MatchKind, meta, util::captures::Captures, util::syntax};
 
+use crate::engine_cache::{Engine, Found, Locs, Search};
 use crate::error;
 use crate::flags;
 use crate::match_::{Match, Spans};
@@ -24,8 +22,8 @@ use crate::retry::RetryEngine;
 use crate::template;
 
 enum Inner {
-    Text(Box<regex::Regex>),
-    Bytes(Box<regex::bytes::Regex>),
+    Text(Box<Engine>),
+    Bytes(Box<Engine>),
 }
 
 enum Pattern {
@@ -57,13 +55,13 @@ pub struct Regex {
     /// `None` means the variant could not be built and the span-check
     /// fallback is used instead.
     anchored: OnceLock<Option<Inner>>,
-    /// Lazily built copy of the engine that can be asked for a match
-    /// starting exactly at a position (`match`/`prefixmatch` and the
-    /// scanner's `match`), with the text before that position still
-    /// visible to `^`, `\b` and the other look-around assertions. The
-    /// `regex` crate has no such search, so this is the `regex-automata`
-    /// engine it wraps, built from the same source and configuration.
-    start_anchored: OnceLock<meta::Regex>,
+    /// Lazily built second engine for matches starting exactly at a
+    /// position (`match`/`prefixmatch` and the scanner's `match`), with
+    /// the text before that position still visible to `^`, `\b` and the
+    /// other look-around assertions. Built from the same source and
+    /// configuration, with its own caches (`engine_cache`). Boxed because an
+    /// `Engine` is over-aligned (see the alignment guard at the end of the file).
+    start_anchored: OnceLock<Box<Engine>>,
     /// Lazily built must-advance engine for CPython >=3.7 zero-width
     /// iteration (see `cpython_step`); built on the first empty
     /// match ever encountered. `None` = not yet built or failed to
@@ -84,9 +82,6 @@ pub struct Regex {
     /// the lazily built variants (`anchored`, the retry engine, the
     /// prefilter) so they never re-run flag translation.
     cfg: flags::Config,
-    /// Never-reused id of this pattern, the key of its per-thread
-    /// `CaptureLocations` scratch (see `text_spans`/`bytes_spans`).
-    id: u64,
 }
 
 /// Build a Python `str` from a UTF-8 slice, restoring lone surrogates.
@@ -729,14 +724,6 @@ fn names_of<'a, I: Iterator<Item = Option<&'a str>>>(it: I) -> Option<Arc<Vec<Op
     names.iter().any(Option::is_some).then(|| Arc::new(names))
 }
 
-fn names_of_text(re: &regex::Regex) -> Option<Arc<Vec<Option<String>>>> {
-    names_of(re.capture_names())
-}
-
-fn names_of_bytes(re: &regex::bytes::Regex) -> Option<Arc<Vec<Option<String>>>> {
-    names_of(re.capture_names())
-}
-
 impl Regex {
     /// Shared compile path for the constructor and `rurex.compile`.
     pub(crate) fn build(pattern: &Bound<'_, PyAny>, flags: u32) -> PyResult<Self> {
@@ -864,24 +851,10 @@ impl Regex {
         // the validator turns into an `re`-shaped error with positions,
         // or an engine limit (compiled program too large), which has no
         // pattern position.
-        let built: Result<Inner, regex::Error> = if bytes_mode {
-            regex::bytes::RegexBuilder::new(text)
-                .case_insensitive(cfg.case_insensitive)
-                .multi_line(cfg.multi_line)
-                .dot_matches_new_line(cfg.dot_matches_new_line)
-                .ignore_whitespace(cfg.ignore_whitespace)
-                .unicode(cfg.unicode)
-                .build()
-                .map(|re| Inner::Bytes(Box::new(re)))
+        let built: Result<Inner, String> = if bytes_mode {
+            Engine::new(text, &cfg, true).map(|re| Inner::Bytes(Box::new(re)))
         } else {
-            regex::RegexBuilder::new(text)
-                .case_insensitive(cfg.case_insensitive)
-                .multi_line(cfg.multi_line)
-                .dot_matches_new_line(cfg.dot_matches_new_line)
-                .ignore_whitespace(cfg.ignore_whitespace)
-                .unicode(cfg.unicode)
-                .build()
-                .map(|re| Inner::Text(Box::new(re)))
+            Engine::new(text, &cfg, false).map(|re| Inner::Text(Box::new(re)))
         };
         let inner = match built {
             Ok(inner) => inner,
@@ -899,13 +872,10 @@ impl Regex {
                 )?);
             }
         };
-        let groups = match &inner {
-            Inner::Text(re) => re.captures_len() - 1,
-            Inner::Bytes(re) => re.captures_len() - 1,
-        };
-        let names = match &inner {
-            Inner::Text(re) => names_of_text(re),
-            Inner::Bytes(re) => names_of_bytes(re),
+        let (groups, names) = match &inner {
+            Inner::Text(re) | Inner::Bytes(re) => {
+                (re.captures_len() - 1, names_of(re.capture_names()))
+            }
         };
         let stand_in = !bytes_mode && crate::utf8::pattern_allows_stand_in(text);
         Ok(Regex {
@@ -922,8 +892,6 @@ impl Regex {
             empty: OnceLock::new(),
             stand_in,
             cfg,
-            // Two ids per pattern: the engine, and its anchored variant.
-            id: NEXT_ID.fetch_add(2, Ordering::Relaxed),
         })
     }
 
@@ -996,23 +964,11 @@ impl Regex {
                 };
                 let wrapped = format!(r"\A(?:{})\z", text);
                 if bytes_mode {
-                    regex::bytes::RegexBuilder::new(&wrapped)
-                        .case_insensitive(cfg.case_insensitive)
-                        .multi_line(cfg.multi_line)
-                        .dot_matches_new_line(cfg.dot_matches_new_line)
-                        .ignore_whitespace(cfg.ignore_whitespace)
-                        .unicode(cfg.unicode)
-                        .build()
+                    Engine::new(&wrapped, cfg, true)
                         .ok()
                         .map(|re| Inner::Bytes(Box::new(re)))
                 } else {
-                    regex::RegexBuilder::new(&wrapped)
-                        .case_insensitive(cfg.case_insensitive)
-                        .multi_line(cfg.multi_line)
-                        .dot_matches_new_line(cfg.dot_matches_new_line)
-                        .ignore_whitespace(cfg.ignore_whitespace)
-                        .unicode(cfg.unicode)
-                        .build()
+                    Engine::new(&wrapped, cfg, false)
                         .ok()
                         .map(|re| Inner::Text(Box::new(re)))
                 }
@@ -1024,31 +980,17 @@ impl Regex {
     /// field). Configured like the `regex` crate configures its own
     /// engine for a `str` or `bytes` pattern, so both agree on every
     /// match.
-    fn start_anchored(&self) -> &meta::Regex {
+    fn start_anchored(&self) -> &Engine {
         self.start_anchored.get_or_init(|| {
             let bytes_mode = matches!(self.inner, Inner::Bytes(_));
             let text: &str = match &self.src {
                 Pattern::Text(s) => s,
                 Pattern::Bytes(b) => std::str::from_utf8(b).expect("validated at compile time"),
             };
-            let cfg = &self.cfg;
-            meta::Builder::new()
-                .configure(
-                    meta::Config::new()
-                        .match_kind(MatchKind::LeftmostFirst)
-                        .utf8_empty(!bytes_mode),
-                )
-                .syntax(
-                    syntax::Config::new()
-                        .case_insensitive(cfg.case_insensitive)
-                        .multi_line(cfg.multi_line)
-                        .dot_matches_new_line(cfg.dot_matches_new_line)
-                        .ignore_whitespace(cfg.ignore_whitespace)
-                        .unicode(cfg.unicode)
-                        .utf8(!bytes_mode),
-                )
-                .build(text)
-                .expect("the engine accepted this pattern under the same configuration")
+            Box::new(
+                Engine::new(text, &self.cfg, bytes_mode)
+                    .expect("the engine accepted this pattern under the same configuration"),
+            )
         })
     }
 
@@ -1083,7 +1025,7 @@ impl Regex {
                 };
                 let ep = text_endpos(string, endpos)?;
                 let hay = &s[..eb];
-                let spans = per_step(|| anchored_spans(engine, slf.id, hay.as_bytes(), pb));
+                let spans = per_step(|| anchored_spans(engine, hay.as_bytes(), pb));
                 Ok(spans.map(|mut sp| {
                     to_py_spans(s, ascii, (pb, pc), &mut sp);
                     Match::new(
@@ -1102,7 +1044,7 @@ impl Regex {
                     return Ok(None);
                 };
                 let hay = &b[..eb];
-                let spans = per_step(|| anchored_spans(engine, slf.id, hay, pb));
+                let spans = per_step(|| anchored_spans(engine, hay, pb));
                 Ok(spans.map(|sp| {
                     Match::new(
                         re,
@@ -1142,9 +1084,8 @@ impl Regex {
                 let hay = &s[pb..eb];
                 match slf.anchored() {
                     Some(Inner::Text(engine)) => {
-                        let spans = maybe_detach(py, hay.len(), || {
-                            captures_spans_text(engine, slf.id + 1, hay, 0)
-                        });
+                        let spans =
+                            maybe_detach(py, hay.len(), || captures_spans_text(engine, hay, 0));
                         Ok(spans.map(|mut sp| {
                             for span in sp.iter_mut() {
                                 *span = span.map(|(a, b)| (a + pb, b + pb));
@@ -1169,7 +1110,7 @@ impl Regex {
                         };
                         let whole = &s[..eb];
                         let spans = maybe_detach(py, whole.len(), || {
-                            captures_spans_text(engine, slf.id, whole, pb)
+                            captures_spans_text(engine, whole, pb)
                         });
                         Ok(spans.filter(|sp| sp[0] == Some((pb, eb))).map(|mut sp| {
                             to_py_spans(s, ascii, (pb, pc), &mut sp);
@@ -1193,9 +1134,8 @@ impl Regex {
                 let hay = &b[pb..eb];
                 match slf.anchored() {
                     Some(Inner::Bytes(engine)) => {
-                        let spans = maybe_detach(py, hay.len(), || {
-                            captures_spans_bytes(engine, slf.id + 1, hay, 0)
-                        });
+                        let spans =
+                            maybe_detach(py, hay.len(), || captures_spans_bytes(engine, hay, 0));
                         Ok(spans.map(|sp| {
                             let sp = offset_spans(sp, pb);
                             Match::new(
@@ -1216,7 +1156,7 @@ impl Regex {
                         };
                         let whole = &b[..eb];
                         let spans = maybe_detach(py, whole.len(), || {
-                            captures_spans_bytes(engine, slf.id, whole, pb)
+                            captures_spans_bytes(engine, whole, pb)
                         });
                         Ok(spans.filter(|sp| sp[0] == Some((pb, eb))).map(|sp| {
                             Match::new(
@@ -1295,7 +1235,6 @@ impl Regex {
             utf8: None,
             mapped: false,
             names,
-            id: slf.id,
             bytes_mode,
             done,
         })
@@ -1332,7 +1271,7 @@ impl Regex {
                             s.as_bytes(),
                             scan,
                             &mut pending,
-                            |at| captures_spans_text(engine, slf.id, s, at),
+                            |at| captures_spans_text(engine, s, at),
                             retry,
                             |p| next_boundary(s, p),
                         )
@@ -1368,7 +1307,7 @@ impl Regex {
                             b,
                             scan,
                             &mut pending,
-                            |at| captures_spans_bytes(engine, slf.id, b, at),
+                            |at| captures_spans_bytes(engine, b, at),
                             retry,
                             |p| p + 1,
                         )
@@ -1422,9 +1361,7 @@ impl Regex {
                     Inner::Bytes(_) => unreachable!(),
                 };
                 let hay = &s[..eb];
-                let spans = maybe_detach(py, hay.len(), || {
-                    captures_spans_text(engine, slf.id, hay, pb)
-                });
+                let spans = maybe_detach(py, hay.len(), || captures_spans_text(engine, hay, pb));
                 Ok(spans.map(|mut sp| {
                     to_py_spans(s, ascii, (pb, pc), &mut sp);
                     Match::new(
@@ -1447,9 +1384,7 @@ impl Regex {
                     Inner::Text(_) => unreachable!(),
                 };
                 let hay = &b[..eb];
-                let spans = maybe_detach(py, hay.len(), || {
-                    captures_spans_bytes(engine, slf.id, hay, pb)
-                });
+                let spans = maybe_detach(py, hay.len(), || captures_spans_bytes(engine, hay, pb));
                 Ok(spans.map(|sp| {
                     Match::new(
                         re,
@@ -1491,9 +1426,8 @@ impl Regex {
                     Inner::Bytes(_) => unreachable!(),
                 };
                 let retry = slf.retry_engine().map(Arc::as_ref);
-                let id = slf.id;
                 Ok(maybe_detach(py, eb - pb, || {
-                    count_text(engine, id, retry, s, pb, eb)
+                    count_text(engine, retry, s, pb, eb)
                 }))
             }
             Hay::Bytes(b) => {
@@ -1505,9 +1439,8 @@ impl Regex {
                     Inner::Text(_) => unreachable!(),
                 };
                 let retry = slf.retry_engine().map(Arc::as_ref);
-                let id = slf.id;
                 Ok(maybe_detach(py, eb - pb, || {
-                    count_bytes(engine, id, retry, b, pb, eb)
+                    count_bytes(engine, retry, b, pb, eb)
                 }))
             }
         }
@@ -1535,7 +1468,7 @@ impl Regex {
                 let retry = slf.retry_engine().map(Arc::as_ref);
                 let groups = slf.groups;
                 let spans = maybe_detach(py, eb - pb, || {
-                    scan_all_flat_text(engine, slf.id, retry, s, pb, eb, groups)
+                    scan_all_flat_text(engine, retry, s, pb, eb, groups)
                 });
                 findall_list_text(py, s, groups, &spans, mapped)
             }
@@ -1546,7 +1479,7 @@ impl Regex {
                 let retry = slf.retry_engine().map(Arc::as_ref);
                 let groups = slf.groups;
                 let spans = maybe_detach(py, eb - pb, || {
-                    scan_all_flat_bytes(engine, slf.id, retry, b, pb, eb, groups)
+                    scan_all_flat_bytes(engine, retry, b, pb, eb, groups)
                 });
                 findall_list_bytes(py, b, groups, &spans)
             }
@@ -1623,9 +1556,8 @@ impl Regex {
                     Inner::Text(re) => re,
                     Inner::Bytes(_) => unreachable!(),
                 };
-                let id = self.id;
                 Ok(maybe_detach(py, s.len(), || {
-                    with_text_engine(re, id, |engine, _| engine.is_match(s))
+                    re.with(|engine, _| engine.is_match(s))
                 }))
             }
             Hay::Bytes(b) => {
@@ -1633,9 +1565,8 @@ impl Regex {
                     Inner::Bytes(re) => re,
                     Inner::Text(_) => unreachable!(),
                 };
-                let id = self.id;
                 Ok(maybe_detach(py, b.len(), || {
-                    with_bytes_engine(re, id, |engine, _| engine.is_match(b))
+                    re.with(|engine, _| engine.is_match(b))
                 }))
             }
         }
@@ -1713,7 +1644,6 @@ impl Regex {
             utf8: it.utf8,
             mapped: it.mapped,
             names: it.names,
-            id: it.id,
             bytes_mode: it.bytes_mode,
             done: it.done,
         })
@@ -1927,137 +1857,6 @@ impl Regex {
     }
 }
 
-/// Engine ids are never reused, so a thread's cache slot for a freed
-/// pattern can never be mistaken for a live one. Two ids are reserved
-/// per pattern: the engine, and its lazily built anchored variant
-/// (`fullmatch`).
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-
-/// How many patterns a thread keeps an engine and capture-location
-/// scratch for. More than one so alternating patterns do not evict each
-/// other every call, small enough that the storage stays bounded.
-const CACHE_SLOTS: usize = 4;
-
-/// Per-thread, per-pattern engine handle.
-///
-/// Two costs motivate it, both per call on the result path:
-///
-/// - `Regex::captures_at` allocates a `Captures` and its location
-///   vector; `captures_read_at` writes into a caller-provided
-///   `CaptureLocations`, so one set per pattern per thread makes the
-///   call allocation-free (ADR-0017).
-/// - A `regex::Regex` shared across threads serves every thread but its
-///   owner through its internal cache pool, and a mutex on the search
-///   path is what stops short-haystack scans from scaling: measured on
-///   200k Telegram posts, a shared engine costs 134 ns per `is_match`
-///   at four free-threaded workers against 89 ns for a per-thread clone
-///   (ADR-0019). `Clone` deliberately drops the `Arc` around the pool,
-///   so each clone keeps the shared immutable program and gets its own
-///   caches.
-///
-/// The scratch belongs to the thread rather than to the pattern because
-/// the pattern is shared. Entries are keyed by a never-reused pattern
-/// id, so a slot left behind by a dropped pattern is never hit again; it
-/// is simply overwritten when the next pattern misses.
-struct Cache<E, L> {
-    slots: [Slot<E, L>; CACHE_SLOTS],
-    next: usize,
-}
-
-struct Slot<E, L> {
-    /// 0 = never used; pattern ids start at 1.
-    id: u64,
-    engine: Option<E>,
-    locs: Option<L>,
-}
-
-impl<E, L> Cache<E, L> {
-    fn new() -> Self {
-        Cache {
-            slots: std::array::from_fn(|_| Slot {
-                id: 0,
-                engine: None,
-                locs: None,
-            }),
-            next: 0,
-        }
-    }
-
-    /// This thread's engine and scratch for pattern `id`, built by
-    /// `make` on a miss. A miss takes the next slot round-robin.
-    #[inline]
-    fn get(&mut self, id: u64, make: impl FnOnce() -> (E, L)) -> (&E, &mut L) {
-        let i = match self
-            .slots
-            .iter()
-            .position(|s| s.id == id && s.engine.is_some())
-        {
-            Some(i) => i,
-            None => {
-                let i = self.next;
-                self.next = (self.next + 1) % CACHE_SLOTS;
-                let (engine, locs) = make();
-                self.slots[i] = Slot {
-                    id,
-                    engine: Some(engine),
-                    locs: Some(locs),
-                };
-                i
-            }
-        };
-        let slot = &mut self.slots[i];
-        (
-            slot.engine.as_ref().expect("set above"),
-            slot.locs.as_mut().expect("set above"),
-        )
-    }
-}
-
-thread_local! {
-    static TEXT_CACHE: RefCell<Cache<regex::Regex, regex::CaptureLocations>> =
-        RefCell::new(Cache::new());
-    static BYTES_CACHE: RefCell<Cache<regex::bytes::Regex, regex::bytes::CaptureLocations>> =
-        RefCell::new(Cache::new());
-    /// The start-anchored engines (text and bytes alike: the engine
-    /// takes bytes either way), keyed by the pattern id.
-    static ANCHORED_CACHE: RefCell<Cache<meta::Regex, Captures>> =
-        RefCell::new(Cache::new());
-}
-
-/// Run `f` with this thread's clone of the text engine `re` and its
-/// capture-location scratch. `id` names the engine: a pattern id, or
-/// that id + 1 for the pattern's anchored `fullmatch` variant.
-///
-/// `f` runs while the thread's cache is borrowed and therefore must not
-/// call back into anything that would take it again; in practice it only
-/// drives the engine.
-#[inline]
-fn with_text_engine<R>(
-    re: &regex::Regex,
-    id: u64,
-    f: impl FnOnce(&regex::Regex, &mut regex::CaptureLocations) -> R,
-) -> R {
-    TEXT_CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        let (engine, locs) = cache.get(id, || (re.clone(), re.capture_locations()));
-        f(engine, locs)
-    })
-}
-
-/// Byte-mode counterpart of `with_text_engine`.
-#[inline]
-fn with_bytes_engine<R>(
-    re: &regex::bytes::Regex,
-    id: u64,
-    f: impl FnOnce(&regex::bytes::Regex, &mut regex::bytes::CaptureLocations) -> R,
-) -> R {
-    BYTES_CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        let (engine, locs) = cache.get(id, || (re.clone(), re.capture_locations()));
-        f(engine, locs)
-    })
-}
-
 /// The leftmost-first match at or after `at`, bounded to `hay`.
 ///
 /// The zero-width advance can hand over a start past the window end when
@@ -2066,21 +1865,8 @@ fn with_bytes_engine<R>(
 /// `captures_read_at` panic on a start past the haystack. Such a start
 /// has no match inside the window.
 #[inline]
-fn find_at_bounded<'h>(re: &regex::Regex, hay: &'h str, at: usize) -> Option<regex::Match<'h>> {
-    if at > hay.len() {
-        return None;
-    }
-    re.find_at(hay, at)
-}
-
-/// Byte-mode counterpart of `find_at_bounded`.
-#[inline]
-fn find_at_bounded_bytes<'h>(
-    re: &regex::bytes::Regex,
-    hay: &'h [u8],
-    at: usize,
-) -> Option<regex::bytes::Match<'h>> {
-    if at > hay.len() {
+fn find_at_bounded<H: AsRef<[u8]> + ?Sized>(re: &Search<'_>, hay: &H, at: usize) -> Option<Found> {
+    if at > hay.as_ref().len() {
         return None;
     }
     re.find_at(hay, at)
@@ -2090,36 +1876,26 @@ fn find_at_bounded_bytes<'h>(
 /// `at` of `hay`, or `None` when the pattern does not match there. A
 /// miss costs what the pattern needs to fail at `at`, not the length of
 /// the haystack. `at` must not exceed `hay.len()`.
-fn anchored_spans(re: &meta::Regex, id: u64, hay: &[u8], at: usize) -> Option<Spans> {
-    ANCHORED_CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        let (engine, caps) = cache.get(id, || (re.clone(), re.create_captures()));
-        let input = Input::new(hay).span(at..hay.len()).anchored(Anchored::Yes);
-        engine.search_captures(&input, caps);
-        if !caps.is_match() {
-            return None;
-        }
-        let mut spans = Spans::with_capacity(caps.group_len());
-        for i in 0..caps.group_len() {
-            spans.push(caps.get_group(i).map(|m| (m.start, m.end)));
-        }
-        Some(spans)
+fn anchored_spans(re: &Engine, hay: &[u8], at: usize) -> Option<Spans> {
+    re.with(|engine, locs| {
+        engine.captures_anchored_at(locs, hay, at)?;
+        Some(text_spans_of(locs))
     })
 }
 
 /// Group spans of the leftmost-first match at or after `start`, copied
-/// out of the thread's scratch for pattern `id`.
-fn captures_spans_text(re: &regex::Regex, id: u64, hay: &str, start: usize) -> Option<Spans> {
+/// out of the capture scratch of one search.
+fn captures_spans_text(re: &Engine, hay: &str, start: usize) -> Option<Spans> {
     if start > hay.len() {
         return None;
     }
-    with_text_engine(re, id, |engine, locs| {
+    re.with(|engine, locs| {
         engine.captures_read_at(locs, hay, start)?;
         Some(text_spans_of(locs))
     })
 }
 
-fn text_spans_of(locs: &regex::CaptureLocations) -> Spans {
+fn text_spans_of(locs: &Locs) -> Spans {
     let mut spans = Spans::with_capacity(locs.len());
     for i in 0..locs.len() {
         spans.push(locs.get(i));
@@ -2134,8 +1910,7 @@ fn text_spans_of(locs: &regex::CaptureLocations) -> Spans {
 /// Pure Rust, safe under a released GIL. Follows CPython's (>=3.7)
 /// zero-width iteration rule via `cpython_step_flat`.
 fn scan_all_flat_text(
-    re: &regex::Regex,
-    id: u64,
+    re: &Engine,
     retry: Option<&RetryEngine>,
     s: &str,
     pb: usize,
@@ -2144,7 +1919,7 @@ fn scan_all_flat_text(
 ) -> Vec<Option<(usize, usize)>> {
     let hay = &s[..eb];
     let mut out = Vec::new();
-    with_text_engine(re, id, |re, locs| {
+    re.with(|re, locs| {
         let mut scan = pb;
         let mut pending: Option<usize> = None;
         while scan <= eb {
@@ -2188,8 +1963,7 @@ fn scan_all_flat_text(
 }
 
 fn scan_all_flat_bytes(
-    re: &regex::bytes::Regex,
-    id: u64,
+    re: &Engine,
     retry: Option<&RetryEngine>,
     b: &[u8],
     pb: usize,
@@ -2198,7 +1972,7 @@ fn scan_all_flat_bytes(
 ) -> Vec<Option<(usize, usize)>> {
     let hay = &b[..eb];
     let mut out = Vec::new();
-    with_bytes_engine(re, id, |re, locs| {
+    re.with(|re, locs| {
         let mut scan = pb;
         let mut pending: Option<usize> = None;
         while scan <= eb {
@@ -2210,7 +1984,7 @@ fn scan_all_flat_bytes(
                 &mut out,
                 |at, out| {
                     if groups == 0 {
-                        match find_at_bounded_bytes(re, hay, at) {
+                        match find_at_bounded(re, hay, at) {
                             Some(m) => {
                                 out.push(Some((m.start(), m.end())));
                                 true
@@ -2245,15 +2019,8 @@ fn scan_all_flat_bytes(
 /// `finditer` (the zero-width retry included) and no per-match work
 /// beyond the engine's own `find_at`: one group-0 span on the stack, no
 /// `Captures`, no `Match`.
-fn count_text(
-    re: &regex::Regex,
-    id: u64,
-    retry: Option<&RetryEngine>,
-    s: &str,
-    pb: usize,
-    eb: usize,
-) -> usize {
-    with_text_engine(re, id, |re, _locs| {
+fn count_text(re: &Engine, retry: Option<&RetryEngine>, s: &str, pb: usize, eb: usize) -> usize {
+    re.with(|re, _locs| {
         let hay = &s[..eb];
         let mut n = 0usize;
         let mut scan = pb;
@@ -2283,15 +2050,8 @@ fn count_text(
 }
 
 /// Byte-mode counterpart of `count_text`.
-fn count_bytes(
-    re: &regex::bytes::Regex,
-    id: u64,
-    retry: Option<&RetryEngine>,
-    b: &[u8],
-    pb: usize,
-    eb: usize,
-) -> usize {
-    with_bytes_engine(re, id, |re, _locs| {
+fn count_bytes(re: &Engine, retry: Option<&RetryEngine>, b: &[u8], pb: usize, eb: usize) -> usize {
+    re.with(|re, _locs| {
         let hay = &b[..eb];
         let mut n = 0usize;
         let mut scan = pb;
@@ -2302,7 +2062,7 @@ fn count_bytes(
                 scan,
                 &mut pending,
                 |at| {
-                    find_at_bounded_bytes(re, hay, at).map(|m| {
+                    find_at_bounded(re, hay, at).map(|m| {
                         let mut sp = Spans::new();
                         sp.push(Some((m.start(), m.end())));
                         sp
@@ -2417,16 +2177,11 @@ fn findall_item_bytes<'py>(
 }
 
 /// Byte-mode counterpart of `captures_spans_text`.
-fn captures_spans_bytes(
-    re: &regex::bytes::Regex,
-    id: u64,
-    hay: &[u8],
-    start: usize,
-) -> Option<Spans> {
+fn captures_spans_bytes(re: &Engine, hay: &[u8], start: usize) -> Option<Spans> {
     if start > hay.len() {
         return None;
     }
-    with_bytes_engine(re, id, |engine, locs| {
+    re.with(|engine, locs| {
         engine.captures_read_at(locs, hay, start)?;
         let mut spans = Spans::with_capacity(locs.len());
         for i in 0..locs.len() {
@@ -2510,9 +2265,8 @@ pub(crate) fn substitute(
     match (hay, &reg.inner) {
         (Hay::Text(s, mapped), Inner::Text(engine)) => {
             if let Some(lit) = &literal {
-                let id = reg.id;
                 let (out, n) = maybe_detach(py, s.len(), || {
-                    with_text_engine(engine, id, |engine, _| {
+                    engine.with(|engine, _| {
                         replace_literal(
                             s.as_bytes(),
                             engine.find_iter(s).map(|m| (m.start(), m.end())),
@@ -2542,7 +2296,7 @@ pub(crate) fn substitute(
                         s.as_bytes(),
                         scan,
                         &mut pending,
-                        |at| captures_spans_text(engine, reg.id, s, at),
+                        |at| captures_spans_text(engine, s, at),
                         retry,
                         |p| next_boundary(s, p),
                     )
@@ -2589,9 +2343,8 @@ pub(crate) fn substitute(
         }
         (Hay::Bytes(b), Inner::Bytes(engine)) => {
             if let Some(lit) = &literal {
-                let id = reg.id;
                 let (out, n) = maybe_detach(py, b.len(), || {
-                    with_bytes_engine(engine, id, |engine, _| {
+                    engine.with(|engine, _| {
                         replace_literal(
                             b,
                             engine.find_iter(b).map(|m| (m.start(), m.end())),
@@ -2620,7 +2373,7 @@ pub(crate) fn substitute(
                         b,
                         scan,
                         &mut pending,
-                        |at| captures_spans_bytes(engine, reg.id, b, at),
+                        |at| captures_spans_bytes(engine, b, at),
                         retry,
                         |p| p + 1,
                     )
@@ -2770,9 +2523,6 @@ pub struct FindIter {
     /// `SreScanner::mapped`); carried into a scanner built from here.
     mapped: bool,
     names: Option<Arc<Vec<Option<String>>>>,
-    /// The pattern's never-reused id, the key of its per-thread
-    /// capture-location scratch.
-    id: u64,
     bytes_mode: bool,
     done: bool,
 }
@@ -2825,13 +2575,12 @@ impl FindIter {
                 let scan = self.scan;
                 let retry = re_ref.retry_engine().map(Arc::as_ref);
                 let mut pending = self.pending;
-                let ctx_id = self.id;
                 let spans = per_step(|| {
                     cpython_step(
                         hay.as_bytes(),
                         scan,
                         &mut pending,
-                        |at| captures_spans_text(engine, ctx_id, hay, at),
+                        |at| captures_spans_text(engine, hay, at),
                         retry,
                         |p| next_boundary(s, p),
                     )
@@ -2876,13 +2625,12 @@ impl FindIter {
                 let scan = self.scan;
                 let retry = re_ref.retry_engine().map(Arc::as_ref);
                 let mut pending = self.pending;
-                let ctx_id = self.id;
                 let spans = per_step(|| {
                     cpython_step(
                         hay,
                         scan,
                         &mut pending,
-                        |at| captures_spans_bytes(engine, ctx_id, hay, at),
+                        |at| captures_spans_bytes(engine, hay, at),
                         retry,
                         |p| p + 1,
                     )
@@ -2933,9 +2681,6 @@ pub struct SreScanner {
     /// on the first step from the transcoder.
     mapped: bool,
     names: Option<Arc<Vec<Option<String>>>>,
-    /// The pattern's never-reused id, the key of its per-thread
-    /// capture-location scratch.
-    id: u64,
     bytes_mode: bool,
     done: bool,
 }
@@ -2979,19 +2724,18 @@ impl SreScanner {
                 let scan = self.scan;
                 let retry = re_ref.retry_engine().map(Arc::as_ref);
                 let mut pending = self.pending;
-                let ctx_id = self.id;
                 let spans = per_step(|| {
                     if anchored {
                         let start_engine = re_ref.start_anchored();
                         anchored_step(hay.as_bytes(), scan, &mut pending, retry, |at| {
-                            anchored_spans(start_engine, ctx_id, hay.as_bytes(), at)
+                            anchored_spans(start_engine, hay.as_bytes(), at)
                         })
                     } else {
                         cpython_step(
                             hay.as_bytes(),
                             scan,
                             &mut pending,
-                            |at| captures_spans_text(engine, ctx_id, hay, at),
+                            |at| captures_spans_text(engine, hay, at),
                             retry,
                             |p| next_boundary(s, p),
                         )
@@ -3037,19 +2781,18 @@ impl SreScanner {
                 let scan = self.scan;
                 let retry = re_ref.retry_engine().map(Arc::as_ref);
                 let mut pending = self.pending;
-                let ctx_id = self.id;
                 let spans = per_step(|| {
                     if anchored {
                         let start_engine = re_ref.start_anchored();
                         anchored_step(hay, scan, &mut pending, retry, |at| {
-                            anchored_spans(start_engine, ctx_id, hay, at)
+                            anchored_spans(start_engine, hay, at)
                         })
                     } else {
                         cpython_step(
                             hay,
                             scan,
                             &mut pending,
-                            |at| captures_spans_bytes(engine, ctx_id, hay, at),
+                            |at| captures_spans_bytes(engine, hay, at),
                             retry,
                             |p| p + 1,
                         )
@@ -3187,7 +2930,6 @@ impl Scanner {
         let actions: Vec<Py<PyAny>> = slf.actions.iter().map(|a| a.clone_ref(py)).collect();
         let last_match_cell = slf.last_match.clone();
         let re_handle = slf.scanner.clone_ref(py);
-        let re_id = re_handle.bind(py).get().id;
         let self_obj: Bound<'py, Scanner> = slf.into_pyobject(py)?;
         let mut state = SreScanner {
             re: re_handle,
@@ -3203,7 +2945,6 @@ impl Scanner {
             utf8: None,
             mapped: false,
             names: None,
-            id: re_id,
             bytes_mode: false,
             done: false,
         };
@@ -3246,6 +2987,16 @@ impl Scanner {
         Ok((PyList::new(py, result)?, rest.into_any()))
     }
 }
+
+// A pyclass lives inside a `tp_alloc` object, which PyO3 places at 16-byte
+// alignment at best; a more aligned field makes every `&Self` misaligned
+// (ADR-0028). Over-aligned state (an `Engine`) goes behind a `Box`.
+const _: () = {
+    assert!(std::mem::align_of::<Regex>() <= 16);
+    assert!(std::mem::align_of::<FindIter>() <= 16);
+    assert!(std::mem::align_of::<SreScanner>() <= 16);
+    assert!(std::mem::align_of::<Scanner>() <= 16);
+};
 
 #[cfg(test)]
 mod tests {
