@@ -1,7 +1,8 @@
 # The stand-in collision scan is deferred to the first surrogate
 
 Date: 2026-12-08
-Status: accepted
+Status: accepted (the scan covers the units being transcoded, the call's
+window, since ADR-0034)
 
 ## Context
 

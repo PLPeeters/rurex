@@ -7,14 +7,19 @@ kinds are the ones the page claims, that rows differ only in encoding,
 and that the regime list and the tests agree.
 """
 
+import itertools
 import json
 import pathlib
 import sys
 
 import pytest
 
+import rurex
+
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "benchmarks"))
 
+import run  # noqa: E402
+import measurement  # noqa: E402
 import suite  # noqa: E402
 
 
@@ -649,3 +654,109 @@ def test_require_floor_refuses_an_unbounded_run(monkeypatch, tmp_path):
         "wall_s": 1.0, "check": {"kind": "str"}})
     with pytest.raises(SystemExit, match="no layout floor for literal-str/1t"):
         ab.main()
+
+
+# --- cold rows stay cold under the reuse fill (ADR-0025, ADR-0034) ----------
+
+# One thread reading a string through its end twice in a row has its UTF-8
+# cache filled, so a cold row must never read one object twice in a row.
+
+
+@pytest.mark.parametrize("kind", ["latin1", "ucs2", "ucs4"])
+def test_cold_copies_are_distinct_equal_and_uncached(kind):
+    text = suite.script_text(kind, 2000)
+    copies = run.cold_copies(text)
+    assert len(copies) == run.COLD_COPIES >= 2
+    assert all(c == text for c in copies)
+    assert len({id(c) for c in (*copies, text)}) == len(copies) + 1
+    assert not any(run.utf8_cached(c) for c in copies)
+
+
+def test_utf8_cached_sees_a_filled_cache_and_nothing_else():
+    (text,) = run.cold_copies(suite.script_text("ucs2", 2000), 1)
+    assert not run.utf8_cached(text)
+    run.warm_utf8(text)
+    assert run.utf8_cached(text)
+
+
+def test_one_reused_object_is_filled_and_a_rotation_is_not():
+    rx = rurex.compile("(?s).")
+    reused, = run.cold_copies(suite.script_text("ucs2", 2000), 1)
+    for _ in range(3):
+        rx.search(reused)
+    assert run.utf8_cached(reused)
+
+    texts = run.cold_copies(suite.script_text("ucs2", 2000))
+    op = run.rotating(rx.search, texts)
+    for _ in range(20):
+        op()
+    assert not any(run.utf8_cached(t) for t in texts)
+
+
+@pytest.mark.parametrize("kind", ["latin1", "ucs2", "ucs4"])
+@pytest.mark.parametrize("op_name", ["search", "findall", "split", "sub"])
+def test_a_cold_row_transcodes_on_every_call_and_a_warm_row_never(
+    counted, kind, op_name
+):
+    text = suite.script_text(kind, 5000)
+    rx = rurex.compile(r"\w+")
+    call = run.bound_call(rx, op_name, "-")
+    texts = run.cold_copies(text)
+    rotation = run.rotating(call, texts)
+    for _ in range(6):
+        assert counted(rotation)["transcoded"] > 0
+    assert not any(run.utf8_cached(t) for t in texts)
+
+    (warm,) = run.cold_copies(text, 1)
+    run.warm_utf8(warm)
+    for _ in range(6):
+        assert counted(lambda: call(warm))["transcoded"] == 0
+
+
+def freed_address_reused_by_an_equal_shape_string(text, forget):
+    """Read a cold copy of `text` through its end, free it, and make
+    another copy until one lands at the freed address. Returns that copy
+    after the optional `forget`, or None when the allocator never reuses
+    the address."""
+    rx = rurex.compile("(?s).")
+
+    def copy():
+        return text.encode().decode()
+
+    for _ in range(200):
+        first = copy()
+        measurement.forget_last_cold_read()
+        rx.search(first)
+        address = id(first)
+        del first
+        second = copy()
+        if id(second) == address:
+            if forget:
+                measurement.forget_last_cold_read()
+            rx.search(second)
+            return second
+    return None
+
+
+@pytest.mark.parametrize("forget", [False, True], ids=["remembered", "forgotten"])
+def test_a_string_at_a_freed_address_is_filled_unless_the_record_is_cleared(forget):
+    text = suite.script_text("ucs2", 2000)
+    second = freed_address_reused_by_an_equal_shape_string(text, forget)
+    if second is None:
+        pytest.skip("the allocator did not reuse the freed address")
+    assert run.utf8_cached(second) is (not forget)
+
+
+def test_the_warmer_self_check_runs_on_this_build():
+    run.check_warmer()
+
+
+def test_a_cold_synthetic_round_leaves_every_document_uncached():
+    import synthetic
+
+    assert synthetic.COLD_STRINGS >= 2
+    builder, _ = synthetic.build(synthetic.FORMS["cold-ucs4"])
+    calls = builder()
+    for call in itertools.chain.from_iterable(itertools.repeat(calls, 5)):
+        call.fn()
+    assert not any(run.utf8_cached(call.doc) for call in calls)
