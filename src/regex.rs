@@ -13,7 +13,7 @@ use pyo3::types::{
 };
 
 use crate::counters::{self, Counter};
-use crate::engine_cache::{Engine, Found, Locs, Search};
+use crate::engine_cache::{BuildError, Engine, Found, Locs, Search};
 use crate::error;
 use crate::flags;
 use crate::match_::{Match, Spans};
@@ -557,7 +557,16 @@ pub(crate) enum Hay<'a> {
 /// path calls this — the engine parses the pattern itself when it
 /// succeeds, so an accepted pattern is parsed once (ADR-0015).
 /// `pattern` becomes the error's `pattern` attribute; `text` is the
-/// (UTF-8 validated) pattern text.
+/// (UTF-8 validated) pattern text, as the user wrote it.
+///
+/// The engine is built from the rewritten text (`flags::engine_text`),
+/// which for a `str` pattern removes the constructs that could match
+/// invalid UTF-8, so the first parse does not enforce UTF-8: an error
+/// from the other constructs must not be hidden behind one that the
+/// rewrite removed. If that parse accepts the pattern, a `str` pattern is
+/// parsed again with the UTF-8 check on, which explains what the engine
+/// still refuses in the text as written (a class that the rewrite leaves
+/// alone). If both accept it, the engine hit a limit.
 pub(crate) fn validate_pattern(
     py: Python<'_>,
     pattern: &Bound<'_, PyAny>,
@@ -565,15 +574,19 @@ pub(crate) fn validate_pattern(
     cfg: &flags::Config,
     bytes_mode: bool,
 ) -> PyResult<()> {
-    let mut parser = regex_syntax::ParserBuilder::new();
-    parser
-        .case_insensitive(cfg.case_insensitive)
-        .multi_line(cfg.multi_line)
-        .dot_matches_new_line(cfg.dot_matches_new_line)
-        .ignore_whitespace(cfg.ignore_whitespace)
-        .unicode(cfg.unicode)
-        .utf8(!bytes_mode);
-    if let Err(err) = parser.build().parse(text) {
+    let checks: &[bool] = if bytes_mode { &[false] } else { &[false, true] };
+    for &utf8 in checks {
+        let mut parser = regex_syntax::ParserBuilder::new();
+        parser
+            .case_insensitive(cfg.case_insensitive)
+            .multi_line(cfg.multi_line)
+            .dot_matches_new_line(cfg.dot_matches_new_line)
+            .ignore_whitespace(cfg.ignore_whitespace)
+            .unicode(cfg.unicode)
+            .utf8(utf8);
+        let Err(err) = parser.build().parse(text) else {
+            continue;
+        };
         // kind()/span() exist on the Parse/Translate variants; the
         // enum is non_exhaustive, so anything else falls back to a
         // position-less error.
@@ -1143,8 +1156,8 @@ impl Regex {
         let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
 
         // The error-path validator sees the adjusted source (`src`), not
-        // the user-visible pattern. A `str` pattern then gets `\s` and
-        // `\S` rewritten for the engine (ADR-0034): the rewrite moves
+        // the user-visible pattern. A `str` pattern then gets the rewrite
+        // for the engine (ADR-0034, ADR-0035): the rewrite moves
         // offsets, so the validator keeps the text before it, and every
         // later reader of the pattern (prefilter, retry engine) sees
         // the engine's text.
@@ -1155,39 +1168,33 @@ impl Regex {
         let rewritten = if bytes_mode {
             None
         } else {
-            flags::information_separators(text, cfg.unicode, cfg.ignore_whitespace)
+            flags::engine_text(text, &cfg)
         };
         let engine_text: &str = rewritten.as_deref().unwrap_or(text);
 
         // Build the engine program first. It parses the pattern itself,
         // so parsing beforehand (as the validator does) made every
         // accepted pattern be parsed twice; instead the `regex-syntax`
-        // pass runs only for a pattern the engine rejected. That cannot
-        // widen what compiles: the validator and the engine share one
-        // `regex-syntax` version and one builder configuration, so a
-        // pattern the engine accepts was always accepted by the
-        // validator as well. A rejection is either a syntax error, which
-        // the validator turns into an `re`-shaped error with positions,
-        // or an engine limit (compiled program too large), which has no
-        // pattern position.
-        let built: Result<Inner, String> = if bytes_mode {
+        // pass runs only for a pattern the engine rejected, and only to
+        // explain the rejection: it never decides what compiles. A
+        // rejection is either a syntax error, which the validator turns
+        // into an `re`-shaped error with positions, or an engine limit
+        // (compiled program too large), which has no pattern position.
+        let built: Result<Inner, BuildError> = if bytes_mode {
             Engine::new(engine_text, &cfg, true).map(|re| Inner::Bytes(Box::new(re)))
         } else {
             Engine::new(engine_text, &cfg, false).map(|re| Inner::Text(Box::new(re)))
         };
         let inner = match built {
             Ok(inner) => inner,
-            // Propagates the validator's positional error; returns
-            // `Ok` when the pattern is fine and the engine hit a limit.
+            // Propagates the validator's positional error; a size limit
+            // is no syntax error, so it has none to explain.
             Err(e) => {
-                validate_pattern(py, pattern, text, &cfg, bytes_mode)?;
+                if !e.size_limit {
+                    validate_pattern(py, pattern, text, &cfg, bytes_mode)?;
+                }
                 return Err(error::make_error(
-                    py,
-                    &e.to_string(),
-                    pattern,
-                    None,
-                    None,
-                    None,
+                    py, &e.message, pattern, None, None, None,
                 )?);
             }
         };
