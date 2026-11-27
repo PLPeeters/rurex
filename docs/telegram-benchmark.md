@@ -73,9 +73,11 @@ row (×1.5 single-threaded,
 post: a cold `str` costs 630 ns, the same object with CPython's UTF-8
 cache already populated costs 126 ns, and the same content as `bytes`
 costs 140 ns — with the encode out of the way, `str` and `bytes` are
-the same engine over the same bytes. rurex never fills that cache
-itself (ADR-0012 rules out writing CPython's buffer), so a string that
-nothing else has encoded is encoded on every call. That encode is
+the same engine over the same bytes. rurex does not write that cache
+itself (ADR-0012 rules out writing CPython's buffer); it has CPython
+fill it only for a string that one thread reads through its end twice
+in a row (ADR-0034), and this benchmark reads each post once, so a
+string that nothing else has encoded is encoded on every call. That encode is
 already near the hardware limit (about 1.9 GB/s against an AVX2 ceiling
 of 2–3 GB/s, and this host has no AVX-512), so no fast path inside the
 binding removes it; keeping the text as UTF-8 `bytes` does. The

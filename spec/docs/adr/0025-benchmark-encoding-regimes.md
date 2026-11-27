@@ -1,7 +1,9 @@
 # Benchmark haystacks by encoding regime
 
 Date: 2026-12-02
-Status: accepted
+Status: accepted (decisions 4 and 5 and the rejected alternative "A fresh
+object per timed call" amended by ADR-0034: rurex fills the cache of a
+string read through its end twice in a row)
 
 ## Context
 
@@ -11,11 +13,12 @@ whose bytes are already valid UTF-8. rurex borrows that storage
 zero-copy, and the UCS-to-UTF-8 transcode never runs. That is the fastest
 regime and the least representative one: `re` matches the UCS buffer
 directly, while rurex must materialise UTF-8 for any other `str`, and its
-transcode path never writes CPython's UTF-8 cache (ADR-0012; the warm
-regime below has it filled by one `finditer` step), so a string that
-nothing else in the process has encoded is encoded again on every call
-(`architecture.md`, "The transcoded buffer lives for the duration of the
-call").
+transcode path writes CPython's UTF-8 cache only for a string that one
+thread reads through its end twice in a row (ADR-0012, amended by
+ADR-0034; the warm regime below is made with two such reads), so a
+string that nothing else in the process has encoded is encoded again on
+every call (`architecture.md`, "The transcoded buffer lives for the
+duration of the call").
 
 The cost is large and public: `telegram-benchmark.md` measures a
 470-character post at 630 ns cold, 126 ns warm and 140 ns as `bytes`.
@@ -48,15 +51,28 @@ already UTF-8.
    prefix "occurs" depends on the script's byte pattern rather than on
    the text, so a prefilter-hit/miss axis cannot be made uniform across
    storage kinds.
-4. **The warm regime is created by one `finditer` step**, outside the
-   timed region: that path goes through `extract::<&str>`, which calls
-   `PyUnicode_AsUTF8` and fills the cache. Cold rows rely on rurex not
-   writing that cache, so one object is reused for the whole point.
-5. **Two guards make a wrong regime fail the run instead of the page:**
-   a cold row whose last repeat is more than 15% faster than its first
-   has warmed up and aborts the run; and `re`'s cold and warm columns
-   must agree within 25% (skipped for points below 5 µs), because `re`
-   never encodes and a difference means the harness, not rurex, changed.
+4. **The warm regime is created by two whole-string searches in a row**,
+   outside the timed region: the second read of the same string fills the
+   cache (`fill_on_reuse`, ADR-0034). A cold row rotates over equal
+   copies of its document, made before the timer starts, so no two
+   consecutive calls read the same object and none is filled. The copies
+   come from `run.cold_copies`, which also clears the thread's record of
+   its last cold read: a copy allocated at the address of a freed string
+   of the same length and width would otherwise read as that string and
+   be filled by its first call. (Before ADR-0034 one object was reused for
+   the whole point, because rurex never wrote the cache.)
+5. **Guards make a wrong regime fail the run instead of the page:**
+   a cold row aborts the run when one of its copies holds a UTF-8 copy
+   after the timing (`sys.getsizeof` counts it, so the check needs no
+   counters), or when its last repeat is more than 15% faster than its
+   first; a warm row aborts when the warmer filled nothing; the warmer
+   self-check reads both states off the strings and also requires the
+   warm probe to run in under half the cold time; and `re`'s cold and
+   warm columns must agree within 25% (skipped for points below 5 µs),
+   because `re` never encodes and a difference means the harness, not
+   rurex, changed. The repeat ratio alone cannot see the reuse fill: a
+   string that is filled on its second call is warm for every call but
+   the first.
 6. **The suite stays single-variable.** The threaded tests keep their
    worker sweep and the pathological test keeps its single ASCII
    haystack; multiplying every test by eight would bury their variables
@@ -87,11 +103,11 @@ already UTF-8.
   property of the script's byte pattern; for example the byte 0x40 of
   `@` occurs inside Cyrillic UCS-2 units whether or not the text has an
   `@`.
-- **A fresh object per timed call for cold rows.** Unnecessary: rurex
-  never fills the cache of an exact `str`, and every row uses one, so a
-  reused object stays cold (a `str` subclass instance fills its own
-  cache, ADR-0032). It would have
-  multiplied memory by the iteration count.
+- **A fresh object per timed call for cold rows.** It would have
+  multiplied memory by the iteration count and put the copy inside the
+  timer. Two prepared copies, rotated, are enough, because the reuse fill
+  needs two reads of one object in a row. (Before ADR-0034 a single
+  reused object stayed cold.)
 - **Warm the cache with `pickle` or another stdlib path.** Fragile and
   version-dependent; rurex's own borrow path is the operation the warm
   regime is meant to describe.

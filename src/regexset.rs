@@ -172,7 +172,7 @@ impl RegexSet {
         let mut keep = extract_hay(self.bytes_mode, text)?;
         let detach = keep.detachable();
         match keep.hay(self.stand_in)? {
-            Hay::Text(s, _) => match &self.inner {
+            Hay::Text(s, _, _) => match &self.inner {
                 SetInner::Text(set) => Ok(scan(py, detach, || set.is_match(s))),
                 SetInner::Bytes(_) => unreachable!(),
             },
@@ -192,7 +192,7 @@ impl RegexSet {
         let mut keep = extract_hay(self.bytes_mode, text)?;
         let detach = keep.detachable();
         let flags_vec: Vec<bool> = match keep.hay(self.stand_in)? {
-            Hay::Text(s, _) => match &self.inner {
+            Hay::Text(s, _, _) => match &self.inner {
                 SetInner::Text(set) => {
                     let found = scan(py, detach, || set.matches(s));
                     (0..found.len()).map(|i| found.matched(i)).collect()
