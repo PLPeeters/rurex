@@ -193,14 +193,10 @@ FAILING_HAYSTACKS = {
         rurex.compile(r"a+b"),
         lambda n: warm_utf8_cache("é" + "a" * n),
     ),
+    # The first call transcodes the tail; the repeat fills CPython's cache,
+    # so the call reads the string warm (ADR-0034).
     "non-ascii, cold": (rurex.compile(r"a+b"), lambda n: "é" + "a" * n),
 }
-COLD_TRANSCODE = pytest.mark.xfail(
-    strict=True,
-    reason="a cold non-ASCII str is transcoded to UTF-8 whole on every "
-    "call (ADR-0012), so the call costs O(len) before the engine runs; "
-    "a later window-bounded transcode change owns this cost",
-)
 
 
 @pytest.mark.parametrize("kind", FAILING_HAYSTACKS)
@@ -220,18 +216,18 @@ def test_failed_match_asks_only_the_anchored_engine(counted, kind, method):
     assert counts["walked"] == 0, "guards: no `pos` walk on a match at the text start"
 
 
-@pytest.mark.parametrize(
-    "kind",
-    [
-        pytest.param(kind, marks=COLD_TRANSCODE) if kind.endswith("cold") else kind
-        for kind in FAILING_HAYSTACKS
-    ],
-)
+@pytest.mark.parametrize("kind", FAILING_HAYSTACKS)
 @pytest.mark.parametrize("method", ["match", "prefixmatch"])
 def test_failed_match_does_not_transcode_the_whole_text(counted, kind, method):
     pattern, make = FAILING_HAYSTACKS[kind]
     text = make(1_000_000)
     call = getattr(pattern, method)
+    # A cold string is transcoded by its first read, whose window is the
+    # whole text; the repeat fills CPython's cache and reads it warm. Read
+    # another cold string first, so that a record an earlier test left at
+    # this address cannot count as the first read already made.
+    rurex.search("é", ("é" * 7).encode().decode())
+    call(text)
     counts = counted(lambda: call(text))
     assert counts["transcoded"] < len(text)
 

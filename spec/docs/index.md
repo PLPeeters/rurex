@@ -148,6 +148,11 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   the check that a UCS-4 haystack holds both a lone surrogate and a real
   stand-in-block character runs as one scan at the first surrogate, not
   per chunk, so a surrogate-free haystack pays nothing for it.
+- [adr/0034-window-bounded-transcode.md](adr/0034-window-bounded-transcode.md) —
+  a cold non-ASCII `str` is transcoded (and prefiltered) for the call's
+  `[pos - 1, endpos)` window only, and CPython's UTF-8 cache is filled when
+  the same string is read through its end twice in a row; the non-ASCII
+  lexer loop stays quadratic until the warm `pos` walk is removed.
 
 Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

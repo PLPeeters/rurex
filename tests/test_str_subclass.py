@@ -16,7 +16,7 @@ import sys
 import pytest
 
 import rurex
-from support import warm_utf8_cache
+from support import seen_elsewhere, warm_utf8_cache
 
 
 class Sub(str):
@@ -196,7 +196,8 @@ def test_surrogate_group_text_is_restored():
 
 # A subclass instance fills CPython's UTF-8 cache on its first use, as it
 # did before ADR-0032, so a reused instance is encoded once. An exact
-# `str` is never filled (ADR-0012). `sys.getsizeof` counts the cache.
+# `str` is filled only by a second read through its end (ADR-0034).
+# `sys.getsizeof` counts the cache.
 COLD = ["héllo c wörld", "مرحبا c م", "\U0001f600 c \U0001f600"]
 ENTRIES = {
     "search": lambda p, h: p.search(h),
@@ -222,14 +223,8 @@ def fresh_exact(text):
     return "".join([text[:2], text[2:]])
 
 
-# An iterator step reads the haystack with CPython's own `str` extraction
-# first, which fills the cache of any `str` (older than ADR-0032). Only the
-# other entries reach `utf8_of_filtered` and its explicit subclass fill.
-DIRECT_ENTRIES = [name for name in ENTRIES if name not in ("finditer", "scanner")]
-
-
 @pytest.mark.parametrize("text", COLD)
-@pytest.mark.parametrize("entry", DIRECT_ENTRIES)
+@pytest.mark.parametrize("entry", ENTRIES)
 def test_a_reused_cold_subclass_is_encoded_once(counted, entry, text):
     hay = Sub(text)
     pattern = rurex.compile("c")
@@ -255,14 +250,64 @@ def test_a_prefiltered_no_match_does_not_fill_a_subclass(counted, entry, text):
 
 
 @pytest.mark.parametrize("text", COLD)
-@pytest.mark.parametrize("entry", DIRECT_ENTRIES)
-def test_an_exact_str_is_transcoded_every_call_and_never_filled(counted, entry, text):
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_an_exact_str_is_transcoded_and_not_filled_by_its_first_call(
+    counted, entry, text
+):
+    # Only a second read through the end fills an exact `str`
+    # (`fill_on_reuse`, ADR-0034); a subclass fills on its first one.
+    seen_elsewhere()
     hay = fresh_exact(text)
     pattern = rurex.compile("c")
     cold_size = sys.getsizeof(hay)
-    call = lambda: ENTRIES[entry](pattern, hay)
-    assert counted(call)["transcoded"] > 0
-    assert counted(call)["transcoded"] > 0
+    assert counted(lambda: ENTRIES[entry](pattern, hay))["transcoded"] > 0
+    assert sys.getsizeof(hay) == cold_size
+
+
+SUBCLASS_LEN = 20_002
+
+
+@pytest.mark.parametrize("window", [(3,), (0, SUBCLASS_LEN), ()], ids=str)
+def test_a_subclass_fills_on_its_first_read_through_the_end(counted, window):
+    # A subclass never needs the reuse fill: its first read to the end fills.
+    seen_elsewhere()
+    hay = Sub("é" + "a" * 20_000 + "é")
+    cold_size = sys.getsizeof(hay)
+    work = counted(lambda: rurex.compile("a+").search(hay, *window))
+    assert sys.getsizeof(hay) > cold_size
+    assert work["transcoded"] == 0
+
+
+@pytest.mark.parametrize("window", [(1, 4), (0, 5), (3, SUBCLASS_LEN - 1)], ids=str)
+def test_a_subclass_window_that_stops_short_of_the_end_is_transcoded_not_filled(
+    counted, window
+):
+    # A fill buys a windowed call nothing, and the surrogate probe it needs
+    # reads the whole string, so a windowed loop would cost O(len) per call.
+    hay = Sub("é" + "a" * 20_000 + "é")
+    cold_size = sys.getsizeof(hay)
+    for _ in range(2):
+        work = counted(lambda: rurex.compile("a+").search(hay, *window))
+        assert work["transcoded"] == window[1] - max(window[0] - 1, 0)
+        assert sys.getsizeof(hay) == cold_size
+
+
+@pytest.mark.parametrize("width", [2, 4], ids=["ucs2", "ucs4"])
+def test_a_surrogate_subclass_transcodes_only_its_window(counted, width):
+    # The fill is skipped for the surrogate, so the call must not fall back
+    # to transcoding the whole string: only `[pos - 1, endpos)` is read.
+    ch = "é" if width == 2 else "\U0001f600"
+    hay = Sub(ch * 20_000 + "\ud800" + ch * 20_000)
+    cold_size = sys.getsizeof(hay)
+    ours, theirs = rurex.compile(ch), stdre.compile(ch)
+    work = counted(lambda: ours.search(hay, 100, 108))
+    assert 0 < work["transcoded"] <= 9
+    same_match(ours.search(hay, 100, 108), theirs.search(hay, 100, 108))
+    # A window that holds the surrogate, and a read through the end.
+    for window in [(19_990, 20_010), (30_000,)]:
+        same_match(ours.search(hay, *window), theirs.search(hay, *window))
+    work = counted(lambda: ours.search(hay, 30_000))
+    assert 0 < work["transcoded"] <= 10_002
     assert sys.getsizeof(hay) == cold_size
 
 

@@ -23,6 +23,16 @@ def same_match(ours, theirs, context):
     assert ours.groups() == theirs.groups(), context
 
 
+def seen_elsewhere():
+    """Make another string the last cold one this thread read through its end.
+
+    The fill trigger keys on that string's address, length and width. The
+    call must get past the prefilter (a non-ASCII first byte disables it)
+    and read to the end of the string, or it would not write the record.
+    """
+    rurex.search("é", "é".join(["", "", "", "", "", "", "", ""]))
+
+
 def borrows_bytes_like():
     """Whether one-shot calls read a bytes-like haystack in place.
 
