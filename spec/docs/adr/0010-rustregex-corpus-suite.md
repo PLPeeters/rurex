@@ -53,11 +53,20 @@ extensions.
    pinned-crate / follow-up), and a row whose case passes is stale
    and fails the suite. `gen_expected.py` regenerates the ledger
    from a triage run; its classification rules are reviewed by hand.
+   Layer B compares against the running interpreter's stdlib `re`,
+   which gains engine behavior across releases (`\z` and `\B` on the
+   empty haystack in 3.14). A row therefore carries an optional
+   `python` condition, `<X.Y` (empty = every interpreter; parser:
+   `tests/ledger_version.py`, shared with the ADR-0011 ledger). On an
+   excluded interpreter the harness treats the row as absent: the
+   case must pass, and a failure is "no ledger row". Exhaustiveness
+   holds on every version. The generator preserves the column
+   (regenerate on the oldest supported interpreter, 3.13) and keeps
+   rows an interpreter's run cannot see.
 4. Not collected by a plain `pytest` run (explicit invocation, like
    the CPython suite). CI runs both layers on the python 3.13 cell
-   only: layer B compares against stdlib `re` and is triaged on one
-   interpreter version; other cells would churn the ledger without
-   new information.
+   only; the version conditions make the ledgers pass on 3.14 and
+   newer too.
 5. First-run findings are recorded as the ledger's `follow-up` rows
    and in the session report — most notably a zero-width iteration
    parity defect (`FindIter::step` advances by one after an empty

@@ -127,6 +127,15 @@ corpus re-vendoring, then re-review the diff. When `Cargo.lock`'s
 regex version bumps, re-vendor the corpus at the matching tag and
 re-triage.
 
+Layer B depends on the interpreter's stdlib `re`, so a row may carry
+a `python` version condition (`<X.Y`; empty = every version),
+parsed by `tests/ledger_version.py`. On an interpreter the condition
+excludes, the row counts as absent: the case must pass there, and a
+failure reads "no ledger row". Conditions are hand-written;
+`gen_expected.py` preserves them. Run it on the oldest supported
+interpreter (3.13) so every row is regenerated. The suites pass on
+3.13, 3.14, and 3.15.
+
 ## regex-engine-divergences corpus (two modes)
 
 Run:
@@ -153,3 +162,5 @@ disagree on it. Not collected by a plain `pytest` run. The tests are
 
 Regenerate the ledger with `python tests/divergences/gen_expected.py`
 after driver changes or re-vendoring, then re-review the diff.
+Its ledger uses the same optional `python` version condition as the
+rust-regex ledger (see above).
