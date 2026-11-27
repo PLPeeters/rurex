@@ -417,11 +417,12 @@ TESTS = [
 #
 # The engine matches UTF-8; a `str` haystack is only UTF-8 if it is
 # compact ASCII or CPython has already cached its encoding. Every other
-# `str` costs one UCS-to-UTF-8 encode per call, because rurex never
-# writes that cache (ADR-0012). These tests measure that cost by
-# sweeping the storage kind and the cache state at a fixed document
-# shape. `bytes` is the same characters already encoded, so it pays
-# nothing.
+# `str` costs one UCS-to-UTF-8 encode per call, because rurex writes
+# that cache only for a string one thread reads through its end twice in
+# a row (ADR-0034). A cold row therefore rotates over equal copies. These
+# tests measure that cost by sweeping the storage kind and the cache
+# state at a fixed document shape. `bytes` is the same characters
+# already encoded, so it pays nothing.
 
 REGIME_CHARS = 1024 * 1024
 
