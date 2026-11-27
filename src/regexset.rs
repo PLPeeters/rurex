@@ -1,6 +1,7 @@
 //! The `RegexSet` type: single-pass multi-pattern membership matching.
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::marker::Ungil;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes, PyList, PyString};
 
@@ -151,18 +152,26 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
     })
 }
 
+/// Run a scan with the GIL released, unless the haystack is a writable
+/// buffer another Python thread could write meanwhile
+/// (`HayKeep::detachable`).
+fn scan<T: Ungil>(py: Python<'_>, detach: bool, f: impl Ungil + FnOnce() -> T) -> T {
+    if detach { py.detach(f) } else { f() }
+}
+
 #[pymethods]
 impl RegexSet {
     /// True if any pattern in the set matches `text`.
     fn is_match(&self, py: Python<'_>, text: &Bound<'_, PyAny>) -> PyResult<bool> {
         let mut keep = extract_hay(self.bytes_mode, text)?;
+        let detach = keep.detachable();
         match keep.hay(self.stand_in)? {
             Hay::Text(s, _) => match &self.inner {
-                SetInner::Text(set) => Ok(py.detach(|| set.is_match(s))),
+                SetInner::Text(set) => Ok(scan(py, detach, || set.is_match(s))),
                 SetInner::Bytes(_) => unreachable!(),
             },
             Hay::Bytes(b) => match &self.inner {
-                SetInner::Bytes(set) => Ok(py.detach(|| set.is_match(b))),
+                SetInner::Bytes(set) => Ok(scan(py, detach, || set.is_match(b))),
                 SetInner::Text(_) => unreachable!(),
             },
         }
@@ -175,17 +184,18 @@ impl RegexSet {
         text: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyList>> {
         let mut keep = extract_hay(self.bytes_mode, text)?;
+        let detach = keep.detachable();
         let flags_vec: Vec<bool> = match keep.hay(self.stand_in)? {
             Hay::Text(s, _) => match &self.inner {
                 SetInner::Text(set) => {
-                    let found = py.detach(|| set.matches(s));
+                    let found = scan(py, detach, || set.matches(s));
                     (0..found.len()).map(|i| found.matched(i)).collect()
                 }
                 SetInner::Bytes(_) => unreachable!(),
             },
             Hay::Bytes(b) => match &self.inner {
                 SetInner::Bytes(set) => {
-                    let found = py.detach(|| set.matches(b));
+                    let found = scan(py, detach, || set.matches(b));
                     (0..found.len()).map(|i| found.matched(i)).collect()
                 }
                 SetInner::Text(_) => unreachable!(),

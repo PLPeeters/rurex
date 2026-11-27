@@ -107,6 +107,11 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   through padded atomic slots, with a bounded per-thread table as the
   busy path, so rotating through many patterns no longer rebuilds a
   cold cache per call.
+- [adr/0024-borrow-bytes-like-one-shot.md](adr/0024-borrow-bytes-like-one-shot.md) —
+  one-shot calls read a bytes-like haystack in place through a held
+  `Py_buffer` export instead of copying it, releasing the GIL only when
+  the buffer is immutable; iterators keep a snapshot, strided views and
+  the abi3 wheel still copy.
 
 Workflow files (task/report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

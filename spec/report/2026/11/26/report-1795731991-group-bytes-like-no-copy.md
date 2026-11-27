@@ -70,15 +70,20 @@ and `Match.string` is still the original object.
 
 ### Future-task notes
 
-- [open] Ticket 06 can reuse `bytes_like_slice` for piece reads. A
+- [acted] Ticket 06 can reuse `bytes_like_slice` for piece reads. A
   whole-buffer borrow needs its own helper, because the abi3-py310 build
   has no `Py_buffer` accessor (it needs
   `cfg(any(not(Py_LIMITED_API), Py_3_11))` or another approach).
+  Ticket 06 (ADR-0024) borrows through `PyUntypedBuffer` under
+  `cfg(not(feature = "abi3"))` and copies in the abi3 build;
+  `bytes_like_slice` stays the piece reader, since a memoryview gives no
+  pointer to scan.
 - [needs-decision] rurex accepts a non-contiguous memoryview haystack
   (logical C-order bytes) where `re` raises `TypeError`. This existing
   behavior is pinned by `test_non_contiguous_memoryview_is_still_read`
   but `spec/docs/api.md` does not list it as a difference from `re`.
-  Decide: document it, or reject such views.
+  Decide: document it, or reject such views. (Ticket 06 documented the
+  copy in `api.md` and kept the behavior; the owner has not decided.)
 - [open] A group read on a strided memoryview still flattens the whole
   view per call, so reading groups across a `finditer` over one stays
   quadratic. It is reachable only because of the previous item.
