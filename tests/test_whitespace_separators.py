@@ -163,15 +163,29 @@ def test_scoped_flag_groups_agree(pattern, flags):
 
 
 @pytest.mark.parametrize(
-    "pattern", [r"\s", r"[\s]", r"[a\s]", r"(?i)\s", r"(?a)\s", r"\s+"]
+    "pattern, selects_whitespace",
+    [
+        (r"\s", True),
+        (r"[\s]", True),
+        (r"[a\s]", True),
+        (r"(?i)\s", True),
+        (r"(?a)\s", True),
+        (r"\s+", True),
+        (r"\S", False),
+        (r"[^\s]", False),
+        (r"[\S]", False),
+        (r"[^\S]", True),
+        (r"[a\S]", False),
+        (r"(?i)\S", False),
+        (r"(?a)\S", False),
+        (r"\S+", False),
+    ],
 )
-def test_ascii_flag_keeps_separators_out_of_whitespace(pattern):
-    # `\S` and `[^\s]` are not covered: under ASCII the engine reads
-    # classes as bytes and rejects a negated byte class because it can
-    # match invalid UTF-8. `re` accepts both; rurex does not yet.
+def test_ascii_flag_keeps_separators_out_of_whitespace(pattern, selects_whitespace):
     assert outcomes(rurex, pattern, stdre.ASCII) == outcomes(stdre, pattern, stdre.ASCII)
     for sep in SEPARATORS:
-        assert rurex.compile(pattern, stdre.ASCII).fullmatch(sep) is None
+        match = rurex.compile(pattern, stdre.ASCII).fullmatch(sep)
+        assert (match is not None) is (not selects_whitespace)
 
 
 @pytest.mark.parametrize(
@@ -362,3 +376,15 @@ def test_verbose_classes_still_get_the_separators(pattern):
     for sep in SEPARATORS:
         assert rurex.compile(pattern, rurex.VERBOSE).fullmatch(sep) is not None
         assert rurex.compile_set([pattern], rurex.VERBOSE).matches(sep) == [True]
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["[a\u212a\\s]", "[\\sa\u00e9]", "[a\u212a\u00e9-\u00ff\\s]"],
+)
+def test_verbose_class_followed_by_a_non_ascii_character(pattern):
+    # The scan looked for a range `-` one byte past the item, inside a
+    # multi-byte character, and panicked.
+    rx = rurex.compile(pattern, rurex.VERBOSE)
+    assert rx.fullmatch("\x1c")
+    assert rx.fullmatch("a")

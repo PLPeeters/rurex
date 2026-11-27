@@ -370,7 +370,9 @@ corpus re-vendoring), then re-review the diff.
 | regression/i429-11 | A | unmapped | unmapped: utf8=false non-unescape bytes mode |
 | regression/i429-11 | B | by-design: rurex superset | engine inline flags (?u, ?-u scoping) |
 | regression/i429-12 | A | unmapped | unmapped: utf8=false non-unescape bytes mode |
+| regression/i429-12 | B | by-design: rurex superset | engine inline flags (?u, ?-u scoping) |
 | regression/i429-2 | A | unmapped | unmapped: utf8=false non-unescape bytes mode |
+| regression/i429-2 | B | by-design: rurex superset | engine inline flags (?u, ?-u scoping) |
 | regression/i429-3 | A | unmapped | unmapped: utf8=false non-unescape bytes mode |
 | regression/i429-3 | B | by-design: rurex superset | engine inline flags (?u, ?-u scoping) |
 | regression/i429-3-utf8 | A | by-design: python-parity | zero-width iteration follows CPython; corpus follows the Rust engine |
@@ -382,6 +384,7 @@ corpus re-vendoring), then re-review the diff.
 | regression/i429-8 | A | unmapped | unmapped: utf8=false non-unescape bytes mode |
 | regression/i429-8 | B | by-design: rurex superset | engine inline flags (?u, ?-u scoping) |
 | regression/i429-9 | A | unmapped | unmapped: utf8=false non-unescape bytes mode |
+| regression/i429-9 | B | by-design: rurex superset | engine inline flags (?u, ?-u scoping) |
 | regression/i969 | A | unmapped | unmapped option: search-kind=earliest |
 | regression/i969 | B | by-design: rurex superset | strict-end anchor \z |
 | regression/negated-full-byte-range | A | unmapped | unmapped: utf8=false non-unescape bytes mode |
