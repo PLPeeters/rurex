@@ -2,8 +2,7 @@
 //! lazy `FindIter` returned by `finditer`.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::marker::Ungil;
@@ -75,6 +74,10 @@ pub struct Regex {
     /// Lazily derived: whether the pattern can match the empty string
     /// (see `can_match_empty`).
     empty: OnceLock<bool>,
+    /// Replacement templates this pattern has parsed, for `sub`, `subn`
+    /// and `Match.expand` (a template parses against the group count and
+    /// names).
+    templates: Mutex<template::Cache>,
     /// Whether a lone surrogate in a `str` haystack may be mapped into
     /// the private-use stand-in block instead of raising. False when
     /// the pattern could tell the stand-in from a surrogate (see
@@ -347,7 +350,7 @@ const GIL_RELEASE_MIN_HAY: usize = 4 * 1024;
 /// GIL-held otherwise. `can_detach` is `HayKeep::detachable`: a writable
 /// borrowed buffer keeps the thread attached, because another Python
 /// thread could write it while the scan reads it.
-fn maybe_detach<F, T>(py: Python<'_>, can_detach: bool, hay_len: usize, f: F) -> T
+pub(crate) fn maybe_detach<F, T>(py: Python<'_>, can_detach: bool, hay_len: usize, f: F) -> T
 where
     F: Ungil + FnOnce() -> T,
     T: Ungil,
@@ -1194,9 +1197,31 @@ impl Regex {
             retry: OnceLock::new(),
             first: OnceLock::new(),
             empty: OnceLock::new(),
+            templates: Mutex::new(template::Cache::new()),
             stand_in,
             cfg,
         })
+    }
+
+    /// The parsed form of a replacement template for this pattern, from
+    /// the pattern's template cache when the same template was used
+    /// before. `bytes` is the template as UTF-8 (text mode) or raw bytes.
+    pub(crate) fn template(
+        &self,
+        bytes: &[u8],
+    ) -> Result<Arc<template::Parsed>, template::TplError> {
+        let text_mode = matches!(self.inner, Inner::Text(_));
+        self.templates
+            .lock()
+            // A panic cannot leave the cache half-written (an insert is one
+            // push), so a poisoned lock is safe to reuse.
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_parse(bytes, text_mode, || {
+                let empty: &[Option<String>] = &[];
+                let names =
+                    template::names_map(self.names.as_deref().map_or(empty, |v| v.as_slice()));
+                template::parse(bytes, self.groups, &names)
+            })
     }
 
     /// The lazy resolver for the first-byte prefilter, consulted only on
@@ -2602,12 +2627,9 @@ pub(crate) fn substitute(
     // Validate the replacement eagerly (CPython parses templates even
     // when nothing matches).
     enum Repl {
-        Template(Vec<u8>, template::Template),
+        Template(Arc<template::Parsed>),
         Callable(Py<PyAny>),
     }
-    let empty: &[Option<String>] = &[];
-    let names_map: HashMap<&str, usize> =
-        template::names_map(reg.names.as_deref().map_or(empty, |v| v.as_slice()));
     let parsed = if repl.is_callable() {
         Repl::Callable(repl.clone().unbind())
     } else if bytes_mode {
@@ -2625,8 +2647,7 @@ pub(crate) fn substitute(
         };
         let bytes = repl_keep.as_bytes();
         Repl::Template(
-            bytes.to_vec(),
-            template::parse(bytes, reg.groups, &names_map)
+            reg.template(bytes)
                 .map_err(|e| template_error(py, e, repl, bytes, true))?,
         )
     } else {
@@ -2634,9 +2655,10 @@ pub(crate) fn substitute(
             .cast::<PyString>()
             .map_err(|_| PyTypeError::new_err("repl must be str or callable, not bytes"))?;
         let bytes = str_surrogatepass(s)?;
-        let tpl = template::parse(&bytes, reg.groups, &names_map)
-            .map_err(|e| template_error(py, e, repl, &bytes, false))?;
-        Repl::Template(bytes.into_owned(), tpl)
+        Repl::Template(
+            reg.template(&bytes)
+                .map_err(|e| template_error(py, e, repl, &bytes, false))?,
+        )
     };
 
     let mut keep = extract_hay(bytes_mode, string)?;
@@ -2651,7 +2673,7 @@ pub(crate) fn substitute(
     // matches are just the engine's non-overlapping spans: no captures,
     // no zero-width retry.
     let literal = match &parsed {
-        Repl::Template(bytes, tpl) => match tpl.literal(bytes, !bytes_mode) {
+        Repl::Template(t) => match t.literal.as_deref() {
             Some(lit) if !reg.can_match_empty()? => Some(lit),
             _ => None,
         },
@@ -2659,7 +2681,7 @@ pub(crate) fn substitute(
     };
     match (hay, &reg.inner) {
         (Hay::Text(s, mapped, _), Inner::Text(engine)) => {
-            if let Some(lit) = &literal {
+            if let Some(lit) = literal {
                 let (out, n) = maybe_detach(py, detach, s.len(), || {
                     engine.with(|engine, _| {
                         replace_literal(
@@ -2707,10 +2729,10 @@ pub(crate) fn substitute(
                     let (sb, se) = spans[0].expect("group 0 always matches");
                     push_gap(&mut out, &s.as_bytes()[prev..sb], mapped);
                     match &parsed {
-                        Repl::Template(bytes, tpl) => {
+                        Repl::Template(t) => {
                             template::expand(
-                                tpl,
-                                bytes,
+                                &t.template,
+                                &t.bytes,
                                 &spans,
                                 s.as_bytes(),
                                 true,
@@ -2753,7 +2775,7 @@ pub(crate) fn substitute(
             Ok((decode_surrogatepass(py, &out)?.into_any().unbind(), n))
         }
         (Hay::Bytes(b), Inner::Bytes(engine)) => {
-            if let Some(lit) = &literal {
+            if let Some(lit) = literal {
                 let (out, n) = maybe_detach(py, detach, b.len(), || {
                     engine.with(|engine, _| {
                         replace_literal(
@@ -2800,8 +2822,16 @@ pub(crate) fn substitute(
                     let (sb, se) = spans[0].expect("group 0 always matches");
                     out.extend_from_slice(&b[prev..sb]);
                     match &parsed {
-                        Repl::Template(bytes, tpl) => {
-                            template::expand(tpl, bytes, &spans, b, false, false, &mut out);
+                        Repl::Template(t) => {
+                            template::expand(
+                                &t.template,
+                                &t.bytes,
+                                &spans,
+                                b,
+                                false,
+                                false,
+                                &mut out,
+                            );
                         }
                         Repl::Callable(func) => {
                             let m = Match::new(
@@ -3501,5 +3531,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Whether the closure ran with the GIL released. `PyGILState_Check` is
+    /// not in the abi3 limited API, so the abi3 build leaves this check to
+    /// the `detached` work counter in `tests/test_per_call_costs.py`.
+    #[cfg(not(feature = "abi3"))]
+    fn detached(can_detach: bool, hay_len: usize) -> bool {
+        Python::attach(|py| {
+            maybe_detach(py, can_detach, hay_len, || {
+                // SAFETY: a plain query of the calling thread's state.
+                unsafe { pyo3::ffi::PyGILState_Check() == 0 }
+            })
+        })
+    }
+
+    #[cfg(not(feature = "abi3"))]
+    #[test]
+    fn a_scan_releases_the_gil_only_from_the_threshold_up() {
+        assert!(!detached(true, 0));
+        assert!(!detached(true, GIL_RELEASE_MIN_HAY - 1));
+        assert!(detached(true, GIL_RELEASE_MIN_HAY));
+        assert!(detached(true, 10 * GIL_RELEASE_MIN_HAY));
+    }
+
+    /// `sub` and `Match.expand` both parse through `Regex::template`.
+    #[test]
+    fn a_pattern_parses_a_template_once_and_not_for_another_pattern() {
+        Python::attach(|py| {
+            let build = |p: &str| Regex::build(&PyString::new(py, p).into_any(), 0).unwrap();
+            let (a, b) = (build(r"(a)(b)"), build(r"(a)(b)"));
+            let first = a.template(br"\2\1-x").unwrap();
+            assert!(Arc::ptr_eq(&first, &a.template(br"\2\1-x").unwrap()));
+            assert!(!Arc::ptr_eq(&first, &a.template(br"\1-x").unwrap()));
+            assert!(!Arc::ptr_eq(&first, &b.template(br"\2\1-x").unwrap()));
+            assert!(a.template(br"\3").is_err());
+        });
+    }
+
+    #[cfg(not(feature = "abi3"))]
+    #[test]
+    fn a_scan_over_writable_memory_keeps_the_gil_at_any_size() {
+        assert!(!detached(false, 10 * GIL_RELEASE_MIN_HAY));
     }
 }

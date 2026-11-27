@@ -267,8 +267,13 @@ Methods and accessors:
 like `re`): a bad template raises even when nothing matches. The
 messages mirror `re` (`bad escape \q at position 0`, `invalid group
 reference 1 at position 1`, `missing >, unterminated name`). One
-CPPython quirk is preserved: an unknown name in `\g<name>` raises
+CPython quirk is preserved: an unknown name in `\g<name>` raises
 `IndexError: unknown group name 'x'`, not `rurex.error`.
+
+A template that parses is cached on its pattern (16 per pattern, oldest
+dropped first), so repeating `sub`, `subn` or `expand` with it does not
+parse it again; a template that fails is never cached and raises the same
+error on every call (ADR-0035).
 
 ## Errors
 

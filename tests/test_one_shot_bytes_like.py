@@ -384,8 +384,9 @@ def test_gil_is_released_only_while_scanning_bytes_data(counted, writable, make)
 @needs_borrow
 @pytest.mark.parametrize("kind", ["bytes", "bytearray"])
 def test_gil_handling_of_a_regex_set_scan(counted, kind):
-    # `RegexSet` scans of any size follow the same rule.
-    data = b"a" * 64
+    # `RegexSet` scans from the 4 KB gate up follow the same rule (the
+    # gate itself is ADR-0035's).
+    data = b"a" * 8192
     hay = data if kind == "bytes" else bytearray(data)
     rs = rurex.compile_set([rb"a", rb"zz"])
     work = counted(lambda: rs.matches(hay))

@@ -53,8 +53,11 @@ records the ordering.
 
 Each thread also keeps a one-entry front for the module cache: the
 most recent (pattern bytes, flags, handle) is compared by slice, with
-no lock, no hash and no key allocation, and a generation counter bumped
-by `purge()` invalidates it everywhere. Module functions call the same
+no lock and no hash, and a generation counter bumped by `purge()`
+invalidates it everywhere. A call that misses the front writes its
+pattern into the front's own key buffer and asks the shared cache with
+it, so alternating between cached patterns allocates nothing
+([adr/0035-constant-per-call-costs.md](adr/0035-constant-per-call-costs.md)). Module functions call the same
 Rust implementation as the `Regex` methods instead of dispatching
 through Python, so a module call costs a handful of instructions more
 than a compiled-pattern call rather than a method lookup.
@@ -76,7 +79,8 @@ stored program.
   release and no Python objects are touched inside the closure. Short
   scans stay GIL-held, matching `re`'s own behavior and avoiding a
   lock convoy across threads. This gates single-window scans
-  (`search`, `fullmatch`, `findall`, `is_match`); the per-match loops
+  (`search`, `fullmatch`, `findall`, `is_match`, and `RegexSet`'s
+  `is_match`/`matches`); the per-match loops
   (`finditer`, the scanners, `split`, the general path of `sub`) and
   the anchored `match` hold the GIL per step, because a step normally
   ends a few bytes past the previous match (or, for `match`, where the
@@ -119,6 +123,10 @@ stored program.
   expands templates directly into the output buffer and counts
   characters only for a callable `repl` (see
   [adr/0022-whole-scan-literal-sub.md](adr/0022-whole-scan-literal-sub.md)).
+  Parsed templates (with that pre-expanded literal) are cached per
+  pattern, 16 entries FIFO, for `sub`, `subn` and `Match.expand`; a
+  template that fails to parse is not cached
+  ([adr/0035-constant-per-call-costs.md](adr/0035-constant-per-call-costs.md)).
 - Results are converted back to Python objects (`Match`, tuples, lists)
   after the scan, under the GIL.
 - On free-threaded CPython a whole-scan `findall` is the one workload
