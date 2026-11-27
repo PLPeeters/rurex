@@ -420,6 +420,17 @@ the Rust extension and never leaks (the rure-python lesson).
   never filled (ADR-0034). An instance of a `str` subclass is the one
   exception: its first read through the end that passes the prefilter
   fills it (ADR-0032).
+- **The last large warm non-ASCII `str` a thread searched stays alive.**
+  A call with `pos > 0` or an `endpos` on a non-ASCII `str` of at least
+  16,384 characters whose UTF-8 copy exists (see above) leaves a reference to
+  it in a per-thread cursor, so a loop that feeds `m.end()` back as `pos`
+  costs the same per call at any `pos`. The string, with its UTF-8 copy,
+  outlives its last reference until that thread's next such call on another
+  string. When the thread exits, the reference is only queued; it is dropped
+  at the next rurex call from any thread, or never if there is none (a
+  `__del__` or weak-reference callback on a `str` subclass instance runs
+  then, not at `del`). The cursor holds one string per thread and nothing per
+  call (ADR-0035).
 - Capture groups inside an unbounded loop report the engine's last
   successful iteration; `re` can re-enter a loop body for a final
   empty iteration (`^((x|y)*)*` group 1 is `""` in `re`, `"xyy"`
