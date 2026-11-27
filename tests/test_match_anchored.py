@@ -188,17 +188,9 @@ def _failing_haystacks():
         rurex.compile(r"a+b"),
         lambda n: warm_utf8_cache("é" + "a" * n),
     )
-    yield pytest.param(
-        "non-ascii (cold)",
-        rurex.compile(r"a+b"),
-        lambda n: "é" + "a" * n,
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason="a cold non-ASCII str is transcoded to UTF-8 whole on every "
-            "call (ADR-0012), so the call costs O(len) before the engine runs; "
-            "a later window-bounded transcode change owns this cost",
-        ),
-    )
+    # The first call transcodes the tail; the repeat fills CPython's cache,
+    # so the call reads the string warm (ADR-0026).
+    yield "non-ascii (cold)", rurex.compile(r"a+b"), lambda n: "é" + "a" * n
 
 
 @pytest.mark.parametrize("kind,pattern,make", list(_failing_haystacks()))

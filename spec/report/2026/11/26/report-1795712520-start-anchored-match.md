@@ -83,7 +83,8 @@ at the first, so its second conformance command was run by hand.
 
 ### Future-task notes
 
-- [open] A cold non-ASCII `str` is transcoded whole on every call
+- [acted] (cold transcode resolved by ADR-0026; the `pos` walk is ticket 09)
+  A cold non-ASCII `str` is transcoded whole on every call
   (ADR-0012), so a failed `match` costs O(len). Together with the walk
   below, a lexer loop over non-ASCII text is quadratic. AC1 (cold) and
   AC2 are unmet for it. A later window-bounded transcode change owns

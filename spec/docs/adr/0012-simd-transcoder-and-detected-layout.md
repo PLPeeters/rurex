@@ -1,7 +1,9 @@
 # SIMD UCS→UTF-8 transcoder and detected PEP 393 layout
 
 Date: 2026-10-17
-Status: accepted
+Status: accepted (a cold non-ASCII `str` is transcoded for the call's
+`[pos, endpos)` window only, and CPython's cache is filled on a repeated
+whole-string read, by ADR-0026)
 
 ## Context
 
