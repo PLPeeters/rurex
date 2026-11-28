@@ -362,10 +362,14 @@ the Rust extension and never leaks (the rure-python lesson).
   U+007F) and that holds an unescaped `[`, `&&`, `--` or `~~`, or, with
   `VERBOSE`, whitespace before its `^`, fails to compile, although `re`
   accepts it: the engine reads those as nested classes and set
-  operators, so the rewrite leaves the class alone (ADR-0035). Examples: `[^a&&b]`, `[^+--]`, `[a[^b]]`,
-  `(?x)[ ^a]`. Escape the character (`[^a\&&b]`, `[^+\-\-]`, `[a\[^b]]`) or
-  write the `^` right after the `[`. Without `ASCII` such a class
-  compiles, with the engine's meaning.
+  operators, so the rewrite leaves the class alone (ADR-0035). Examples:
+  `[^a&&b]`, `[^+--]`, `[a[^b]]`, `(?x)[ ^a]`. Escape the character
+  (`[^a\&&b]`, `[^+\-\-]`, `[a\[^b]]`) or write the `^` right after the
+  `[`. Without `ASCII` such a class compiles, with the engine's meaning.
+  This limit is intentional. `re` reads these characters as literals, so
+  a pattern from `re` that compiled with the engine's meaning would match
+  different text without an error. The compile error makes the user
+  check the pattern.
 - `re`'s absolute-end anchor `\Z` is spelled `\z` by the engine;
   `\Z` in a pattern is a compile error. `\A` works as in `re`.
 - `$` matches at the end of the haystack only — unlike `re`, not
