@@ -277,6 +277,25 @@ scripts there are not committed.
   the ADR's decisions 2, 4 and 6 — read against the ADR;
   `python3 tools/check_docs.py` reports no `adr` or `links` finding.
 
+- `spec/docs/api.md:369` — "This limit is intentional": `re` reads `[`,
+  `&&`, `--` and `~~` in a class as literals, so a pattern from `re` that
+  compiled with the engine's meaning would match different text without an
+  error, and the compile error makes the user check the pattern — checked
+  for the rejected classes only: without `ASCII`, `fullmatch` of `[^a&&b]`
+  on `&`, `[a[^b]]` on `c` and `[^+--]` on `-` gives `False` in `re` and
+  `True` in rurex (the engine's meaning), so those patterns do differ
+  silently where they compile; `[^+--]` on `a` agrees. That the limit is a
+  deliberate design choice, not only a consequence of what the engine
+  accepts, is the author's statement and was not verified. The same silent
+  difference also exists where the bullet does not apply: `[a&&b]` and
+  `[a[b]]` (no negation, no non-ASCII member) compile with the engine's
+  meaning with `ASCII` and without it (`fullmatch` on `a`: `re` `True` and
+  `False`, rurex `False` and `True`), and no document lists it
+  (`rg -n '&&|set operator|nested class' spec/docs` finds, apart from shell
+  commands that contain `&&`, only the `api.md` bullet above and the two
+  ADRs). The bullet's reason therefore explains
+  the rejection but not why the other classes are accepted.
+
 ### Spec/ADR amendments
 
 - [acted] New `spec/docs/adr/0038-ascii-str-patterns-use-unicode-islands.md`,
