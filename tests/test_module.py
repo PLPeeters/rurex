@@ -1,6 +1,8 @@
 """Scaffold smoke tests for the rurex extension module."""
 
+import pickle
 import re
+import sys
 import types
 
 import pytest
@@ -24,20 +26,23 @@ def test_error_subclasses_exception():
 
 
 def test_patternerror_is_the_class_error_the_alias():
-    # Exactly like re (3.13+): one exception class whose canonical
-    # name is PatternError; `error` is the module-level legacy alias.
-    # (Pre-3.13 stdlib has no PatternError at all, so the cross-check
-    # with stdlib runs only where the name exists.)
-    import re as stdre
-
+    # One exception class under both module attributes, like re 3.13+.
     assert rurex.error is rurex.PatternError
-    assert rurex.PatternError.__name__ == "PatternError"
-    if hasattr(stdre, "PatternError"):
-        assert rurex.PatternError.__name__ == stdre.PatternError.__name__
-    try:
+
+
+def test_error_class_name_follows_stdlib_re():
+    # `re` names the class `error` before 3.13 and `PatternError` from
+    # 3.13; rurex follows the running interpreter.
+    expected = re.error.__name__
+    assert expected == ("PatternError" if sys.version_info >= (3, 13) else "error")
+    assert rurex.error.__name__ == expected
+    assert rurex.error.__qualname__ == expected
+    assert rurex.error.__module__ == "rurex"
+    # Pickles by reference (`rurex.<qualname>`), so the name must resolve.
+    assert pickle.loads(pickle.dumps(rurex.error)) is rurex.error
+    with pytest.raises(rurex.error) as ei:
         rurex.compile("(")
-    except rurex.error as e:
-        assert type(e).__name__ == "PatternError"
+    assert repr(ei.value).startswith(expected + "(")
 
 
 def test_public_surface():
