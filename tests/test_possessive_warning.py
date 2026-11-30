@@ -1,0 +1,440 @@
+"""A possessive quantifier compiles as nested repetition, so it warns
+(ADR-0040). Compile results and errors stay as they were."""
+
+import os
+import subprocess
+import sys
+import warnings
+from pathlib import Path
+
+import pytest
+
+import rurex
+
+MODIFIERS = [
+    ("a*+", "*+", 1, "X*"),
+    ("a++", "++", 1, "X+"),
+    ("a?+", "?+", 1, "X?"),
+    ("a{2,3}+", "{2,3}+", 1, "X{2,3}"),
+    ("a{2}+", "{2}+", 1, "X{2}"),
+    ("(?:ab)*+", "*+", 6, "X*"),
+    ("é*+", "*+", 1, "X*"),
+]
+
+# `bytes` positions are byte offsets, as in `re.error.pos`.
+BYTES_POSITIONS = {"é*+": 2}
+
+MODULE_FUNCTIONS = [
+    ("search", ("aa",)),
+    ("match", ("aa",)),
+    ("prefixmatch", ("aa",)),
+    ("fullmatch", ("aa",)),
+    ("findall", ("aa",)),
+    ("finditer", ("aa",)),
+    ("split", ("aa",)),
+    ("sub", ("-", "aa")),
+    ("subn", ("-", "aa")),
+]
+
+# `-W` resolves its category when the interpreter starts, before
+# site-packages is on the path, so the subprocess is given rurex's
+# install directory.
+IMPORT_PATH = {**os.environ, "PYTHONPATH": str(Path(rurex.__file__).parent.parent)}
+
+
+@pytest.fixture(autouse=True)
+def fresh_cache():
+    rurex.purge()
+
+
+def caught(fn):
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        result = fn()
+    return result, [w for w in record if w.category is rurex.PossessiveQuantifierWarning]
+
+
+def test_warning_is_a_user_warning():
+    assert issubclass(rurex.PossessiveQuantifierWarning, UserWarning)
+
+
+@pytest.mark.parametrize(("pattern", "operator", "position", "nested"), MODIFIERS)
+@pytest.mark.parametrize("as_bytes", [False, True])
+def test_compile_warns_once_naming_operator_position_and_nesting(
+    pattern, operator, position, nested, as_bytes
+):
+    if as_bytes:
+        position = BYTES_POSITIONS.get(pattern, position)
+        pattern = pattern.encode()
+    _, found = caught(lambda: rurex.compile(pattern))
+    assert len(found) == 1
+    message = str(found[0].message)
+    assert f"'{operator}'" in message
+    assert f"position {position}" in message
+    assert f"'(?:{nested})+'" in message
+
+
+def test_each_modifier_warns():
+    _, found = caught(lambda: rurex.compile("a*+b++c?+d{1,2}+"))
+    assert [str(w.message).split("'")[1] for w in found] == ["*+", "++", "?+", "{1,2}+"]
+
+
+def test_verbose_warns_and_skips_whitespace_and_comments_elsewhere():
+    pattern = "a   # comment\n *+  b"
+    _, found = caught(lambda: rurex.compile(pattern, rurex.VERBOSE))
+    assert len(found) == 1
+    assert "'*+'" in str(found[0].message)
+    assert f"position {pattern.index('*+')} " in str(found[0].message)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "flags", "position"),
+    [
+        ("a* +", rurex.VERBOSE, 3),
+        ("a* ?", rurex.VERBOSE, 3),
+        ("a+ +", rurex.VERBOSE, 3),
+        ("a{2} +", rurex.VERBOSE, 5),
+        ("a*   # comment\n +  b", rurex.VERBOSE, 16),
+        ("(?x)a* +", 0, 3),
+        ("(?x:a* +)", 0, 7),
+        ("(?x)(?:a* +)", 0, 6),
+    ],
+)
+def test_verbose_space_before_a_modifier_is_a_second_repeat(pattern, flags, position):
+    # `re` reads the `+` or `?` modifier only as the character right after
+    # the quantifier; whitespace or a comment in between makes it another
+    # repeat. The position is the one `multiple repeat` always reports.
+    with pytest.raises(rurex.PatternError) as raised:
+        caught(lambda: rurex.compile(pattern, flags))
+    assert raised.value.msg == "multiple repeat"
+    assert raised.value.pos == position
+
+
+@pytest.mark.parametrize("pattern", [r"a*\+", "[*+]", "a*?", "a+?", "a??", "a{1,2}?", "a*", "a+b"])
+def test_no_warning_without_a_possessive_modifier(pattern):
+    _, found = caught(lambda: rurex.compile(pattern))
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    ("possessive", "nested"),
+    [
+        ("a*+a", "(?:a*)+a"),
+        ("a++a", "(?:a+)+a"),
+        ("a?+a", "(?:a?)+a"),
+        ("a{1,2}+a", "(?:a{1,2})+a"),
+    ],
+)
+def test_compile_result_is_nested_repetition(possessive, nested):
+    # `re` gives characters back to nothing here and finds no match in
+    # "aa"; the nested repetition does.
+    compiled, _ = caught(lambda: rurex.compile(possessive))
+    assert compiled.pattern == possessive
+    expected = rurex.compile(nested)
+    for text in ("aa", "aaa", "ba", "a"):
+        ours, theirs = compiled.search(text), expected.search(text)
+        assert (ours and ours.span()) == (theirs and theirs.span())
+    assert compiled.search("aa").span() == (0, 2)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "message"),
+    [
+        ("a**+", "multiple repeat at position 2"),
+        ("a*+*", "multiple repeat at position 3"),
+        ("(?>a)", "unknown extension ?> at position 1"),
+        ("a*+(", "missing ), unterminated subpattern at position 3"),
+    ],
+)
+def test_errors_do_not_change_and_do_not_warn(pattern, message):
+    def attempt():
+        with pytest.raises(rurex.PatternError) as raised:
+            rurex.compile(pattern)
+        assert str(raised.value) == message
+
+    _, found = caught(attempt)
+    assert found == []
+
+
+@pytest.mark.parametrize("pattern", [r"\x{41}+", r"\u{2603}+", r"\U{1F600}+", r"\x{41}*", r"\x{41}{2}"])
+def test_braced_escape_is_not_a_quantifier(pattern):
+    # The engine's `\x{..}` escape is one atom, so its braces are no
+    # counted repetition: no warning and no false `multiple repeat`.
+    _, found = caught(lambda: rurex.compile(pattern))
+    assert found == []
+
+
+@pytest.mark.parametrize("pattern", ["a{2}1+", "a{2}}+", "a{2}1*", "a{2}}*", "a{2,3}1+"])
+def test_counted_quantifier_ends_at_its_first_brace(pattern):
+    # `re` reads the text after `}` as ordinary characters.
+    _, found = caught(lambda: rurex.compile(pattern))
+    assert found == []
+
+
+def test_counted_quantifier_still_warns_before_its_modifier():
+    _, found = caught(lambda: rurex.compile("a{2}+b}"))
+    assert len(found) == 1
+    assert "'{2}+'" in str(found[0].message)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "outcome"),
+    [
+        ("(?x:a *+)", "warns"),
+        ("(?x)(?-x:a* +)", "compiles"),
+        ("(?x)(?-x:a* *)", "compiles"),
+        ("(?x)a(?-x:b* +)", "compiles"),
+        ("(?x)(?-x:a)* +", "multiple repeat"),
+        ("(?x:a)* +", "compiles"),
+        ("(?x:a)(?-x:b* +)", "compiles"),
+    ],
+)
+def test_scoped_verbose_decides_whether_a_space_is_ignored(pattern, outcome):
+    if outcome == "multiple repeat":
+        with pytest.raises(rurex.PatternError, match="multiple repeat"):
+            rurex.compile(pattern)
+        return
+    _, found = caught(lambda: rurex.compile(pattern))
+    assert len(found) == (1 if outcome == "warns" else 0)
+
+
+def test_scoped_verbose_rejects_stacked_quantifiers_like_re():
+    with pytest.raises(rurex.PatternError, match="multiple repeat"):
+        rurex.compile("(?x:a* *)")
+
+
+def test_warning_reports_the_caller_of_compile():
+    _, found = caught(lambda: rurex.compile("a*+"))
+    assert found[0].filename == __file__
+    line = found[0].lineno
+    with open(__file__) as source:
+        assert 'rurex.compile("a*+")' in source.read().splitlines()[line - 1]
+
+
+@pytest.mark.parametrize(("name", "args"), MODULE_FUNCTIONS)
+def test_warning_reports_the_caller_of_module_functions(name, args):
+    function = getattr(rurex, name)
+    _, found = caught(lambda: function("a*+", *args))
+    assert len(found) == 1
+    assert found[0].filename == __file__
+    with open(__file__) as source:
+        assert 'function("a*+", *args)' in source.read().splitlines()[found[0].lineno - 1]
+
+
+def test_cached_module_compile_does_not_warn_again():
+    _, first = caught(lambda: rurex.search("a*+", "aa"))
+    _, second = caught(lambda: rurex.search("a*+", "aa"))
+    _, other_function = caught(lambda: rurex.findall("a*+", "aa"))
+    assert (len(first), len(second), len(other_function)) == (1, 0, 0)
+    rurex.purge()
+    _, after_purge = caught(lambda: rurex.search("a*+", "aa"))
+    assert len(after_purge) == 1
+
+
+def test_warning_as_error_propagates_and_does_not_poison_the_cache():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", rurex.PossessiveQuantifierWarning)
+        with pytest.raises(rurex.PossessiveQuantifierWarning, match=r"'\*\+'"):
+            rurex.compile("a*+")
+        for _ in range(2):
+            with pytest.raises(rurex.PossessiveQuantifierWarning):
+                rurex.search("a*+", "aa")
+        # Other patterns and other warnings are unaffected.
+        assert rurex.search("a*", "aa").span() == (0, 2)
+    result, found = caught(lambda: rurex.search("a*+", "aa"))
+    assert result.span() == (0, 2)
+    assert len(found) == 1
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["rurex.compile('a*+')", "rurex.search('a++', 'aa')"],
+)
+def test_dash_w_error_raises_from_the_command_line(code):
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-W",
+            "error::rurex.PossessiveQuantifierWarning",
+            "-c",
+            f"import rurex\n{code}",
+        ],
+        capture_output=True,
+        text=True,
+        env=IMPORT_PATH,
+    )
+    assert run.returncode != 0
+    assert "rurex.PossessiveQuantifierWarning" in run.stderr
+    assert 'File "<string>", line 2' in run.stderr
+
+
+def test_default_filter_prints_the_caller_location():
+    run = subprocess.run(
+        [sys.executable, "-c", "import rurex\nrurex.compile('a*+')"],
+        capture_output=True,
+        text=True,
+        env=IMPORT_PATH,
+    )
+    assert run.returncode == 0
+    assert "<string>:2: PossessiveQuantifierWarning" in run.stderr
+
+
+@pytest.mark.parametrize("pattern", ["a* *", "a* # note\n *"])
+def test_verbose_flag_rejects_stacked_quantifiers_like_re(pattern):
+    # The VERBOSE argument reaches the repeat scan, as inline `(?x)` did.
+    with pytest.raises(rurex.PatternError, match="multiple repeat"):
+        rurex.compile(pattern, rurex.VERBOSE)
+    with pytest.raises(rurex.PatternError, match="multiple repeat"):
+        rurex.compile("(?x)" + pattern)
+
+
+def test_inline_verbose_warns():
+    _, found = caught(lambda: rurex.compile("(?x)a *+"))
+    assert len(found) == 1
+
+
+# The position is in the pattern as written, not in the text the compile
+# step hands the engine after it strips leading flag groups and verbose
+# space and rewrites `(?a:` to `(?-u:`.
+POSITIONED = [
+    ("(?i)a*+", 0),
+    ("(?ims)a*+", 0),
+    ("(?a)a*+", 0),
+    ("(?i)(?m)a*+", 0),
+    ("  a*+", rurex.VERBOSE),
+    ("\n  a*+", rurex.VERBOSE),
+    ("# note\na*+", rurex.VERBOSE),
+    ("(?x)  # note\n  a*+", 0),
+    ("(?i)  a*+", rurex.VERBOSE),
+    ("( a*+)", rurex.VERBOSE),
+    ("(?a:b)a*+", 0),
+    ("(?a:a*+)", 0),
+    ("(?a:b)(?a:c)d*+", 0),
+    ("(?i)(?a:é)b*+", 0),
+    ("(?i)é*+", 0),
+    ("é(?a:b)c*+", 0),
+]
+
+
+@pytest.mark.parametrize(("pattern", "flags"), POSITIONED)
+@pytest.mark.parametrize("as_bytes", [False, True])
+def test_position_is_in_the_pattern_as_written(pattern, flags, as_bytes):
+    chars = pattern.index("*+")
+    expected = len(pattern[:chars].encode()) if as_bytes else chars
+    given = pattern.encode() if as_bytes else pattern
+    _, found = caught(lambda: rurex.compile(given, flags))
+    assert len(found) == 1
+    assert f"at position {expected} " in str(found[0].message)
+
+
+def test_vertical_tab_is_verbose_space():
+    _, found = caught(lambda: rurex.compile("a\x0b*+", rurex.VERBOSE))
+    assert len(found) == 1
+    assert "position 2 " in str(found[0].message)
+    for pattern in ["a*\x0b+", "a*\x0b?", "a*\x0b*"]:
+        with pytest.raises(rurex.PatternError, match="multiple repeat"):
+            rurex.compile(pattern, rurex.VERBOSE)
+    with pytest.raises(rurex.PatternError, match="multiple repeat"):
+        rurex.compile("(?x)a*\x0b*")
+    # `re` ignores it before a leading global flag group too.
+    assert rurex.compile("\x0b(?i)a", rurex.VERBOSE).flags & rurex.IGNORECASE
+
+
+@pytest.mark.parametrize(
+    ("pattern", "message"),
+    [
+        ("(?i:**)", "multiple repeat at position 5"),
+        ("(?:**)", "multiple repeat at position 4"),
+        ("(?i:*)", "nothing to repeat at position 4"),
+    ],
+)
+def test_flag_group_opener_keeps_its_repeat_errors(pattern, message):
+    with pytest.raises(rurex.PatternError) as raised:
+        rurex.compile(pattern)
+    assert str(raised.value) == message
+
+
+@pytest.mark.parametrize("as_bytes", [False, True])
+def test_compile_set_warns_per_modifier_across_patterns(as_bytes):
+    patterns = ["a*+b", "c", "é++d?+", "(?:ab){2,3}+"]
+    if as_bytes:
+        patterns = [p.encode() for p in patterns]
+    _, found = caught(lambda: rurex.compile_set(patterns))
+    messages = [str(w.message) for w in found]
+    assert [m.split("'")[1] for m in messages] == ["*+", "++", "?+", "{2,3}+"]
+    # Each position is in its own pattern, a byte offset for `bytes`.
+    accent = 2 if as_bytes else 1
+    assert [m.split(" at position ")[1].split(" ")[0] for m in messages] == [
+        "1",
+        str(accent),
+        str(accent + 3),
+        "6",
+    ]
+    assert "'(?:X{2,3})+'" in messages[3]
+
+
+def test_compile_set_warning_names_the_caller_of_compile_set():
+    _, found = caught(lambda: rurex.compile_set(["a*+"]))
+    assert len(found) == 1
+    assert found[0].filename == __file__
+    with open(__file__) as source:
+        assert 'rurex.compile_set(["a*+"])' in source.read().splitlines()[found[0].lineno - 1]
+
+
+def test_compile_set_without_possessive_modifier_does_not_warn():
+    _, found = caught(lambda: rurex.compile_set([r"a*?", r"a\*+", "[+]+", "a+?"]))
+    assert found == []
+
+
+def test_compile_set_result_is_nested_repetition():
+    possessive, _ = caught(lambda: rurex.compile_set(["a*+a", "b"]))
+    nested = rurex.compile_set(["(?:a*)+a", "b"])
+    assert [possessive.is_match(t) for t in ("aa", "b", "c")] == [
+        nested.is_match(t) for t in ("aa", "b", "c")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("patterns", "flags"),
+    [
+        (["b", "a**"], 0),
+        (["a*{1,2}"], 0),
+        ([b"a**"], 0),
+        (["a* *"], rurex.VERBOSE),
+        (["(?x:a* +)"], 0),
+        (["(?:a|b)*{2}"], 0),
+    ],
+)
+def test_compile_set_rejects_stacked_quantifiers_like_compile(patterns, flags):
+    def attempt():
+        with pytest.raises(rurex.PatternError) as raised:
+            rurex.compile_set(patterns, flags)
+        return raised.value
+
+    error, found = caught(attempt)
+    with pytest.raises(rurex.PatternError) as single:
+        rurex.compile(patterns[-1], flags)
+    assert str(error).startswith("multiple repeat")
+    assert str(error) == str(single.value)
+    assert found == []
+
+
+def test_compile_set_error_does_not_warn_for_the_possessive_modifiers_before_it():
+    _, found = caught(lambda: pytest.raises(rurex.PatternError, rurex.compile_set, ["a*+", "b**"]))
+    assert found == []
+
+
+def test_compile_set_verbose_follows_the_flag_and_scoped_groups():
+    assert caught(lambda: rurex.compile_set(["a *+"], rurex.VERBOSE))[1].__len__() == 1
+    assert caught(lambda: rurex.compile_set(["(?x:a *+)"]))[1].__len__() == 1
+    _, found = caught(lambda: rurex.compile_set(["(?x)(?-x:a* *)"]))
+    assert found == []
+
+
+def test_compile_set_warning_as_error_raises_and_builds_nothing():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", rurex.PossessiveQuantifierWarning)
+        for _ in range(2):
+            with pytest.raises(rurex.PossessiveQuantifierWarning):
+                rurex.compile_set(["a", "b*+"])
+    assert rurex.compile_set(["a", "b*"]).is_match("a")
