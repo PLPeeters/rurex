@@ -10,6 +10,14 @@ use pyo3::types::PyAny;
 // exactly like `re.error` (ADR-0004).
 create_exception!(rurex, PatternError, pyo3::exceptions::PyException);
 
+// PossessiveQuantifierWarning: a possessive quantifier compiles, but as
+// nested repetition, so it can match differently from `re` (ADR-0031).
+create_exception!(
+    rurex,
+    PossessiveQuantifierWarning,
+    pyo3::exceptions::PyUserWarning
+);
+
 /// Convert a byte offset into a character index within `text`.
 pub(crate) fn byte_offset_to_char(text: &str, offset: usize) -> usize {
     let offset = offset.min(text.len());
