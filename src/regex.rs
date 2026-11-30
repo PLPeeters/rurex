@@ -1046,6 +1046,10 @@ fn names_of<'a, I: Iterator<Item = Option<&'a str>>>(it: I) -> Option<Arc<Vec<Op
     names.iter().any(Option::is_some).then(|| Arc::new(names))
 }
 
+/// Possessive quantifiers of a pattern as (position, operator): a
+/// character index for `str`, a byte offset for `bytes`.
+type Possessives = Vec<(usize, String)>;
+
 impl Regex {
     /// Shared compile path for the constructor and `rurex.compile`.
     pub(crate) fn build(pattern: &Bound<'_, PyAny>, flags: u32) -> PyResult<Self> {
@@ -1065,9 +1069,9 @@ impl Regex {
         // CPython rejects but the engine would accept (mid-pattern
         // global flags, stacked quantifiers). The user-visible
         // pattern text is unchanged (see `src`).
-        let adjusted = |text: &str| -> PyResult<(String, u32)> {
-            let (rewritten, extra) = flags::inline_adjust(text, flags & flags::VERBOSE != 0)
-                .map_err(|at| {
+        let adjusted = |text: &str| -> PyResult<(String, u32, Possessives)> {
+            let (rewritten, extra, shifts) =
+                flags::inline_adjust(text, flags & flags::VERBOSE != 0).map_err(|at| {
                     let pos = error::byte_offset_to_char(text, at);
                     let (l, c) = error::line_col_text(text, pos);
                     error::make_error(
@@ -1096,18 +1100,34 @@ impl Regex {
                     Some(c),
                 )?);
             }
-            if let Some(at) = flags::multiple_repeat(&rewritten, extra & flags::VERBOSE != 0) {
-                let pos = error::byte_offset_to_char(&rewritten, at);
-                let (l, c) = error::line_col_text(&rewritten, pos);
-                return Err(error::make_error(
-                    py,
-                    "multiple repeat",
-                    pattern,
-                    Some(pos),
-                    Some(l),
-                    Some(c),
-                )?);
-            }
+            let possessive =
+                match flags::check_repeats(&rewritten, (flags | extra) & flags::VERBOSE != 0) {
+                    Ok(found) => found
+                        .into_iter()
+                        .map(|p| {
+                            // Like `re.error.pos`: bytes are byte offsets.
+                            let at = flags::original_offset(&shifts, p.at);
+                            let pos = if bytes_mode {
+                                at
+                            } else {
+                                error::byte_offset_to_char(text, at)
+                            };
+                            (pos, p.operator)
+                        })
+                        .collect(),
+                    Err(at) => {
+                        let pos = error::byte_offset_to_char(&rewritten, at);
+                        let (l, c) = error::line_col_text(&rewritten, pos);
+                        return Err(error::make_error(
+                            py,
+                            "multiple repeat",
+                            pattern,
+                            Some(pos),
+                            Some(l),
+                            Some(c),
+                        )?);
+                    }
+                };
             // Conditionals are unsupported, so a valid one still fails —
             // but an *invalid* one must fail with CPython's message and
             // position rather than the engine's "unknown extension ?(".
@@ -1123,12 +1143,12 @@ impl Regex {
                     Some(c),
                 )?);
             }
-            Ok((rewritten, extra))
+            Ok((rewritten, extra, possessive))
         };
-        let (src, extra) = match &pat {
+        let (src, extra, possessive) = match &pat {
             Pattern::Text(s) => {
-                let (rewritten, extra) = adjusted(s)?;
-                (Pattern::Text(rewritten), extra)
+                let (rewritten, extra, possessive) = adjusted(s)?;
+                (Pattern::Text(rewritten), extra, possessive)
             }
             Pattern::Bytes(b) => {
                 // Byte patterns must be valid UTF-8 (raw byte
@@ -1136,8 +1156,8 @@ impl Regex {
                 // checked before any rewriting.
                 match std::str::from_utf8(b) {
                     Ok(s) => {
-                        let (rewritten, extra) = adjusted(s)?;
-                        (Pattern::Bytes(rewritten.into_bytes()), extra)
+                        let (rewritten, extra, possessive) = adjusted(s)?;
+                        (Pattern::Bytes(rewritten.into_bytes()), extra, possessive)
                     }
                     Err(_) => {
                         return Err(error::make_error(
@@ -1204,6 +1224,22 @@ impl Regex {
             }
         };
         let stand_in = !bytes_mode && crate::utf8::pattern_allows_stand_in(text);
+        // Warn only for a pattern that compiled. Level 1 is the Python
+        // frame that called into rurex, since a built-in has no frame.
+        for (pos, operator) in &possessive {
+            let message = format!(
+                "possessive quantifier '{operator}' at position {pos} is not supported: \
+                 rurex reads it as the nested repetition '(?:X{})+', which can give \
+                 characters back and match differently from re",
+                &operator[..operator.len() - 1],
+            );
+            PyErr::warn(
+                py,
+                py.get_type::<error::PossessiveQuantifierWarning>().as_any(),
+                &std::ffi::CString::new(message).expect("an operator has no NUL"),
+                1,
+            )?;
+        }
         let src = match rewritten {
             Some(engine_text) => Pattern::Text(engine_text),
             None => src,
