@@ -407,6 +407,10 @@ fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("error", m.py().get_type::<error::PatternError>())?;
     // CPython 3.13+ alias.
     m.add("PatternError", m.py().get_type::<error::PatternError>())?;
+    m.add(
+        "PossessiveQuantifierWarning",
+        m.py().get_type::<error::PossessiveQuantifierWarning>(),
+    )?;
 
     // Flags as a `RegexFlag` IntFlag, mirroring `re` (Python 3.11+):
     // same members, same values, short names as aliases, and the same

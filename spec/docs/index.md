@@ -141,6 +141,10 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   classes, `\S` `\W` `\D`, `.` and non-ASCII members into Unicode
   islands with ASCII-only folding, so they compile and match like `re`;
   the validator no longer reports invalid UTF-8.
+- [adr/0036-possessive-quantifier-warning.md](adr/0036-possessive-quantifier-warning.md) —
+  a possessive quantifier still compiles as nested repetition but emits
+  `rurex.PossessiveQuantifierWarning` for each modifier, once per compile;
+  the `VERBOSE` flag now reaches the repeat scan.
 
 Workflow files (task/report/ADR lifecycle, session workflow) live in
 `spec/skills/`.
