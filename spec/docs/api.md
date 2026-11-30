@@ -18,6 +18,8 @@ implementation is written against.
   pass through), mirroring `re.escape` for both types.
 - `rurex.error` — exception raised for pattern errors; subclasses
   `Exception`, exactly like `re.error`.
+- `rurex.PossessiveQuantifierWarning` — `UserWarning` subclass emitted
+  when a pattern uses a possessive quantifier (ADR-0039).
 
 Flags are a `RegexFlag` `IntFlag` mirroring `re`'s (Python 3.11+):
 same members and values, short names (`I`, `M`, `S`, `U`, `X`, `A`,
@@ -397,9 +399,24 @@ the Rust extension and never leaks (the rure-python lesson).
 - Under `VERBOSE`, the engine ignores Unicode whitespace (e.g.
   `\x85`, `\xa0`); `re` ignores ASCII whitespace only.
 - Stacked quantifiers (`a**`, `a*{1,2}`) are rejected as
-  `multiple repeat`, like `re`. The one divergence: `a*+` is
+  `multiple repeat`, like `re`, in `compile`, the module functions and
+  each pattern of `compile_set`. The one divergence: `a*+` is
   possessive in `re` (3.11+) but compiles here as nested repetition
-  — possessive semantics are unsupported (ADR-0002).
+  — possessive semantics are unsupported. Each possessive
+  modifier (`*+`, `++`, `?+`, `{m,n}+`) emits one
+  `rurex.PossessiveQuantifierWarning` at compile time, naming the
+  operator, its position and the nested repetition (ADR-0039). That
+  holds for every pattern of `compile_set` too, with the position in
+  that pattern. The warning reports the caller's file and line, also
+  for the module functions and `compile_set`; a pattern served from
+  the module cache does not warn again. Filter it with `warnings` like
+  any other, for example
+  `warnings.simplefilter("error", rurex.PossessiveQuantifierWarning)`;
+  `python -W error::rurex.PossessiveQuantifierWarning` works only when
+  `rurex` is importable at interpreter start (Python ignores the option
+  otherwise). The modifier must directly follow its quantifier: under
+  `VERBOSE`, `a* +` and `a* ?` are a second repeat and raise
+  `multiple repeat`, as in `re`, while `a *+` warns.
 - Global inline flags must lead the pattern (`a(?i)b` raises
   `global flags not at the start of the expression`, like
   Python 3.11+); scoped groups (`(?i:...)`) are legal anywhere.
