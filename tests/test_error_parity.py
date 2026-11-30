@@ -137,6 +137,7 @@ def test_template_error_parity(repl):
         )
 
 
+@pytest.mark.filterwarnings("ignore::rurex.PossessiveQuantifierWarning")
 def test_still_valid_patterns():
     # Guard against the rejections over-reaching.
     for pat in [
