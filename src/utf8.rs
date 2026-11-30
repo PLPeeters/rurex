@@ -261,11 +261,7 @@ fn validate(py: Python<'_>, l: &Layout) -> bool {
         return false;
     }
     let got = unsafe { slice::from_raw_parts(p.add(l.data_nonascii) as *const u16, units.len()) };
-    if got.iter().map(|&u| u as u32).ne(units.iter().copied()) {
-        return false;
-    }
-
-    true
+    got.iter().map(|&u| u as u32).eq(units.iter().copied())
 }
 
 /// The validated layout for this process, or `None` (fast paths off).
