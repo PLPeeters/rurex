@@ -7,7 +7,9 @@ use pyo3::types::{PyAny, PyBytes, PyList, PyString};
 use crate::engine_cache::Engine;
 use crate::error;
 use crate::flags;
-use crate::regex::{Hay, extract_hay, maybe_detach, validate_pattern};
+use crate::regex::{
+    Hay, extract_hay, maybe_detach, scan_repeats, validate_pattern, warn_possessive,
+};
 
 enum SetInner {
     Text(Box<regex::RegexSet>),
@@ -87,6 +89,21 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
 
     let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
 
+    // The same scan as `Regex::build` runs: a stacked quantifier is
+    // `multiple repeat`, and each possessive modifier warns once the set
+    // compiled. A set does not rewrite leading inline flags, so the scan
+    // reads each pattern as written and its positions need no mapping.
+    let mut possessive = Vec::new();
+    for (item, text) in items.iter().zip(&texts) {
+        possessive.extend(scan_repeats(
+            py,
+            item,
+            (text, text),
+            (flags & flags::VERBOSE != 0, bytes_mode),
+            &flags::Shifts::default(),
+        )?);
+    }
+
     // The engine sees the patterns as `str` patterns are rewritten for it
     // (ADR-0037, ADR-0038). A rejected set is explained from the text as
     // written, which keeps positions (`rejected`).
@@ -156,6 +173,7 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
         && texts
             .iter()
             .all(|text| crate::utf8::pattern_allows_stand_in(text));
+    warn_possessive(py, &possessive)?;
     Ok(RegexSet {
         inner,
         bytes_mode,
