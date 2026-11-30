@@ -389,9 +389,11 @@ fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RegexSet>()?;
     m.add_class::<Match>()?;
     m.add_class::<FindIter>()?;
-    m.add("error", m.py().get_type::<error::PatternError>())?;
-    // CPython 3.13+ alias.
-    m.add("PatternError", m.py().get_type::<error::PatternError>())?;
+    // One class under both names, as in `re` 3.13+; its `__name__` follows
+    // the running interpreter's `re` (see `error::pattern_error_type`).
+    let pattern_error = error::pattern_error_type(m.py())?;
+    m.add("error", &pattern_error)?;
+    m.add("PatternError", &pattern_error)?;
 
     // Flags as a `RegexFlag` IntFlag, mirroring `re` (Python 3.11+):
     // same members, same values, short names as aliases, and the same

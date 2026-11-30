@@ -250,9 +250,11 @@ on every interpreter version rurex supports (including the
 
 `rurex.error` subclasses `Exception` like `re.error` and carries the
 same attribute set: `msg` (short reason), `pattern` (the pattern that
-failed), `pos`, `lineno`, `colno`. The exception class's canonical name is
-`PatternError` (like Python 3.13+); the module-level `error`
-attribute is the legacy alias, exactly as in `re`. Positions are
+failed), `pos`, `lineno`, `colno`. `rurex.error` and `rurex.PatternError`
+are one class. Its `__name__` and `__qualname__` follow the running
+interpreter's `re`: `error` before Python 3.13, `PatternError` from 3.13.
+(Stdlib `re` has no `PatternError` attribute before 3.13; rurex exposes
+it on every version.) Positions are
 character indices for
 `str` patterns and byte indices for `bytes` patterns, exactly as in
 `re`. The exception message mirrors `re`'s formatting:

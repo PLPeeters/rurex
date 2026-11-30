@@ -2,13 +2,25 @@
 
 use pyo3::create_exception;
 use pyo3::prelude::*;
-use pyo3::types::PyAny;
+use pyo3::types::{PyAny, PyType};
 
 // PatternError: raised for pattern compilation errors; subclasses
-// `Exception`, the class name mirroring `re.PatternError` (Python 3.13+);
-// the module-level `error` attribute is the legacy alias, like `re.error`.
-// exactly like `re.error` (ADR-0004).
+// `Exception` exactly like `re.error` (ADR-0004). The Rust type is always
+// `PatternError`; `pattern_error_type` renames the Python class to match
+// `re` on the running interpreter.
 create_exception!(rurex, PatternError, pyo3::exceptions::PyException);
+
+/// The pattern-error class, named like `re`'s: `error` before Python
+/// 3.13, `PatternError` from 3.13. Called once at module init, before any
+/// error is raised, so no traceback or repr sees the placeholder name.
+pub(crate) fn pattern_error_type(py: Python<'_>) -> PyResult<Bound<'_, PyType>> {
+    let ty = py.get_type::<PatternError>();
+    if py.version_info() < (3, 13) {
+        ty.setattr("__name__", "error")?;
+        ty.setattr("__qualname__", "error")?;
+    }
+    Ok(ty)
+}
 
 /// Convert a byte offset into a character index within `text`.
 pub(crate) fn byte_offset_to_char(text: &str, offset: usize) -> usize {
