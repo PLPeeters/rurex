@@ -94,6 +94,18 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   conformance suites run on every CI cell: the 3.13-triaged ledgers
   plus per-version drift tables for the live `re` oracle, and
   version-ranged skips for stdlib-only vendored tests.
+- [adr/0022-whole-scan-literal-sub.md](adr/0022-whole-scan-literal-sub.md) —
+  `sub`/`subn` with a literal template on a pattern that cannot match
+  empty text take one `find_iter` scan that collects spans only; "can
+  match empty" is the HIR's minimum length, computed lazily on first
+  use.
+- [adr/0023-surrogate-pass-utf8-results.md](adr/0023-surrogate-pass-utf8-results.md) —
+  text results are surrogate-pass UTF-8 decoded one code point at a
+  time, replacing the UTF-16 rebuild: only haystack-derived text is
+  restored, and adjacent lone surrogates never merge.
+- [adr/0024-pattern-error-name-by-version.md](adr/0024-pattern-error-name-by-version.md) —
+  one pattern-error class under `error` and `PatternError`, named `error`
+  before Python 3.13 and `PatternError` from 3.13, like `re`.
 
 Workflow files (task/report/ADR lifecycle, session workflow) live in
 `spec/skills/`.
