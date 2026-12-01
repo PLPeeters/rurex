@@ -215,7 +215,7 @@ methodology (rurex vs `re`, parameter sweeps measured end to end).
 
 ```
 python -m venv .venv && source .venv/bin/activate
-pip install maturin pytest
+pip install maturin pytest 'tomli; python_version < "3.11"'
 make build      # release build
 make test
 make check      # fmt, clippy, cargo test, full conformance suite

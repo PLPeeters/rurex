@@ -52,8 +52,10 @@
 
 ### Tooling/process
 
-- [open] On Python 3.15, `make check` stops in the CPython harness
+- [acted] On Python 3.15, `make check` stops in the CPython harness
   (`test_deprecated_modules`: the `sre_*` modules are gone; the suite
   is pinned to 3.13.5). The rustregex and divergences suites show 9 more
   live-`re` failures. The failure set was identical before and after
   this work. Pin the conformance run to 3.13, or ledger the 3.15 drift.
+  The 3.15 drift is ledgered per version and the `sre_*` test is
+  version-skipped (ADR-0021).

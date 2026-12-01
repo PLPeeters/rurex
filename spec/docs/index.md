@@ -90,6 +90,10 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   program) is what makes short-haystack scans scale on free-threaded
   Python; ADR-0018's refutation rested on a probe that recreated threads
   per round.
+- [adr/0021-conformance-suites-on-every-python.md](adr/0021-conformance-suites-on-every-python.md) —
+  conformance suites run on every CI cell: the 3.13-triaged ledgers
+  plus per-version drift tables for the live `re` oracle, and
+  version-ranged skips for stdlib-only vendored tests.
 
 Workflow files (task/report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

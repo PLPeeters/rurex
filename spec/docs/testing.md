@@ -48,8 +48,9 @@ artifact.
 
 CI runs the same checks on every push and PR to `main`
 (`.github/workflows/ci.yml`): the `rust` job covers 1–3, the `python`
-job builds the extension with `maturin develop` and runs `pytest`
-across Python 3.10–3.15. Runs and logs:
+job builds the extension with `maturin develop`, runs `pytest`, and
+runs the conformance suites (below) on every matrix cell, Python
+3.10–3.15 plus the free-threaded builds (ADR-0021). Runs and logs:
 https://github.com/lorien/rurex/actions
 
 ## Oracle guard: never share a process with the `re` shim
@@ -87,8 +88,13 @@ imports. Not collected by a plain `pytest` run — invoke explicitly,
 and never in the same pytest process as an oracle-based suite (see
 "Oracle guard" above).
 
-Every test either passes or is listed in the `EXPECTED` ledger in the
-conftest with a bucketed reason: by-design (citing ADR/api.md),
+The vendored file is 3.13's, so a test that fails only because the
+running interpreter's stdlib lacks the behavior it probes is skipped
+outside the versions that have it (`INTERPRETER_VERSIONS` in the
+conftest, one reason each; ADR-0021).
+
+Every other test either passes or is listed in the `EXPECTED` ledger in
+the conftest with a bucketed reason: by-design (citing ADR/api.md),
 CPython internals, harness artifacts, or a named follow-up task
 (error-message parity, buffer-protocol haystacks). Closing a gap
 means removing the ledger entry in the same commit. When bumping the
@@ -126,6 +132,15 @@ directions. Regenerate the ledger with
 corpus re-vendoring, then re-review the diff. When `Cargo.lock`'s
 regex version bumps, re-vendor the corpus at the matching tag and
 re-triage.
+
+The ledgers are the Python 3.13 baseline, and `gen_expected.py` runs
+only on 3.13. The live-`re` oracle answers some cases differently on
+other versions (3.10 lacks possessive quantifiers and atomic groups;
+3.14 added `\z` and `\B` on the empty haystack). Those cases are
+listed in the `DRIFT` table of `tests/rustregex/expected.py` and
+`tests/divergences/red_expected.py`, applied by `tests/oracle_drift.py`
+(ADR-0021). Add an entry when a new Python version changes an oracle
+answer; the suite fails on a missing or stale entry.
 
 ## regex-engine-divergences corpus (two modes)
 

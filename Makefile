@@ -7,7 +7,7 @@ MATURIN := $(PYTHON) -m maturin
 venv:
 	python3 -m venv .venv
 	.venv/bin/python -m pip install --upgrade pip
-	.venv/bin/python -m pip install maturin pytest matplotlib markdown py-spy
+	.venv/bin/python -m pip install maturin pytest matplotlib markdown py-spy 'tomli; python_version < "3.11"'
 
 # `build` is the optimized build: the project is benchmark-driven, and a
 # debug extension left installed silently makes every measurement wrong.

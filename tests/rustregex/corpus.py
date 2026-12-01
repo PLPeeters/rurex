@@ -16,7 +16,12 @@ it directly.
 from __future__ import annotations
 
 import pathlib
-import tomllib
+import sys
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # tomllib joined the stdlib in 3.11
+    import tomli as tomllib
 
 DATA_DIR = pathlib.Path(__file__).parent / "data"
 
