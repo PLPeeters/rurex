@@ -254,7 +254,9 @@ failed), `pos`, `lineno`, `colno`. `rurex.error` and `rurex.PatternError`
 are one class. Its `__name__` and `__qualname__` follow the running
 interpreter's `re`: `error` before Python 3.13, `PatternError` from 3.13.
 (Stdlib `re` has no `PatternError` attribute before 3.13; rurex exposes
-it on every version.) Positions are
+it on every version; see
+[adr/0024-pattern-error-name-by-version.md](adr/0024-pattern-error-name-by-version.md).)
+Positions are
 character indices for
 `str` patterns and byte indices for `bytes` patterns, exactly as in
 `re`. The exception message mirrors `re`'s formatting:
@@ -343,7 +345,8 @@ the Rust extension and never leaks (the rure-python lesson).
   the haystack (the gaps and group copies); a `str` `repl` or callable
   result is used as given, lone surrogates and stand-in-block
   characters included. Adjacent lone surrogates in a result stay two
-  code points, as in `re`.
+  code points, as in `re` (see
+  [adr/0023-surrogate-pass-utf8-results.md](adr/0023-surrogate-pass-utf8-results.md)).
 - Capture groups inside an unbounded loop report the engine's last
   successful iteration; `re` can re-enter a loop body for a final
   empty iteration (`^((x|y)*)*` group 1 is `""` in `re`, `"xyy"`

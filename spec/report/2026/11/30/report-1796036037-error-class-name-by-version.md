@@ -16,6 +16,7 @@
 ### Spec/ADR amendments
 
 - [acted] api.md "Errors" now states the version-dependent name.
+- [acted] ADR-0024 records the version-dependent name as a decision.
 
 ### Tooling/process
 

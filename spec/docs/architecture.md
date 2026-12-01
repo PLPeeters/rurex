@@ -91,7 +91,8 @@ stored program.
   like the prefilter and the retry engine, to keep the single-parse
   compile (ADR-0015). Every other `sub` takes the general path, which
   expands templates directly into the output buffer and counts
-  characters only for a callable `repl`.
+  characters only for a callable `repl` (see
+  [adr/0022-whole-scan-literal-sub.md](adr/0022-whole-scan-literal-sub.md)).
 - Results are converted back to Python objects (`Match`, tuples, lists)
   after the scan, under the GIL.
 - On free-threaded CPython a whole-scan `findall` is the one workload
