@@ -8,10 +8,11 @@
 
       python -m venv .venv
       source .venv/bin/activate
-      pip install maturin pytest
+      pip install maturin pytest 'tomli; python_version < "3.11"'
 
   or simply `make venv`, which creates `.venv` with the full dev set
-  (maturin, pytest, matplotlib, markdown, py-spy).
+  (maturin, pytest, matplotlib, markdown, py-spy, and `tomli` on
+  Python 3.10, where the corpus loader needs it in place of `tomllib`).
 - Missing a tool you need (profiler, debugger, utility)? Ask the
   owner to install it — see "Missing instruments" in
   `spec/skills/work.md`. Do not improvise substitutes.

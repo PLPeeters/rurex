@@ -42,10 +42,11 @@ Ad-hoc work, not a `plan.md` task.
 
 ### Future-task notes
 
-- [open] `.github/workflows/ci.yml` runs the rust-regex/divergences
+- [acted] `.github/workflows/ci.yml` runs the rust-regex/divergences
   conformance step but not the CPython `test_re.py` harness, so that
   ledger is only exercised locally. Decide whether to add it (one
-  interpreter version is enough).
+  interpreter version is enough). CI now runs the harness on every
+  matrix cell (ADR-0021).
 - [open] A future test module that binds stdlib `re` as an oracle should
   call `require_stdlib_re()` next to the binding rather than rely on the
   root conftest, for the ordering reason above.

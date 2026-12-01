@@ -11,6 +11,7 @@ Classification rules live here; the drivers stay declarative.
 import ast
 import collections
 import re as _re
+import sys
 import warnings
 
 warnings.simplefilter("ignore")
@@ -129,6 +130,10 @@ def classify_b_seqdiff(case, detail):
 
 
 def main():
+    if sys.version_info[:2] != (3, 13):
+        # The ledger is the Python 3.13 baseline; other versions are
+        # derived through the drift table (tests/oracle_drift.py).
+        raise SystemExit("regenerate EXPECTED.md on Python 3.13")
     rows = []
     counts = collections.Counter()
     for c in corpus.load_cases():

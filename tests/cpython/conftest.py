@@ -14,6 +14,10 @@ green is compatible, what does not is accounted for. Buckets:
   harness     — artifacts of running the file outside CPython's own
                 test runner (subprocess/locale specifics).
 
+Tests that fail only because the running interpreter's stdlib lacks
+the probed behavior are skipped by version range in
+INTERPRETER_VERSIONS below (ADR-0021).
+
 Update EXPECTED when rurex closes a gap (remove the entry) or a new
 failure appears (add the entry with its bucket).
 """
@@ -50,6 +54,16 @@ def _install_shims():
 
     support_mod = types.ModuleType("test.support")
     support_mod.__dict__.update(vars(support_stub))
+
+    if sys.version_info < (3, 11):
+        # `re._constants` (the module the vendored test imports
+        # MAXGROUPS from) was `sre_constants` before 3.11. On 3.11+ the
+        # stdlib `re` has already put it in sys.modules.
+        import _sre
+
+        constants = types.ModuleType("re._constants")
+        constants.MAXGROUPS = _sre.MAXGROUPS
+        sys.modules["re._constants"] = constants
 
     sys.modules["re"] = re_mod
     sys.modules["test"] = test_pkg
@@ -172,11 +186,55 @@ EXPECTED = {
     "ImplementationTest.test_immutable": "frozen pyclass raises AttributeError, not TypeError, on attribute set (by-design)",
 }
 
+# The vendored suite is CPython 3.13's own test file. A test that fails
+# only because the running interpreter's stdlib lacks (or no longer has)
+# the behavior it probes is skipped outside the versions that have it.
+# rurex itself follows 3.13 semantics on every interpreter
+# (spec/docs/api.md), so these tests probe the interpreter, not rurex.
+# Keys as in EXPECTED; values are (first version, first version without
+# it or None, reason); versions compare against sys.version_info[:3].
+INTERPRETER_VERSIONS = {
+    "ReTests.test_empty_array": (
+        (3, 13),
+        None,
+        "array typecode 'w' (array.array('w')) was added in Python 3.13; "
+        "the test loops over it. Other typecodes are covered by "
+        "tests/test_buffers.py::test_empty_array_haystack",
+    ),
+    "ImplementationTest.test_deprecated_modules": (
+        (3, 11),
+        (3, 15),
+        "sre_compile/sre_constants/sre_parse emit a DeprecationWarning "
+        "only from Python 3.11 and are removed in 3.15 (stdlib "
+        "behavior, not rurex's)",
+    ),
+    "ImplementationTest.test_sre_template_invalid_group_index": (
+        (3, 12),
+        None,
+        "calls the stdlib's private _sre.template(), which exists only "
+        "since Python 3.12; exercises CPython's _sre, not rurex",
+    ),
+    "ImplementationTest.test_dealloc": (
+        (3, 11, 7),
+        None,
+        "calls the stdlib's private _sre.compile(), which raises "
+        "OverflowError instead of TypeError before 3.11.7 and 3.12.1 "
+        "(gh-110590; never fixed in 3.10). The gate is 3.11.7, so "
+        "3.12.0 still fails; exercises CPython's _sre, not rurex",
+    ),
+}
+
 
 def pytest_collection_modifyitems(config, items):
     for item in items:
         cls = getattr(item, "cls", None)
         key = f"{cls.__name__}.{item.name}" if cls else item.name
+        if key in INTERPRETER_VERSIONS:
+            first, until, reason = INTERPRETER_VERSIONS[key]
+            if not first <= sys.version_info[:3] < (until or (99, 0)):
+                item.add_marker(
+                    pytest.mark.skip(reason=f"interpreter version: {reason}")
+                )
         if key in EXPECTED:
             # skip (not xfail): unittest subTest failures inside a
             # method are reported independently and would bypass the

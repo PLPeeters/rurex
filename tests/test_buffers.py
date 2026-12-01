@@ -66,6 +66,20 @@ def test_group_on_array_haystack_is_bytes():
     assert m.string is a
 
 
+@pytest.mark.filterwarnings("ignore:.*'u' type code:DeprecationWarning")
+@pytest.mark.parametrize("typecode", "bBuhHiIlLfd")
+def test_empty_array_haystack(typecode):
+    # SF bug 1647541, as in CPython's test_empty_array (which also loops
+    # over typecode 'w', absent before Python 3.13). 'u' is deprecated
+    # since 3.3 and gone in 3.16.
+    try:
+        a = array.array(typecode)
+    except ValueError:
+        pytest.skip(f"array typecode {typecode!r} unavailable")
+    assert rurex.compile(b"bla").match(a) is None
+    assert rurex.compile(b"").match(a).groups() == ()
+
+
 def test_iteration_snapshots_bytes_like():
     # A bytes-like input is copied once: mutation during iteration is
     # invisible (re raises BufferError instead — documented deviation).
