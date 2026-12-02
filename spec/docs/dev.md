@@ -67,6 +67,15 @@ when the page is stale, so a run that forgot the step is visible; the
 tables used to be maintained by copy-paste, which is how some of them
 came to show another test's numbers.
 
+Tests 10-19 sweep the haystack's encoding regime rather than a size:
+the same document as compact ASCII, Latin-1, Cyrillic, Cyrillic plus an
+astral character (each `str` with CPython's UTF-8 cache cold and warm)
+and as UTF-8 `bytes`. A cold row is one rurex has not encoded, and rurex
+never writes that cache, so the object is reused; a warm row is created
+with one `finditer` step, whose `extract::<&str>` fills the cache. The
+run aborts if a cold row warms up mid-measurement or if `re`'s cold and
+warm columns disagree, because `re` never encodes (ADR-0025).
+
 **Run published benchmarks on the benchmark host, not on the laptop.**
 The machine is part of the measurement: published numbers come from
 `web@regexus:/web/benchmark/rurex` (13th Gen Intel Core i5-13500,

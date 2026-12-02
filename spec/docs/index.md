@@ -106,6 +106,10 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
 - [adr/0024-pattern-error-name-by-version.md](adr/0024-pattern-error-name-by-version.md) —
   one pattern-error class under `error` and `PatternError`, named `error`
   before Python 3.13 and `PatternError` from 3.13, like `re`.
+- [adr/0025-benchmark-encoding-regimes.md](adr/0025-benchmark-encoding-regimes.md) —
+  Tests 10-19 sweep the haystack's storage kind and UTF-8 cache state
+  (ASCII, UCS-1/2/4 cold and warm, `bytes`) at a fixed document, because
+  the nine older tests only ever measure the zero-copy ASCII path.
 
 Workflow files (task/report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

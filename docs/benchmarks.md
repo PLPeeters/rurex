@@ -100,6 +100,19 @@ Rust engine it embeds, across 44 curated tasks.
   Tests 8–9 scale to 3.4–3.9× of the ideal 4×, short of it because
   each call also touches memory outside the document.
 
+Tests 10-19 sweep the haystack's **encoding regime** instead of a size
+or a density: the same document (1024 K characters, word and match
+counts equal within 2%) rendered as compact ASCII, Latin-1 (UCS-1 non-
+ASCII), Cyrillic (UCS-2) and Cyrillic plus one astral character (UCS-4),
+each `str` measured with CPython's UTF-8 cache cold and warm, plus the
+same characters as UTF-8 `bytes`. rurex matches UTF-8 and never writes
+that cache, so a cold `str` pays one UCS-to-UTF-8 encode per call while
+`re`, which matches the UCS buffer directly, pays nothing; the warm row
+is what the borrow path looks like once anything in the process has
+encoded the string. Rows are compared at equal character count, not
+equal bytes. The cold and warm `re` columns are the control: they must
+agree, and a run that disagrees aborts instead of publishing (ADR-0025).
+
 ## Environment
 
 | | |
@@ -464,6 +477,431 @@ because each call also touches memory outside the document. The lead
 is narrower than Test 8's because the GIL is what `re` cannot
 parallelize there; once the GIL is gone, four workers help `re` as
 much as they help rurex.
+
+---
+
+## Test 10 — Encoding regime: search, matching
+
+One document of 1024 K characters, rendered in each storage kind, with
+CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8
+`bytes`; word and match counts agree across the scripts within 2%.
+Variable: the encoding regime. This row is a matching search: the
+pattern starts with a class, so no required first byte can skip the
+transcode, and the first word matches immediately. `re` matches the UCS
+buffer directly and pays nothing, so its cold and warm columns are the
+control: they must agree.
+
+**Pattern**
+
+```python
+r"\S+"
+```
+
+**Method:** `.search(text)` — first match anywhere; timed per call.
+
+**Data example** (UCS-2 regime, 400 characters)
+
+```
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет …
+```
+
+![Encoding regime: search](img/bench_enc_search_match_regime.png)
+
+| Regime | `re` | rurex | Speedup |
+|---|---:|---:|---:|
+
+The cliff between the cold and warm rows is the UCS-to-UTF-8 encode,
+paid once per call because rurex never writes CPython's cache; the
+`bytes` row is the same characters already encoded, so it pays nothing.
+`re` matches the UCS buffer directly, which is why its two rows are flat
+and why the rurex ratio collapses on the cold rows.
+
+---
+
+## Test 11 — Encoding regime: search, no match
+
+One document of 1024 K characters, rendered in each storage kind, with
+CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8
+`bytes`; word and match counts agree across the scripts within 2%.
+Variable: the encoding regime. This row is a search that cannot match:
+the class matches no code point, so the whole haystack is scanned and
+nothing is returned. `re` matches the UCS buffer directly and pays
+nothing, so its cold and warm columns are the control: they must agree.
+
+**Pattern**
+
+```python
+r"[^\s\S]"
+```
+
+**Method:** `.search(text)` — first match anywhere; timed per call.
+
+**Data example** (UCS-2 regime, 400 characters)
+
+```
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет …
+```
+
+| Regime | `re` | rurex | Speedup |
+|---|---:|---:|---:|
+
+With nothing to return, the row isolates the scan plus, on the cold
+rows, the encode: the cold-to-warm gap is that encode and nothing else.
+The `bytes` row shows the same scan without it, and `re`'s flat columns
+confirm that the cache manipulation did not change what the engines were
+asked to do.
+
+---
+
+## Test 12 — Encoding regime: findall, matching
+
+One document of 1024 K characters, rendered in each storage kind, with
+CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8
+`bytes`; word and match counts agree across the scripts within 2%.
+Variable: the encoding regime. This row is a dense extraction: one four-
+digit token every eight units, so the per-match result objects are part
+of the measurement. `re` matches the UCS buffer directly and pays
+nothing, so its cold and warm columns are the control: they must agree.
+
+**Pattern**
+
+```python
+r"\d{3,4}"
+```
+
+**Method:** `.findall(text)` — every match, one Python string per match.
+
+**Data example** (UCS-2 regime, 400 characters)
+
+```
+1234 мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет м …
+```
+
+![Encoding regime: findall](img/bench_enc_findall_match_regime.png)
+
+| Regime | `re` | rurex | Speedup |
+|---|---:|---:|---:|
+
+The cliff between the cold and warm rows is the UCS-to-UTF-8 encode,
+paid once per call because rurex never writes CPython's cache; the
+`bytes` row is the same characters already encoded, so it pays nothing.
+`re` matches the UCS buffer directly, which is why its two rows are flat
+and why the rurex ratio collapses on the cold rows.
+
+---
+
+## Test 13 — Encoding regime: findall, no match
+
+One document of 1024 K characters, rendered in each storage kind, with
+CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8
+`bytes`; word and match counts agree across the scripts within 2%.
+Variable: the encoding regime. This row is the same extraction with no
+digits in the document: the scan runs to the end and nothing is
+returned. `re` matches the UCS buffer directly and pays nothing, so its
+cold and warm columns are the control: they must agree.
+
+**Pattern**
+
+```python
+r"\d{3,4}"
+```
+
+**Method:** `.findall(text)` — every match, one Python string per match.
+
+**Data example** (UCS-2 regime, 400 characters)
+
+```
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет …
+```
+
+| Regime | `re` | rurex | Speedup |
+|---|---:|---:|---:|
+
+With nothing to return, the row isolates the scan plus, on the cold
+rows, the encode: the cold-to-warm gap is that encode and nothing else.
+The `bytes` row shows the same scan without it, and `re`'s flat columns
+confirm that the cache manipulation did not change what the engines were
+asked to do.
+
+---
+
+## Test 14 — Encoding regime: split, matching
+
+One document of 1024 K characters, rendered in each storage kind, with
+CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8
+`bytes`; word and match counts agree across the scripts within 2%.
+Variable: the encoding regime. This row is a split on every run of
+whitespace, one part per word. `re` matches the UCS buffer directly and
+pays nothing, so its cold and warm columns are the control: they must
+agree.
+
+**Pattern**
+
+```python
+r"\s+"
+```
+
+**Method:** `.split(text)` — every split point, one Python string per part.
+
+**Data example** (UCS-2 regime, 400 characters)
+
+```
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет …
+```
+
+![Encoding regime: split](img/bench_enc_split_match_regime.png)
+
+| Regime | `re` | rurex | Speedup |
+|---|---:|---:|---:|
+
+The cliff between the cold and warm rows is the UCS-to-UTF-8 encode,
+paid once per call because rurex never writes CPython's cache; the
+`bytes` row is the same characters already encoded, so it pays nothing.
+`re` matches the UCS buffer directly, which is why its two rows are flat
+and why the rurex ratio collapses on the cold rows.
+
+---
+
+## Test 15 — Encoding regime: split, no match
+
+One document of 1024 K characters, rendered in each storage kind, with
+CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8
+`bytes`; word and match counts agree across the scripts within 2%.
+Variable: the encoding regime. This row is a split that cannot match:
+the result is the whole document. `re` matches the UCS buffer directly
+and pays nothing, so its cold and warm columns are the control: they
+must agree.
+
+**Pattern**
+
+```python
+r"[^\s\S]"
+```
+
+**Method:** `.split(text)` — every split point, one Python string per part.
+
+**Data example** (UCS-2 regime, 400 characters)
+
+```
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет …
+```
+
+| Regime | `re` | rurex | Speedup |
+|---|---:|---:|---:|
+
+With nothing to return, the row isolates the scan plus, on the cold
+rows, the encode: the cold-to-warm gap is that encode and nothing else.
+The `bytes` row shows the same scan without it, and `re`'s flat columns
+confirm that the cache manipulation did not change what the engines were
+asked to do.
+
+---
+
+## Test 16 — Encoding regime: sub, literal template, matching
+
+One document of 1024 K characters, rendered in each storage kind, with
+CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8
+`bytes`; word and match counts agree across the scripts within 2%.
+Variable: the encoding regime. This row is the literal fast path
+(ADR-0022): one whole-scan pass and one pre-expanded replacement. `re`
+matches the UCS buffer directly and pays nothing, so its cold and warm
+columns are the control: they must agree.
+
+**Pattern**
+
+```python
+r"\s+"
+```
+
+**Replacement**
+
+```python
+" "
+```
+
+**Method:** `.sub(repl, text)` — every match replaced, one result string.
+
+**Data example** (UCS-2 regime, 400 characters)
+
+```
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет …
+```
+
+![Encoding regime: sub](img/bench_enc_sub_literal_match_regime.png)
+
+| Regime | `re` | rurex | Speedup |
+|---|---:|---:|---:|
+
+The cliff between the cold and warm rows is the UCS-to-UTF-8 encode,
+paid once per call because rurex never writes CPython's cache; the
+`bytes` row is the same characters already encoded, so it pays nothing.
+`re` matches the UCS buffer directly, which is why its two rows are flat
+and why the rurex ratio collapses on the cold rows.
+
+---
+
+## Test 17 — Encoding regime: sub, literal template, no match
+
+One document of 1024 K characters, rendered in each storage kind, with
+CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8
+`bytes`; word and match counts agree across the scripts within 2%.
+Variable: the encoding regime. This row is the literal path with no
+match: the document is copied and nothing is replaced. `re` matches the
+UCS buffer directly and pays nothing, so its cold and warm columns are
+the control: they must agree.
+
+**Pattern**
+
+```python
+r"[^\s\S]"
+```
+
+**Replacement**
+
+```python
+" "
+```
+
+**Method:** `.sub(repl, text)` — every match replaced, one result string.
+
+**Data example** (UCS-2 regime, 400 characters)
+
+```
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет …
+```
+
+| Regime | `re` | rurex | Speedup |
+|---|---:|---:|---:|
+
+With nothing to return, the row isolates the scan plus, on the cold
+rows, the encode: the cold-to-warm gap is that encode and nothing else.
+The `bytes` row shows the same scan without it, and `re`'s flat columns
+confirm that the cache manipulation did not change what the engines were
+asked to do.
+
+---
+
+## Test 18 — Encoding regime: sub, group reference, matching
+
+One document of 1024 K characters, rendered in each storage kind, with
+CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8
+`bytes`; word and match counts agree across the scripts within 2%.
+Variable: the encoding regime. This row is the general `sub` path with a
+group reference, one match per eight units. `re` matches the UCS buffer
+directly and pays nothing, so its cold and warm columns are the control:
+they must agree.
+
+**Pattern**
+
+```python
+r"(\w+)@"
+```
+
+**Replacement**
+
+```python
+r"\1 at"
+```
+
+**Method:** `.sub(repl, text)` — every match replaced, one result string.
+
+**Data example** (UCS-2 regime, 400 characters)
+
+```
+user42@host мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+п …
+```
+
+![Encoding regime: sub](img/bench_enc_sub_group_match_regime.png)
+
+| Regime | `re` | rurex | Speedup |
+|---|---:|---:|---:|
+
+The cliff between the cold and warm rows is the UCS-to-UTF-8 encode,
+paid once per call because rurex never writes CPython's cache; the
+`bytes` row is the same characters already encoded, so it pays nothing.
+`re` matches the UCS buffer directly, which is why its two rows are flat
+and why the rurex ratio collapses on the cold rows.
+
+---
+
+## Test 19 — Encoding regime: sub, group reference, no match
+
+One document of 1024 K characters, rendered in each storage kind, with
+CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8
+`bytes`; word and match counts agree across the scripts within 2%.
+Variable: the encoding regime. This row is the general `sub` path with
+no match: the template is expanded zero times. `re` matches the UCS
+buffer directly and pays nothing, so its cold and warm columns are the
+control: they must agree.
+
+**Pattern**
+
+```python
+r"(\w+)@"
+```
+
+**Replacement**
+
+```python
+r"\1 at"
+```
+
+**Method:** `.sub(repl, text)` — every match replaced, one result string.
+
+**Data example** (UCS-2 regime, 400 characters)
+
+```
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет мир данные здесь и
+привет …
+```
+
+| Regime | `re` | rurex | Speedup |
+|---|---:|---:|---:|
+
+With nothing to return, the row isolates the scan plus, on the cold
+rows, the encode: the cold-to-warm gap is that encode and nothing else.
+The `bytes` row shows the same scan without it, and `re`'s flat columns
+confirm that the cache manipulation did not change what the engines were
+asked to do.
 
 ---
 
