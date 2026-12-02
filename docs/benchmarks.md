@@ -69,7 +69,9 @@ Rust engine it embeds, across 44 curated tasks.
   rurex's per-match Python-object construction is included — that is
   the honest number a user experiences.
 - **Timing protocol.** `timeit`-style auto-calibrated iteration counts
-  (≥ 0.2 s of work per measurement), median of 3 repeats. The
+  (≥ 0.2 s of work per measurement), median of 3 repeats, in one
+  complete run (see `dev.md`; the real-world pages use the median of
+  three runs). The
   pathological test is single-shot under a 2 s timeout guard on `re`,
   because its runtime explodes.
 - **Release build.** All rurex numbers use `maturin develop

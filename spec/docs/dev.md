@@ -140,8 +140,9 @@ floor. The runner alternates order, reports the median paired ratio and
 a bootstrap confidence interval, and uses the same affinity/warm-up
 protocol as the benchmark.
 
-Published benchmark rows are the median of three complete runs. Run the
-benchmark three times, copy each result file, then merge them:
+The real-world pages (`telegram-benchmark.md`,
+`homepage-benchmark.md`) publish the median of three complete runs. Run
+the benchmark three times, copy each result file, then merge them:
 
     python benchmarks/telegram.py && cp benchmarks/telegram_results.json run1.json
     python benchmarks/telegram.py && cp benchmarks/telegram_results.json run2.json
@@ -151,6 +152,12 @@ benchmark three times, copy each result file, then merge them:
 
 Use `benchmarks/frontend_html.py` and `frontend_html_results.json` for
 the homepage benchmark.
+
+`docs/benchmarks.md` (Tests 1-19, `benchmarks/run.py`) publishes **one**
+complete run: every point there is already the median of three repeats
+of the timed loop, and `benchmarks/merge_runs.py` has no mode for
+`results.json`'s nested format, so a republication is one `run.py`
+execution followed by `bench_tables.py` and `make_charts.py`.
 
 Third-party comparison: `make bench-rebar` (or
 `python benchmarks/rebar_run.py`) measures rurex next to `python/re` and

@@ -61,14 +61,15 @@
 
 ### Future-task notes
 
-- [open] `benchmarks/merge_runs.py` merges the real-world suites' flat
+- [acted] `benchmarks/merge_runs.py` merges the real-world suites' flat
   `points` format only; `run.py`'s nested `{tests: [{sweeps: [...]}]}`
   has no merge path, and `benchmarks/results.json` carries no
   merge provenance, so the nine published tables have always come from
-  a single run. `dev.md` says published rows are the median of three
-  complete runs, which is true of the Telegram and HTML pages and not of
-  this one. Either add a merge mode for the nested format or say which
-  rule applies to which page.
+  a single run. Settled by documenting it instead of adding a merge
+  mode: `dev.md` now says the real-world pages publish the median of
+  three runs while `docs/benchmarks.md` publishes one run with
+  median-of-three repeats, and the page's Timing protocol says the
+  same.
 - [open] The nine older tests still measure only compact ASCII `str`,
   deliberately: multiplying them by eight would bury the threaded
   tests' worker sweep under the encode and multiply the publication
