@@ -40,6 +40,13 @@ HERE = pathlib.Path(__file__).parent
 REPEATS = 3
 PATHO_TIMEOUT_S = 2.0
 
+# A cold encoding-regime row must not speed up across its repeats; a
+# warm row is expected to be far faster than the cold row it pairs with.
+COLD_DRIFT_MIN = 0.85
+WARM_SLOWER_MAX = 1.10
+RE_CONTROL_TOLERANCE = 0.25
+WARMER_PROBE_CHARS = 100_000
+
 
 def time_per_call(op, quick=False):
     timer = timeit.Timer(op)
@@ -47,6 +54,71 @@ def time_per_call(op, quick=False):
     repeats = 2 if quick else REPEATS
     times = [t / number for t in timer.repeat(repeat=repeats, number=number)]
     return statistics.median(times)
+
+
+def time_per_call_checked(op, quick=False):
+    """Per-call median plus the first-to-last repeat ratio.
+
+    A cold-row measurement must not warm CPython's UTF-8 cache while it
+    runs: rurex never writes that cache, so a ratio far below 1 means
+    something else did, and the row no longer measures what it claims
+    (ADR-0025).
+    """
+    timer = timeit.Timer(op)
+    number, _ = timer.autorange()
+    repeats = 2 if quick else REPEATS
+    times = [t / number for t in timer.repeat(repeat=repeats, number=number)]
+    drift = times[-1] / times[0] if times[0] > 0 else 1.0
+    return statistics.median(times), drift
+
+
+_warmer_checked = False
+
+
+def check_warmer():
+    """Prove the warmer works once, before any warm row is trusted.
+
+    A per-row "warm is faster than cold" rule cannot distinguish a
+    broken warmer from an operation that is simply expensive on its own
+    (a split that returns 40 000 parts hides a 0.5 ms encode), so the
+    mechanism is verified once on a probe where the encode dominates.
+    """
+    global _warmer_checked
+    if _warmer_checked:
+        return
+    probe = "привет мир данные здесь и\n" * (
+        WARMER_PROBE_CHARS // len("привет мир данные здесь и\n")
+    )
+    rx = rurex.compile(r"\S+")
+
+    def best():
+        t0 = time.perf_counter()
+        for _ in range(5):
+            rx.search(probe)
+        return (time.perf_counter() - t0) / 5
+
+    cold = best()
+    warm_utf8(probe)
+    warm = best()
+    if not warm < cold * 0.5:
+        raise SystemExit(
+            f"warmer self-check failed: cold {fmt(cold)}, warm {fmt(warm)}"
+        )
+    print(f"    warmer self-check: {fmt(cold)} cold, {fmt(warm)} warm")
+    _warmer_checked = True
+
+
+def warm_utf8(obj):
+    """Fill CPython's per-string UTF-8 cache.
+
+    Only `PyUnicode_AsUTF8` fills it, and rurex reaches that through
+    `extract::<&str>` in `FindIter`, so one step of a `finditer` is
+    enough. It runs outside the timed region and is documented in
+    ADR-0025; the `re` columns are the control that it worked, because
+    `re` never encodes and must not change between the cold and warm
+    rows.
+    """
+    next(iter(rurex.compile("(?s).").finditer(obj)), None)
 
 
 def threaded_pile_point(pattern, text, nthreads, pile):
@@ -116,9 +188,20 @@ def guarded_once(op, timeout_s):
 
 
 def measure_point(op_name, pattern, text, quick, value=None, pile=8000,
-                  threads=None):
+                  threads=None, repl=None, regime=None):
+    # The `bytes` regime feeds UTF-8 bytes, so its pattern and template
+    # must be bytes too; every other regime is a `str`.
+    if isinstance(text, bytes):
+        pattern = pattern.encode() if isinstance(pattern, str) else pattern
+        if isinstance(repl, str):
+            repl = repl.encode()
     re_rx = stdre.compile(pattern)
     rurex_rx = rurex.compile(pattern)
+
+    # A warm row is warm before the timer starts; a cold row must stay
+    # cold, which is asserted from the repeat ratio below.
+    if regime is not None and regime.endswith("-warm"):
+        warm_utf8(text)
 
     if op_name == "threaded_search":
         nthreads = threads if threads is not None else value
@@ -147,6 +230,14 @@ def measure_point(op_name, pattern, text, quick, value=None, pile=8000,
     elif op_name == "findall":
         op_re = lambda: re_rx.findall(text)
         op_ru = lambda: rurex_rx.findall(text)
+    elif op_name == "split":
+        op_re = lambda: re_rx.split(text)
+        op_ru = lambda: rurex_rx.split(text)
+    elif op_name == "sub":
+        if repl is None:
+            raise ValueError("op 'sub' needs a repl")
+        op_re = lambda: re_rx.sub(repl, text)
+        op_ru = lambda: rurex_rx.sub(repl, text)
     elif op_name == "guarded_search":
         # re explodes: single shot under a timeout guard.
         re_s = guarded_once(lambda: re_rx.search(text), PATHO_TIMEOUT_S)
@@ -155,30 +246,88 @@ def measure_point(op_name, pattern, text, quick, value=None, pile=8000,
     else:
         raise ValueError(op_name)
 
-    return time_per_call(op_re, quick), time_per_call(op_ru, quick)
+    if regime is None:
+        return time_per_call(op_re, quick), time_per_call(op_ru, quick)
+    re_s, re_drift = time_per_call_checked(op_re, quick)
+    ru_s, ru_drift = time_per_call_checked(op_ru, quick)
+    if not regime.endswith("-warm"):
+        for who, drift in (("re", re_drift), ("rurex", ru_drift)):
+            if drift < COLD_DRIFT_MIN:
+                raise SystemExit(
+                    f"cold row {regime} warmed up under {who}: last repeat "
+                    f"is {drift:.2f} of the first; the row would not "
+                    "measure the transcode"
+                )
+    return re_s, ru_s
+
+
+def check_regimes(points, name):
+    """Validate the cache manipulation of one regime sweep.
+
+    rurex's warm row must be clearly faster than its cold row (that is
+    the transcode), and `re`'s two rows must agree: `re` matches the UCS
+    buffer directly, so it never encodes, and a difference means the
+    harness warmed the object wrongly, not that rurex changed. See
+    ADR-0025.
+    """
+    by = {p["value"]: p for p in points}
+    for kind in ("latin1", "ucs2", "ucs4"):
+        cold, warm = by.get(f"{kind}-cold"), by.get(f"{kind}-warm")
+        if not cold or not warm:
+            continue
+        c, w = cold["rurex_s"], warm["rurex_s"]
+        if c and w and w > c * WARM_SLOWER_MAX:
+            raise SystemExit(
+                f"{name}: {kind} warm row ({fmt(w)}) is slower than its "
+                f"cold row ({fmt(c)}); a warm row cannot cost more than "
+                "a cold one"
+            )
+        c, w = cold["re_s"], warm["re_s"]
+        if not c or not w or min(c, w) < 5e-6:
+            continue  # too small to be a control
+        if abs(w - c) > RE_CONTROL_TOLERANCE * max(c, w):
+            raise SystemExit(
+                f"{name}: re's {kind} rows differ between cold "
+                f"({fmt(c)}) and warm ({fmt(w)}); re never encodes, so "
+                "the cache manipulation is wrong"
+            )
 
 
 def run_test(test, quick):
+    regime_axis = bool(test.get("regime_axis"))
     result = {
         "name": test["name"],
         "title": test["title"],
         "description": test["description"],
         "pattern": test["pattern"],
+        "repl": test.get("repl"),
+        "regime_axis": regime_axis,
         "data_example": test["data_example"],
         "op": test["op"],
         "sweeps": [],
     }
+    if regime_axis:
+        check_warmer()
     for sweep in test["sweeps"]:
         points = []
         for value in sweep["values"]:
             text = sweep["make"](value)
+            regime = value if regime_axis else None
             re_s, ru_s = measure_point(
                 test["op"], test["pattern"], text, quick,
                 value=value, pile=test.get("pile", 8000),
-                threads=test.get("threads"),
+                threads=test.get("threads"), repl=test.get("repl"),
+                regime=regime,
             )
             points.append(
-                {"value": value, "re_s": re_s, "rurex_s": ru_s}
+                {
+                    "value": value,
+                    "re_s": re_s,
+                    "rurex_s": ru_s,
+                    "regime": regime,
+                    "chars": len(text) if isinstance(text, str) else None,
+                    "bytes": len(text) if isinstance(text, bytes) else None,
+                }
             )
             re_txt = fmt(re_s) if re_s is not None else ">= 2s (timeout)"
             print(
@@ -198,6 +347,8 @@ def run_test(test, quick):
                     f"    {sweep['param']}={value:<8} re {'-':>10}   "
                     f"rurex {fmt(ru_s):>10}"
                 )
+        if regime_axis:
+            check_regimes(points, test["name"])
         points.sort(key=lambda p: p["value"])
         result["sweeps"].append(
             {

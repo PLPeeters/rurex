@@ -5,7 +5,14 @@ the title; a test op maps to one operation on a precompiled pattern:
 
 - "search":        rx.search(text)
 - "findall":       rx.findall(text)
+- "split":         rx.split(text)
+- "sub":           rx.sub(repl, text)
 - "guarded_search": single-shot, timeout-guarded (re explodes)
+- "threaded_search": a pile of searches across worker threads
+
+The encoding-regime tests (Tests 10-19) are the exception to "one
+variable": their sweep is the haystack's storage kind and, for `str`,
+the state of CPython's UTF-8 cache. See ADR-0025.
 """
 
 import random
@@ -378,3 +385,241 @@ TESTS = [
         ],
     },
 ]
+
+
+# --- encoding regimes (Tests 10-19, ADR-0025) -------------------------
+#
+# The engine matches UTF-8; a `str` haystack is only UTF-8 if it is
+# compact ASCII or CPython has already cached its encoding. Every other
+# `str` costs one UCS-to-UTF-8 encode per call, because rurex never
+# writes that cache (ADR-0012). These tests measure that cost by
+# sweeping the storage kind and the cache state at a fixed document
+# shape. `bytes` is the same characters already encoded, so it pays
+# nothing.
+
+REGIME_CHARS = 1024 * 1024
+
+REGIMES = (
+    "ascii",
+    "latin1-cold",
+    "latin1-warm",
+    "ucs2-cold",
+    "ucs2-warm",
+    "ucs4-cold",
+    "ucs4-warm",
+    "bytes",
+)
+
+# One repeated unit per script, all exactly 26 characters: five words
+# separated by single spaces and a trailing newline. Equal unit length
+# is what makes every regime hold the same number of units, words,
+# spaces and (every `MARK_EVERY`-th unit) marker tokens, so rows differ
+# only in the encoding they cost.
+_UNITS = {
+    "ascii": "the quick brown fox jumps\n",
+    "latin1": "café naïve résumé déjà vu\n",
+    "ucs2": "привет мир данные здесь и\n",
+    "ucs4": "привет мир данные здесь \U0001F600\n",
+}
+MARK_EVERY = 8
+
+
+def regime_kind(regime):
+    """Storage kind of a regime name: `ascii`, `latin1`, `ucs2`, `ucs4`."""
+    return "ucs2" if regime == "bytes" else regime.split("-")[0]
+
+
+def regime_warm(regime):
+    """True when the regime is measured with CPython's UTF-8 cache warm."""
+    return regime.endswith("-warm")
+
+
+def _unit_count(chars):
+    """Units needed for every storage kind to reach `chars`.
+
+    Counted from the shortest unit, so all kinds build the same number
+    of units and therefore carry the same number of marker tokens; the
+    tail is then cut to exactly `chars` for every kind.
+    """
+    return -(-chars // min(len(u) for u in _UNITS.values()))
+
+
+def script_text(kind, chars=REGIME_CHARS, token=None, every=MARK_EVERY):
+    """The fixed document rendered in one storage kind.
+
+    Every regime gets exactly `chars` characters, the same number of
+    units and, when `token` is given, the same number of marker tokens,
+    so rows differ only in the encoding they cost.
+    """
+    unit = _UNITS[kind]
+    marked = unit
+    if token is not None:
+        marked = token + " " + unit.split(" ", 1)[1]
+    out = []
+    for i in range(_unit_count(chars)):
+        out.append(marked if i % every == 0 else unit)
+    return "".join(out)[:chars]
+
+
+def regime_text(regime, chars=REGIME_CHARS, token=None, every=MARK_EVERY):
+    """The haystack for a regime: `str` for the text kinds, UTF-8
+    `bytes` for the `bytes` regime (the same characters as `ucs2`)."""
+    kind = regime_kind(regime)
+    text = script_text(kind, chars, token, every)
+    return text.encode("utf-8") if regime == "bytes" else text
+
+
+_ENCODING_TITLES = {
+    "search_match": "search",
+    "search_none": "search",
+    "findall_match": "findall",
+    "findall_none": "findall",
+    "split_match": "split",
+    "split_none": "split",
+    "sub_literal_match": "sub, literal template",
+    "sub_literal_none": "sub, literal template",
+    "sub_group_match": "sub, group reference",
+    "sub_group_none": "sub, group reference",
+}
+
+# (name suffix, op, pattern, repl, marker token, what the row measures)
+_ENCODING_CASES = [
+    (
+        "search_match",
+        "search",
+        r"\S+",
+        None,
+        None,
+        "a matching search: the pattern starts with a class, so no "
+        "required first byte can skip the transcode, and the first word "
+        "matches immediately",
+    ),
+    (
+        "search_none",
+        "search",
+        r"[^\s\S]",
+        None,
+        None,
+        "a search that cannot match: the class matches no code point, "
+        "so the whole haystack is scanned and nothing is returned",
+    ),
+    (
+        "findall_match",
+        "findall",
+        r"\d{3,4}",
+        None,
+        "1234",
+        "a dense extraction: one four-digit token every eight units, "
+        "so the per-match result objects are part of the measurement",
+    ),
+    (
+        "findall_none",
+        "findall",
+        r"\d{3,4}",
+        None,
+        None,
+        "the same extraction with no digits in the document: the scan "
+        "runs to the end and nothing is returned",
+    ),
+    (
+        "split_match",
+        "split",
+        r"\s+",
+        None,
+        None,
+        "a split on every run of whitespace, one part per word",
+    ),
+    (
+        "split_none",
+        "split",
+        r"[^\s\S]",
+        None,
+        None,
+        "a split that cannot match: the result is the whole document",
+    ),
+    (
+        "sub_literal_match",
+        "sub",
+        r"\s+",
+        " ",
+        None,
+        "the literal fast path (ADR-0022): one whole-scan pass and one "
+        "pre-expanded replacement",
+    ),
+    (
+        "sub_literal_none",
+        "sub",
+        r"[^\s\S]",
+        " ",
+        None,
+        "the literal path with no match: the document is copied and "
+        "nothing is replaced",
+    ),
+    (
+        "sub_group_match",
+        "sub",
+        r"(\w+)@",
+        r"\1 at",
+        "user42@host",
+        "the general `sub` path with a group reference, one match per "
+        "eight units",
+    ),
+    (
+        "sub_group_none",
+        "sub",
+        r"(\w+)@",
+        r"\1 at",
+        None,
+        "the general `sub` path with no match: the template is expanded "
+        "zero times",
+    ),
+]
+
+
+def _encoding_test(index, case):
+    suffix, op, pattern, repl, token, what = case
+    title_op = _ENCODING_TITLES[suffix]
+    outcome = "matching" if suffix.endswith("_match") else "no match"
+    return {
+        "name": f"enc_{suffix}",
+        "title": (
+            f"Test {index} — Encoding regime: {title_op}, {outcome}"
+        ),
+        "description": (
+            "One document of "
+            f"{REGIME_CHARS // 1024} K characters, rendered in each "
+            "storage kind, with CPython's UTF-8 cache cold and warm for "
+            "the `str` kinds, and as UTF-8 `bytes`; word and match "
+            "counts agree across the scripts within 2%. Variable: the "
+            f"encoding regime. This row is {what}. `re` matches the "
+            "UCS buffer directly and pays nothing, so its cold and warm "
+            "columns are the control: they must agree."
+        ),
+        "pattern": pattern,
+        "repl": repl,
+        "op": op,
+        "regime_axis": True,
+        "chart": suffix.endswith("_match"),
+        "data_example": _example(regime_text("ucs2-cold", 400, token)),
+        "sweeps": [
+            {
+                "param": "regime",
+                "unit": "",
+                "label": (
+                    "haystack storage kind and UTF-8 cache state, "
+                    f"{REGIME_CHARS // 1024} K characters"
+                ),
+                "values": list(REGIMES),
+                "make": lambda regime, token=token: regime_text(
+                    regime, token=token
+                ),
+            },
+        ],
+    }
+
+
+TESTS.extend(
+    _encoding_test(index, case)
+    for index, case in enumerate(_ENCODING_CASES, start=10)
+)
+

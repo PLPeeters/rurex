@@ -1,0 +1,127 @@
+"""Unit tests for the benchmark harness's encoding-regime axis (ADR-0025).
+
+`benchmarks/run.py` and `benchmarks/suite.py` publish numbers, so a
+mistake in the regime construction silently produces a wrong page. These
+tests cover the pure parts: what each regime builds, that the storage
+kinds are the ones the page claims, that rows differ only in encoding,
+and that the regime list and the tests agree.
+"""
+
+import pathlib
+import sys
+
+import pytest
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "benchmarks"))
+
+import suite  # noqa: E402
+
+
+def storage_kind(text):
+    """The PEP 393 storage kind a `str` gets, from its widest code point."""
+    top = max(map(ord, text))
+    if top < 0x80:
+        return "ascii"
+    if top < 0x100:
+        return "latin1"
+    if top < 0x10000:
+        return "ucs2"
+    return "ucs4"
+
+
+def test_regime_list_covers_every_storage_and_both_cache_states():
+    assert suite.REGIMES == (
+        "ascii",
+        "latin1-cold",
+        "latin1-warm",
+        "ucs2-cold",
+        "ucs2-warm",
+        "ucs4-cold",
+        "ucs4-warm",
+        "bytes",
+    )
+    assert len(suite.REGIMES) == 8
+    assert len(set(suite.REGIMES)) == 8
+
+
+@pytest.mark.parametrize("regime", suite.REGIMES)
+def test_regime_builds_the_storage_kind_it_names(regime):
+    text = suite.regime_text(regime)
+    if regime == "bytes":
+        assert isinstance(text, bytes)
+        # The bytes row is the UTF-8 of the UCS-2 row, so the two are
+        # comparable character for character.
+        assert text == suite.regime_text("ucs2-cold").encode()
+        return
+    assert isinstance(text, str)
+    assert storage_kind(text) == suite.regime_kind(regime)
+
+
+def test_units_have_equal_length():
+    """The construction depends on it: equal units mean equal unit
+    counts, so equal character counts, word counts and marker counts."""
+    assert len(set(map(len, suite._UNITS.values()))) == 1
+
+
+@pytest.mark.parametrize("regime", suite.REGIMES)
+def test_rows_differ_only_in_encoding(regime):
+    text = suite.regime_text(regime)
+    if regime == "bytes":
+        # The bytes row is the UTF-8 of the UCS-2 row.
+        assert text == suite.regime_text("ucs2-cold").encode()
+        return
+    assert len(text) == suite.REGIME_CHARS
+    assert storage_kind(text) == suite.regime_kind(regime)
+
+
+def test_word_and_space_counts_are_equal_within_two_percent():
+    """Match density must not depend on the script.
+
+    The marker token is longer than the word it replaces, so the number
+    of complete units that survive the tail cut can differ by a few; a
+    percent is the tolerance that keeps the row comparable.
+    """
+    kinds = ("ascii", "latin1-cold", "ucs2-cold", "ucs4-cold")
+    for measure in ("\n", " "):
+        counts = [suite.regime_text(k).count(measure) for k in kinds]
+        assert max(counts) / min(counts) < 1.02, (measure, counts)
+
+
+def test_marker_count_is_equal_within_two_percent():
+    token = "user42@host"
+    counts = {
+        regime: suite.regime_text(regime, token=token).count(token)
+        for regime in ("ascii", "latin1-cold", "ucs2-cold", "ucs4-cold")
+    }
+    values = list(counts.values())
+    assert max(values) / min(values) < 1.02, counts
+    assert min(values) > 1000
+
+
+def test_every_encoding_test_sweeps_every_regime():
+    regime_tests = [t for t in suite.TESTS if t.get("regime_axis")]
+    assert len(regime_tests) == 10
+    for test in regime_tests:
+        sweep = test["sweeps"][0]
+        assert sweep["values"] == list(suite.REGIMES)
+        assert sweep["param"] == "regime"
+        assert test["op"] in ("search", "findall", "split", "sub")
+        if test["op"] == "sub":
+            assert test["repl"] is not None
+
+
+def test_encoding_tests_are_the_tail_of_the_suite():
+    """The page's tables are positional: the new tests must be last."""
+    names = [t["name"] for t in suite.TESTS]
+    assert names[:9] == [
+        "scan_size",
+        "scan_position",
+        "extract_size",
+        "extract_density",
+        "pathological",
+        "threads_gil",
+        "threads_free",
+        "threads_pos_gil",
+        "threads_pos_free",
+    ]
+    assert all(name.startswith("enc_") for name in names[9:])

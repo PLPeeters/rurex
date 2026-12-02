@@ -38,6 +38,18 @@ SECTIONS = [
     ("threads_free", "Workers", "{v}"),
     ("threads_pos_gil", "Needle at", "{v}%"),
     ("threads_pos_free", "Needle at", "{v}%"),
+    # Tests 10-19: the encoding-regime matrix (ADR-0025). One table per
+    # operation and outcome; the sweep value is the regime name.
+    ("enc_search_match", "Regime", "{v}"),
+    ("enc_search_none", "Regime", "{v}"),
+    ("enc_findall_match", "Regime", "{v}"),
+    ("enc_findall_none", "Regime", "{v}"),
+    ("enc_split_match", "Regime", "{v}"),
+    ("enc_split_none", "Regime", "{v}"),
+    ("enc_sub_literal_match", "Regime", "{v}"),
+    ("enc_sub_literal_none", "Regime", "{v}"),
+    ("enc_sub_group_match", "Regime", "{v}"),
+    ("enc_sub_group_none", "Regime", "{v}"),
 ]
 
 

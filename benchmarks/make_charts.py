@@ -141,6 +141,10 @@ def generate_charts(data):
     IMG.mkdir(parents=True, exist_ok=True)
     written = []
     for test in data["tests"]:
+        if test.get("chart") is False:
+            # The encoding-regime tables are read row by row; ten more
+            # charts of the same shape would only add noise.
+            continue
         for sweep in test["sweeps"]:
             hints = PRESENTATION.get((test["name"], sweep["param"]), {})
             name = f"bench_{test['name']}_{sweep['param']}.png"
