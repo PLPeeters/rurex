@@ -157,11 +157,11 @@ amet node lazy fox alpha the the-needle-string …
 
 | Size | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 64 KB | 54.5 µs | 1.64 µs | rurex ×33.2 |
-| 256 KB | 240 µs | 5.70 µs | rurex ×42.2 |
-| 1024 KB | 978 µs | 24.2 µs | rurex ×40.5 |
-| 4096 KB | 4.00 ms | 106 µs | rurex ×37.8 |
-| 16384 KB | 15.9 ms | 444 µs | rurex ×35.9 |
+| 64 KB | 54.9 µs | 1.65 µs | rurex ×33.3 |
+| 256 KB | 241 µs | 5.76 µs | rurex ×41.8 |
+| 1024 KB | 979 µs | 30.3 µs | rurex ×32.3 |
+| 4096 KB | 3.99 ms | 122 µs | rurex ×32.6 |
+| 16384 KB | 15.9 ms | 512 µs | rurex ×31.1 |
 
 Both engines scale linearly; rurex' constant is more than an order of
 magnitude smaller. The advantage eases at 16 MB (×36) as scanning
@@ -195,11 +195,11 @@ from the first bytes (0%) to the very end (100%). Position 0% favors
 
 | Needle at | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 0% | 67.2 ns | 128 ns | `re` ×1.9 |
-| 25% | 1.97 ms | 51.8 µs | rurex ×38.0 |
-| 50% | 3.96 ms | 104 µs | rurex ×37.9 |
-| 75% | 6.00 ms | 157 µs | rurex ×38.2 |
-| 100% | 7.96 ms | 209 µs | rurex ×38.0 |
+| 0% | 66.9 ns | 128 ns | `re` ×1.9 |
+| 25% | 1.97 ms | 62.4 µs | rurex ×31.6 |
+| 50% | 3.99 ms | 123 µs | rurex ×32.5 |
+| 75% | 5.93 ms | 184 µs | rurex ×32.2 |
+| 100% | 7.94 ms | 246 µs | rurex ×32.3 |
 
 The closest point of the race is a needle in the very first bytes:
 `re`'s fast path answers in 67 ns and rurex in 128 ns — both well
@@ -238,10 +238,10 @@ alpha word value value node al …
 
 | Size | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 64 KB | 588 µs | 324 µs | rurex ×1.8 |
-| 256 KB | 2.51 ms | 1.31 ms | rurex ×1.9 |
-| 1024 KB | 11.0 ms | 5.83 ms | rurex ×1.9 |
-| 4096 KB | 44.7 ms | 24.8 ms | rurex ×1.8 |
+| 64 KB | 636 µs | 322 µs | rurex ×2.0 |
+| 256 KB | 2.47 ms | 1.31 ms | rurex ×1.9 |
+| 1024 KB | 10.6 ms | 5.85 ms | rurex ×1.8 |
+| 4096 KB | 43.3 ms | 24.7 ms | rurex ×1.8 |
 
 At this density rurex is steadily ×1.8–1.9 ahead: `findall` builds only
 the returned values (strings, or one string per group) in one pass —
@@ -274,10 +274,10 @@ r"\d{3,4}"
 
 | Density | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 5 /KB | 7.09 ms | 1.60 ms | rurex ×4.4 |
-| 20 /KB | 7.78 ms | 2.42 ms | rurex ×3.2 |
-| 80 /KB | 10.5 ms | 5.95 ms | rurex ×1.8 |
-| 160 /KB | 13.3 ms | 9.75 ms | rurex ×1.4 |
+| 5 /KB | 7.15 ms | 1.61 ms | rurex ×4.4 |
+| 20 /KB | 7.82 ms | 2.40 ms | rurex ×3.3 |
+| 80 /KB | 10.6 ms | 5.91 ms | rurex ×1.8 |
+| 160 /KB | 13.3 ms | 9.85 ms | rurex ×1.3 |
 
 With sparse matches, scanning dominates and rurex is up to 4.4×
 faster; as matches multiply, the per-match cost of building the
@@ -315,17 +315,17 @@ xxxxxxxxxxxxxxxxxxxxxxxx    (n = 24 of the sweep; no y — nothing matches)
 
 | n | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 8 | 13.1 µs | 66.6 ns | rurex ×197 |
-| 10 | 35.3 µs | 68.9 ns | rurex ×513 |
-| 12 | 131 µs | 67.2 ns | rurex ×1,941 |
-| 14 | 481 µs | 69.9 ns | rurex ×6,879 |
-| 16 | 1.92 ms | 75.5 ns | rurex ×25,406 |
-| 18 | 7.63 ms | 78.6 ns | rurex ×97,033 |
-| 20 | 30.5 ms | 79.9 ns | rurex ×381,425 |
-| 22 | 123 ms | 83.4 ns | rurex ×1,469,949 |
-| 24 | 490 ms | 85.7 ns | rurex ×5,722,175 |
-| 26 | 1.95 s | 88.1 ns | rurex ×22,141,114 |
-| 28 | *≥ 2 s — still running at the timeout* | 89.9 ns | — |
+| 8 | 13.1 µs | 75.8 ns | rurex ×173 |
+| 10 | 37.8 µs | 78.3 ns | rurex ×483 |
+| 12 | 123 µs | 75.6 ns | rurex ×1,627 |
+| 14 | 495 µs | 78.3 ns | rurex ×6,320 |
+| 16 | 1.88 ms | 77.8 ns | rurex ×24,147 |
+| 18 | 7.87 ms | 80.3 ns | rurex ×98,086 |
+| 20 | 31.5 ms | 82.2 ns | rurex ×383,958 |
+| 22 | 122 ms | 83.8 ns | rurex ×1,461,294 |
+| 24 | 489 ms | 86.8 ns | rurex ×5,628,831 |
+| 26 | 1.97 s | 90.1 ns | rurex ×21,824,125 |
+| 28 | *≥ 2 s — still running at the timeout* | 92.0 ns | — |
 
 Extrapolating `re`'s doubling curve, n=40 would take longer than the
 age of the universe. rurex answers every input in at most 100 ns
@@ -353,10 +353,10 @@ Y is the wall-clock for the whole pile.
 
 | Workers | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 1 | 7.85 s | 194 ms | rurex ×40.5 |
-| 2 | 8.07 s | 126 ms | rurex ×64.0 |
-| 4 | 8.06 s | 67.0 ms | rurex ×120 |
-| 8 | 8.11 s | 39.8 ms | rurex ×204 |
+| 1 | 7.88 s | 198 ms | rurex ×39.9 |
+| 2 | 8.08 s | 104 ms | rurex ×77.8 |
+| 4 | 8.08 s | 63.4 ms | rurex ×128 |
+| 8 | 8.10 s | 45.1 ms | rurex ×180 |
 
 `re` never buys throughput from threads on GIL Python: its pile is
 flat at 7.9–8.1 s at every worker count, because the GIL serializes
@@ -388,10 +388,10 @@ Y is the wall-clock for the whole pile.
 
 | Workers | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 1 | 8.07 s | 191 ms | rurex ×42.3 |
-| 2 | 4.08 s | 99.6 ms | rurex ×41.0 |
-| 4 | 2.07 s | 62.7 ms | rurex ×33.1 |
-| 8 | 1.11 s | 39.9 ms | rurex ×27.9 |
+| 1 | 8.06 s | 192 ms | rurex ×42.0 |
+| 2 | 4.09 s | 97.1 ms | rurex ×42.2 |
+| 4 | 2.11 s | 58.3 ms | rurex ×36.3 |
+| 8 | 1.10 s | 45.4 ms | rurex ×24.3 |
 
 Without the GIL both engines scale: `re` chews the pile 7.3× faster
 at 8 workers than at 1, rurex 4.1× (the four pinned cores are the
@@ -426,10 +426,10 @@ Y is the wall-clock for the whole pile.
 
 | Needle at | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 25% | 2.03 s | 19.7 ms | rurex ×103 |
-| 50% | 4.03 s | 28.9 ms | rurex ×139 |
-| 75% | 6.07 s | 46.6 ms | rurex ×130 |
-| 100% | 8.05 s | 58.5 ms | rurex ×138 |
+| 25% | 2.02 s | 19.6 ms | rurex ×103 |
+| 50% | 4.05 s | 39.7 ms | rurex ×102 |
+| 75% | 6.05 s | 55.8 ms | rurex ×108 |
+| 100% | 8.02 s | 79.4 ms | rurex ×101 |
 
 `re`'s wall equals its serialized per-op cost — Test 2's column ×
 1000 plus a few percent of contention: the GIL serializes every
@@ -463,10 +463,10 @@ Y is the wall-clock for the whole pile.
 
 | Needle at | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 25% | 523 ms | 19.7 ms | rurex ×26.6 |
-| 50% | 1.07 s | 29.8 ms | rurex ×35.9 |
-| 75% | 1.62 s | 52.9 ms | rurex ×30.7 |
-| 100% | 2.09 s | 64.6 ms | rurex ×32.3 |
+| 25% | 529 ms | 19.6 ms | rurex ×27.0 |
+| 50% | 1.05 s | 33.4 ms | rurex ×31.4 |
+| 75% | 1.61 s | 53.5 ms | rurex ×30.2 |
+| 100% | 2.18 s | 62.8 ms | rurex ×34.6 |
 
 Without the GIL both engines turn the four workers into throughput at
 every position — 1000 searches over 8 MB finish in 65 ms for rurex
@@ -513,12 +513,20 @@ r"\S+"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
+| ascii | 114 ns | 170 ns | `re` ×1.5 |
+| bytes | 128 ns | 198 ns | `re` ×1.5 |
+| latin1-cold | 126 ns | 242 µs | `re` ×1,917 |
+| latin1-warm | 119 ns | 188 ns | `re` ×1.6 |
+| ucs2-cold | 164 ns | 364 µs | `re` ×2,225 |
+| ucs2-warm | 166 ns | 214 ns | `re` ×1.3 |
+| ucs4-cold | 165 ns | 607 µs | `re` ×3,672 |
+| ucs4-warm | 167 ns | 213 ns | `re` ×1.3 |
 
-The cliff between the cold and warm rows is the UCS-to-UTF-8 encode,
-paid once per call because rurex never writes CPython's cache; the
-`bytes` row is the same characters already encoded, so it pays nothing.
-`re` matches the UCS buffer directly, which is why its two rows are flat
-and why the rurex ratio collapses on the cold rows.
+The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
+once per call because rurex never writes CPython's cache; how visible it
+is depends on how much work the operation does besides it. The `bytes`
+row is the same characters already encoded, so it pays nothing. `re`
+matches the UCS buffer directly, which is why its two rows are flat.
 
 ---
 
@@ -552,6 +560,14 @@ r"[^\s\S]"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
+| ascii | 4.39 ms | 1.32 ms | rurex ×3.3 |
+| bytes | 6.56 ms | 2.42 ms | rurex ×2.7 |
+| latin1-cold | 5.30 ms | 1.87 ms | rurex ×2.8 |
+| latin1-warm | 5.30 ms | 1.62 ms | rurex ×3.3 |
+| ucs2-cold | 8.60 ms | 2.78 ms | rurex ×3.1 |
+| ucs2-warm | 8.61 ms | 2.42 ms | rurex ×3.6 |
+| ucs4-cold | 8.31 ms | 3.13 ms | rurex ×2.7 |
+| ucs4-warm | 8.31 ms | 2.52 ms | rurex ×3.3 |
 
 With nothing to return, the row isolates the scan plus, on the cold
 rows, the encode: the cold-to-warm gap is that encode and nothing else.
@@ -593,12 +609,20 @@ r"\d{3,4}"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
+| ascii | 7.17 ms | 1.58 ms | rurex ×4.5 |
+| bytes | 13.5 ms | 349 µs | rurex ×38.5 |
+| latin1-cold | 7.19 ms | 2.10 ms | rurex ×3.4 |
+| latin1-warm | 7.23 ms | 1.85 ms | rurex ×3.9 |
+| ucs2-cold | 8.68 ms | 2.90 ms | rurex ×3.0 |
+| ucs2-warm | 8.72 ms | 2.54 ms | rurex ×3.4 |
+| ucs4-cold | 8.99 ms | 3.26 ms | rurex ×2.8 |
+| ucs4-warm | 8.62 ms | 2.65 ms | rurex ×3.3 |
 
-The cliff between the cold and warm rows is the UCS-to-UTF-8 encode,
-paid once per call because rurex never writes CPython's cache; the
-`bytes` row is the same characters already encoded, so it pays nothing.
-`re` matches the UCS buffer directly, which is why its two rows are flat
-and why the rurex ratio collapses on the cold rows.
+The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
+once per call because rurex never writes CPython's cache; how visible it
+is depends on how much work the operation does besides it. The `bytes`
+row is the same characters already encoded, so it pays nothing. `re`
+matches the UCS buffer directly, which is why its two rows are flat.
 
 ---
 
@@ -632,6 +656,14 @@ r"\d{3,4}"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
+| ascii | 6.72 ms | 1.32 ms | rurex ×5.1 |
+| bytes | 13.5 ms | 42.1 µs | rurex ×321 |
+| latin1-cold | 6.68 ms | 1.87 ms | rurex ×3.6 |
+| latin1-warm | 6.61 ms | 1.62 ms | rurex ×4.1 |
+| ucs2-cold | 8.03 ms | 2.77 ms | rurex ×2.9 |
+| ucs2-warm | 7.99 ms | 2.42 ms | rurex ×3.3 |
+| ucs4-cold | 8.63 ms | 3.01 ms | rurex ×2.9 |
+| ucs4-warm | 8.44 ms | 2.52 ms | rurex ×3.4 |
 
 With nothing to return, the row isolates the scan plus, on the cold
 rows, the encode: the cold-to-warm gap is that encode and nothing else.
@@ -673,12 +705,20 @@ r"\s+"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
+| ascii | 17.5 ms | 14.7 ms | rurex ×1.2 |
+| bytes | 24.0 ms | 14.0 ms | rurex ×1.7 |
+| latin1-cold | 21.2 ms | 19.2 ms | rurex ×1.1 |
+| latin1-warm | 21.3 ms | 18.9 ms | rurex ×1.1 |
+| ucs2-cold | 24.2 ms | 22.6 ms | rurex ×1.1 |
+| ucs2-warm | 24.0 ms | 21.8 ms | rurex ×1.1 |
+| ucs4-cold | 25.6 ms | 23.9 ms | rurex ×1.1 |
+| ucs4-warm | 24.1 ms | 23.0 ms | rurex ×1.0 |
 
-The cliff between the cold and warm rows is the UCS-to-UTF-8 encode,
-paid once per call because rurex never writes CPython's cache; the
-`bytes` row is the same characters already encoded, so it pays nothing.
-`re` matches the UCS buffer directly, which is why its two rows are flat
-and why the rurex ratio collapses on the cold rows.
+The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
+once per call because rurex never writes CPython's cache; how visible it
+is depends on how much work the operation does besides it. The `bytes`
+row is the same characters already encoded, so it pays nothing. `re`
+matches the UCS buffer directly, which is why its two rows are flat.
 
 ---
 
@@ -712,6 +752,14 @@ r"[^\s\S]"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
+| ascii | 4.34 ms | 1.35 ms | rurex ×3.2 |
+| bytes | 6.55 ms | 2.46 ms | rurex ×2.7 |
+| latin1-cold | 5.17 ms | 2.44 ms | rurex ×2.1 |
+| latin1-warm | 5.33 ms | 2.20 ms | rurex ×2.4 |
+| ucs2-cold | 8.59 ms | 4.01 ms | rurex ×2.1 |
+| ucs2-warm | 8.60 ms | 3.66 ms | rurex ×2.3 |
+| ucs4-cold | 8.28 ms | 4.24 ms | rurex ×2.0 |
+| ucs4-warm | 8.32 ms | 3.65 ms | rurex ×2.3 |
 
 With nothing to return, the row isolates the scan plus, on the cold
 rows, the encode: the cold-to-warm gap is that encode and nothing else.
@@ -759,12 +807,20 @@ r"\s+"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
+| ascii | 21.7 ms | 6.82 ms | rurex ×3.2 |
+| bytes | 31.7 ms | 7.09 ms | rurex ×4.5 |
+| latin1-cold | 23.7 ms | 7.12 ms | rurex ×3.3 |
+| latin1-warm | 21.8 ms | 6.89 ms | rurex ×3.2 |
+| ucs2-cold | 25.4 ms | 8.64 ms | rurex ×2.9 |
+| ucs2-warm | 27.7 ms | 8.27 ms | rurex ×3.3 |
+| ucs4-cold | 29.1 ms | 8.91 ms | rurex ×3.3 |
+| ucs4-warm | 28.7 ms | 8.31 ms | rurex ×3.4 |
 
-The cliff between the cold and warm rows is the UCS-to-UTF-8 encode,
-paid once per call because rurex never writes CPython's cache; the
-`bytes` row is the same characters already encoded, so it pays nothing.
-`re` matches the UCS buffer directly, which is why its two rows are flat
-and why the rurex ratio collapses on the cold rows.
+The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
+once per call because rurex never writes CPython's cache; how visible it
+is depends on how much work the operation does besides it. The `bytes`
+row is the same characters already encoded, so it pays nothing. `re`
+matches the UCS buffer directly, which is why its two rows are flat.
 
 ---
 
@@ -804,6 +860,14 @@ r"[^\s\S]"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
+| ascii | 4.36 ms | 1.39 ms | rurex ×3.2 |
+| bytes | 6.53 ms | 2.53 ms | rurex ×2.6 |
+| latin1-cold | 5.24 ms | 2.47 ms | rurex ×2.1 |
+| latin1-warm | 5.30 ms | 2.23 ms | rurex ×2.4 |
+| ucs2-cold | 8.56 ms | 4.09 ms | rurex ×2.1 |
+| ucs2-warm | 8.56 ms | 3.71 ms | rurex ×2.3 |
+| ucs4-cold | 8.25 ms | 4.29 ms | rurex ×1.9 |
+| ucs4-warm | 8.29 ms | 3.68 ms | rurex ×2.3 |
 
 With nothing to return, the row isolates the scan plus, on the cold
 rows, the encode: the cold-to-warm gap is that encode and nothing else.
@@ -851,12 +915,20 @@ user42@host мир данные здесь и
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
+| ascii | 34.6 ms | 463 µs | rurex ×74.6 |
+| bytes | 16.5 ms | 547 µs | rurex ×30.2 |
+| latin1-cold | 35.7 ms | 1.23 ms | rurex ×29.0 |
+| latin1-warm | 35.8 ms | 1.01 ms | rurex ×35.6 |
+| ucs2-cold | 39.9 ms | 1.95 ms | rurex ×20.4 |
+| ucs2-warm | 39.9 ms | 1.55 ms | rurex ×25.7 |
+| ucs4-cold | 40.2 ms | 2.04 ms | rurex ×19.7 |
+| ucs4-warm | 40.2 ms | 1.53 ms | rurex ×26.3 |
 
-The cliff between the cold and warm rows is the UCS-to-UTF-8 encode,
-paid once per call because rurex never writes CPython's cache; the
-`bytes` row is the same characters already encoded, so it pays nothing.
-`re` matches the UCS buffer directly, which is why its two rows are flat
-and why the rurex ratio collapses on the cold rows.
+The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
+once per call because rurex never writes CPython's cache; how visible it
+is depends on how much work the operation does besides it. The `bytes`
+row is the same characters already encoded, so it pays nothing. `re`
+matches the UCS buffer directly, which is why its two rows are flat.
 
 ---
 
@@ -896,6 +968,14 @@ r"\1 at"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
+| ascii | 35.0 ms | 82.4 µs | rurex ×424 |
+| bytes | 15.4 ms | 147 µs | rurex ×105 |
+| latin1-cold | 36.0 ms | 866 µs | rurex ×41.6 |
+| latin1-warm | 35.8 ms | 628 µs | rurex ×57.0 |
+| ucs2-cold | 41.1 ms | 1.72 ms | rurex ×23.9 |
+| ucs2-warm | 41.0 ms | 1.34 ms | rurex ×30.6 |
+| ucs4-cold | 40.6 ms | 1.70 ms | rurex ×23.9 |
+| ucs4-warm | 41.3 ms | 1.21 ms | rurex ×34.1 |
 
 With nothing to return, the row isolates the scan plus, on the cold
 rows, the encode: the cold-to-warm gap is that encode and nothing else.

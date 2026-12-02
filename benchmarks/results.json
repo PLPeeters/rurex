@@ -6,24 +6,24 @@
     "rurex": "0.2.0",
     "rurex_extension": {
       "python": "3.13.5",
-      "executable": "/home/web/web/benchmark/rurex/.venv/bin/python",
+      "executable": "/home/web/web/benchmark/bench-enc/.venv/bin/python",
       "gil_enabled": true,
-      "path": "/home/web/web/benchmark/rurex/.venv/lib/python3.13/site-packages/rurex/rurex.cpython-313-x86_64-linux-gnu.so",
-      "size": 2372416,
-      "mtime_ns": 1792605305215376494,
-      "sha256": "71bba0619ff7332dc2228b2e1f0a2012e84c55134c8e8c574487a5d03952341b"
+      "path": "/home/web/web/benchmark/bench-enc/.venv/lib/python3.13/site-packages/rurex/rurex.cpython-313-x86_64-linux-gnu.so",
+      "size": 2398608,
+      "mtime_ns": 1796215626644475489,
+      "sha256": "e1d6ce5147b7c3e9a35f91e96dfdcb2a911c8379ced82614aa1781debd557a2d"
     },
     "timeout_s": 2.0,
     "cpus": 20,
     "free_python": "3.14.8",
     "rurex_extension_free": {
       "python": "3.14.8",
-      "executable": "/home/web/web/benchmark/rurex/.venv-t/bin/python",
+      "executable": "/home/web/web/benchmark/bench-enc/.venv-t/bin/python",
       "gil_enabled": false,
-      "path": "/home/web/web/benchmark/rurex/.venv-t/lib/python3.14t/site-packages/rurex/rurex.cpython-314t-x86_64-linux-gnu.so",
-      "size": 2368200,
-      "mtime_ns": 1792605318515318805,
-      "sha256": "c446aa4cb7e119271938ed664c44b81690e9a8b8c17756829513d3c69b4940ce"
+      "path": "/home/web/web/benchmark/bench-enc/.venv-t/lib/python3.14t/site-packages/rurex/rurex.cpython-314t-x86_64-linux-gnu.so",
+      "size": 2394520,
+      "mtime_ns": 1796215640376413998,
+      "sha256": "f920665508592cdc35a3165be952c4f74507defc87a92dceb3e140564bdd74da"
     }
   },
   "tests": [
@@ -32,6 +32,8 @@
       "title": "Test 1 \u2014 Scan: haystack size (needle at the end)",
       "description": "A plain literal search for a single needle occurring once, with the needle at the very end of the text \u2014 the worst case, the whole haystack must be scanned. Variable: haystack size from 64 KB to 16 MB. This is the classic log-grep workload: rurex scans with SIMD-accelerated prefilters, `re` steps its backtracking VM character by character.",
       "pattern": "the-needle-string",
+      "repl": null,
+      "regime_axis": false,
       "data_example": "text fox the value lorem dog dog jumps value fox line value code gamma brown delta hello quick the brown lazy \u2026",
       "op": "search",
       "sweeps": [
@@ -42,28 +44,43 @@
           "points": [
             {
               "value": 64,
-              "re_s": 5.446201656013727e-05,
-              "rurex_s": 1.6427144687622785e-06
+              "re_s": 5.4860373586416244e-05,
+              "rurex_s": 1.6474097175523638e-06,
+              "regime": null,
+              "chars": 65535,
+              "bytes": null
             },
             {
               "value": 256,
-              "re_s": 0.0002403226881287992,
-              "rurex_s": 5.701416218653321e-06
+              "re_s": 0.00024054746329784394,
+              "rurex_s": 5.7589144445955755e-06,
+              "regime": null,
+              "chars": 262143,
+              "bytes": null
             },
             {
               "value": 1024,
-              "re_s": 0.0009784120740368963,
-              "rurex_s": 2.4180766707286237e-05
+              "re_s": 0.0009793374091386796,
+              "rurex_s": 3.0303956102579833e-05,
+              "regime": null,
+              "chars": 1048575,
+              "bytes": null
             },
             {
               "value": 4096,
-              "re_s": 0.00399509010836482,
-              "rurex_s": 0.00010579338809475303
+              "re_s": 0.003987891273573041,
+              "rurex_s": 0.00012244423339143395,
+              "regime": null,
+              "chars": 4194303,
+              "bytes": null
             },
             {
               "value": 16384,
-              "re_s": 0.015945672057569027,
-              "rurex_s": 0.0004444018257781863
+              "re_s": 0.01593164405785501,
+              "rurex_s": 0.0005116628315299749,
+              "regime": null,
+              "chars": 16777215,
+              "bytes": null
             }
           ]
         }
@@ -74,6 +91,8 @@
       "title": "Test 2 \u2014 Scan: needle position (fixed 8 MB haystack)",
       "description": "The same single-needle literal search as Test 1, but the haystack is fixed at 8 MB and the variable is where in the text the needle sits, from the first bytes (0%) to the very end (100%). Position 0% favors `re`'s instant fast path; every later position is scan-bound.",
       "pattern": "the-needle-string",
+      "repl": null,
+      "regime_axis": false,
       "data_example": "data data quick brown brown sit path over value node line da \u2026 the-needle-string dog delta gamma jumps sit rust omega alpha text delta brown \u2026",
       "op": "search",
       "sweeps": [
@@ -84,28 +103,43 @@
           "points": [
             {
               "value": 0,
-              "re_s": 6.71515928581357e-08,
-              "rurex_s": 1.2768299505114554e-07
+              "re_s": 6.693447846919299e-08,
+              "rurex_s": 1.278252978809178e-07,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
             },
             {
               "value": 25,
-              "re_s": 0.0019693692307919263,
-              "rurex_s": 5.181262120604515e-05
+              "re_s": 0.0019697442324832083,
+              "rurex_s": 6.24282917007804e-05,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
             },
             {
               "value": 50,
-              "re_s": 0.00396142303943634,
-              "rurex_s": 0.0001044043586589396
+              "re_s": 0.003985445741564036,
+              "rurex_s": 0.0001226420309394598,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
             },
             {
               "value": 75,
-              "re_s": 0.006000980557873845,
-              "rurex_s": 0.00015704974834807218
+              "re_s": 0.005934055428951979,
+              "rurex_s": 0.0001841172152198851,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
             },
             {
               "value": 100,
-              "re_s": 0.007955008819699287,
-              "rurex_s": 0.0002094033118337393
+              "re_s": 0.007935354374349118,
+              "rurex_s": 0.00024572918377816676,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
             }
           ]
         }
@@ -116,6 +150,8 @@
       "title": "Test 3 \u2014 Extraction: haystack size (fixed density, 80 matches/KB)",
       "description": "Digit-run extraction (`findall`) over word filler at a fixed density of 80 matches per KB. Variable: haystack size from 64 KB to 4 MB (the match count grows with it). This is the match-dense regime, where building Python match objects \u2014 not scanning \u2014 dominates.",
       "pattern": "\\d{3,4}",
+      "repl": null,
+      "regime_axis": false,
       "data_example": "7685 6216 word 2369 beta 205 5643 value 7697 value 1424 word 9181 770 node 6309 beta 7505 7023 beta 2859 beta \u2026",
       "op": "findall",
       "sweeps": [
@@ -126,23 +162,35 @@
           "points": [
             {
               "value": 64,
-              "re_s": 0.0005883238362148404,
-              "rurex_s": 0.00032362119015306236
+              "re_s": 0.0006358077004551887,
+              "rurex_s": 0.0003223247230052948,
+              "regime": null,
+              "chars": 65536,
+              "bytes": null
             },
             {
               "value": 256,
-              "re_s": 0.00250623594969511,
-              "rurex_s": 0.0013093929900787771
+              "re_s": 0.002474039103835821,
+              "rurex_s": 0.0013079989096149802,
+              "regime": null,
+              "chars": 262144,
+              "bytes": null
             },
             {
               "value": 1024,
-              "re_s": 0.01095568360760808,
-              "rurex_s": 0.005825613755732774
+              "re_s": 0.010621205158531665,
+              "rurex_s": 0.005847721081227064,
+              "regime": null,
+              "chars": 1048576,
+              "bytes": null
             },
             {
               "value": 4096,
-              "re_s": 0.04469909993931651,
-              "rurex_s": 0.024771702568978073
+              "re_s": 0.04333848189562559,
+              "rurex_s": 0.02468793336302042,
+              "regime": null,
+              "chars": 4194304,
+              "bytes": null
             }
           ]
         }
@@ -153,6 +201,8 @@
       "title": "Test 4 \u2014 Extraction: match density (fixed 1 MB haystack)",
       "description": "The same digit-run extraction as Test 3, but the haystack is fixed at 1 MB and the variable is match density, from 5 to 160 matches per KB. This isolates the per-match cost from the scan cost and shows the crossover: sparse matches are scan-bound (rurex territory), dense matches are extraction-bound (`re` territory).",
       "pattern": "\\d{3,4}",
+      "repl": null,
+      "regime_axis": false,
       "data_example": "7685 6216 4476 2369 3149 205 5643 8337 7697 1424 5572 9181 770 6309 2875 7505 7023 2674 2859 3999 941 1917 226 \u2026",
       "op": "findall",
       "sweeps": [
@@ -163,23 +213,35 @@
           "points": [
             {
               "value": 5,
-              "re_s": 0.007093980861827731,
-              "rurex_s": 0.0016020104265771805
+              "re_s": 0.0071485904976725575,
+              "rurex_s": 0.001607258152216673,
+              "regime": null,
+              "chars": 1048576,
+              "bytes": null
             },
             {
               "value": 20,
-              "re_s": 0.00778204483911395,
-              "rurex_s": 0.0024205590784549713
+              "re_s": 0.007816272806376218,
+              "rurex_s": 0.002404201999306679,
+              "regime": null,
+              "chars": 1048576,
+              "bytes": null
             },
             {
               "value": 80,
-              "re_s": 0.010483921854756773,
-              "rurex_s": 0.00594959101639688
+              "re_s": 0.010607869131490588,
+              "rurex_s": 0.005914665013551712,
+              "regime": null,
+              "chars": 1048576,
+              "bytes": null
             },
             {
               "value": 160,
-              "re_s": 0.013264689245261252,
-              "rurex_s": 0.00974812502041459
+              "re_s": 0.013285792199894786,
+              "rurex_s": 0.009853047523647547,
+              "regime": null,
+              "chars": 1048576,
+              "bytes": null
             }
           ]
         }
@@ -190,6 +252,8 @@
       "title": "Test 5 \u2014 Pathological: catastrophic backtracking",
       "description": "The pattern `(x+x+)+y` never matches a run of x's, and for a backtracking engine the number of ways to distribute the x's across the groups grows exponentially: `re`'s time doubles with every two extra characters. A finite-automata engine cannot backtrack, so rurex' time is flat. This is a safety property (ReDoS resistance), not a speed feature.",
       "pattern": "(x+x+)+y",
+      "repl": null,
+      "regime_axis": false,
       "data_example": "xxxxxxxxxxxxxxxxxxxxxxxx  (n = 24 of the sweep; no y, so nothing matches)",
       "op": "guarded_search",
       "sweeps": [
@@ -200,58 +264,88 @@
           "points": [
             {
               "value": 8,
-              "re_s": 1.3123266398906708e-05,
-              "rurex_s": 6.664651017636061e-08
+              "re_s": 1.3141892850399017e-05,
+              "rurex_s": 7.584558855742216e-08,
+              "regime": null,
+              "chars": 8,
+              "bytes": null
             },
             {
               "value": 10,
-              "re_s": 3.533903509378433e-05,
-              "rurex_s": 6.890531266108156e-08
+              "re_s": 3.78098338842392e-05,
+              "rurex_s": 7.825672030448914e-08,
+              "regime": null,
+              "chars": 10,
+              "bytes": null
             },
             {
               "value": 12,
-              "re_s": 0.00013051507994532585,
-              "rurex_s": 6.722722901031375e-08
+              "re_s": 0.00012303702533245087,
+              "rurex_s": 7.560026682913304e-08,
+              "regime": null,
+              "chars": 12,
+              "bytes": null
             },
             {
               "value": 14,
-              "re_s": 0.00048090703785419464,
-              "rurex_s": 6.990806395187974e-08
+              "re_s": 0.0004946468397974968,
+              "rurex_s": 7.827166896313429e-08,
+              "regime": null,
+              "chars": 14,
+              "bytes": null
             },
             {
               "value": 16,
-              "re_s": 0.0019192867912352085,
-              "rurex_s": 7.5545475166291e-08
+              "re_s": 0.0018786126747727394,
+              "rurex_s": 7.779822945594787e-08,
+              "regime": null,
+              "chars": 16,
+              "bytes": null
             },
             {
               "value": 18,
-              "re_s": 0.007626703009009361,
-              "rurex_s": 7.859909078106284e-08
+              "re_s": 0.007871994748711586,
+              "rurex_s": 8.025629669427872e-08,
+              "regime": null,
+              "chars": 18,
+              "bytes": null
             },
             {
               "value": 20,
-              "re_s": 0.030470535159111023,
-              "rurex_s": 7.988595161587e-08
+              "re_s": 0.0315424520522356,
+              "rurex_s": 8.215087689459324e-08,
+              "regime": null,
+              "chars": 20,
+              "bytes": null
             },
             {
               "value": 22,
-              "re_s": 0.12265687854960561,
-              "rurex_s": 8.344295201823115e-08
+              "re_s": 0.12249903194606304,
+              "rurex_s": 8.38291447609663e-08,
+              "regime": null,
+              "chars": 22,
+              "bytes": null
             },
             {
               "value": 24,
-              "re_s": 0.4901387928985059,
-              "rurex_s": 8.565602442249656e-08
+              "re_s": 0.48852038383483887,
+              "rurex_s": 8.678896408528089e-08,
+              "regime": null,
+              "chars": 24,
+              "bytes": null
             },
             {
               "value": 26,
-              "re_s": 1.951419638004154,
-              "rurex_s": 8.813556600362062e-08
+              "re_s": 1.967135051265359,
+              "rurex_s": 9.013580307364464e-08,
+              "regime": null,
+              "chars": 26,
+              "bytes": null
             },
             {
               "value": 28,
               "re_s": null,
-              "rurex_s": 8.993807341903449e-08
+              "rurex_s": 9.197229295969009e-08
             }
           ]
         }
@@ -262,6 +356,8 @@
       "title": "Test 6 \u2014 Concurrency: threads on GIL Python",
       "description": "One fixed pile of 8000 whole-haystack searches (1 MB each, needle at the end), split across N worker threads; the chart shows wall-clock time to finish the whole pile. On GIL Python no engine spends threads on throughput: `re` serializes on the GIL (its per-op time inflates with the thread count), and rurex \u2014 far faster per op at every thread count \u2014 flattens once the GIL-held part of each call (Match construction) dominates its fast scans. Threads pay off only on free-threaded Python (Test 7).",
       "pattern": "the-needle-string",
+      "repl": null,
+      "regime_axis": false,
       "data_example": "text fox the value lorem dog dog jumps value fox line value code gamma brown delta hello quick the brown lazy \u2026",
       "op": "threaded_search",
       "sweeps": [
@@ -272,23 +368,35 @@
           "points": [
             {
               "value": 1,
-              "re_s": 7.846228482667357,
-              "rurex_s": 0.19364925334230065
+              "re_s": 7.883993168361485,
+              "rurex_s": 0.19759213831275702,
+              "regime": null,
+              "chars": 1048575,
+              "bytes": null
             },
             {
               "value": 2,
-              "re_s": 8.071098492946476,
-              "rurex_s": 0.12611463060602546
+              "re_s": 8.07759888842702,
+              "rurex_s": 0.10380232892930508,
+              "regime": null,
+              "chars": 1048575,
+              "bytes": null
             },
             {
               "value": 4,
-              "re_s": 8.059984005987644,
-              "rurex_s": 0.06702348962426186
+              "re_s": 8.082675050012767,
+              "rurex_s": 0.06338398717343807,
+              "regime": null,
+              "chars": 1048575,
+              "bytes": null
             },
             {
               "value": 8,
-              "re_s": 8.109667751938105,
-              "rurex_s": 0.039842457976192236
+              "re_s": 8.103530921973288,
+              "rurex_s": 0.04506537690758705,
+              "regime": null,
+              "chars": 1048575,
+              "bytes": null
             }
           ]
         }
@@ -299,6 +407,8 @@
       "title": "Test 8 \u2014 Concurrency: needle position on GIL Python (4 workers)",
       "description": "Test 2's scan workload as one fixed pile \u2014 1000 whole-haystack searches over the 8 MB haystack, split across 4 barrier-started workers \u2014 with the needle's position as the variable (25\u2013100% of the text). Position 0% is excluded: a ~170 ns `re` op cannot fill a thread pile (thread startup alone costs milliseconds), so that point would time the harness, not the engines. On GIL Python `re` serializes on the GIL at every position, while rurex's GIL-released scans overlap \u2014 until the GIL-held Match-construction tail and memory bandwidth (the 8 MB doc exceeds this CPU's L3) flatten its curve.",
       "pattern": "the-needle-string",
+      "repl": null,
+      "regime_axis": false,
       "data_example": "data data quick brown brown sit path over value node line da \u2026 the-needle-string dog delta gamma jumps sit rust omega alpha text delta brown \u2026",
       "op": "threaded_search",
       "sweeps": [
@@ -309,23 +419,865 @@
           "points": [
             {
               "value": 25,
-              "re_s": 2.026836991775781,
-              "rurex_s": 0.019719775766134262
+              "re_s": 2.017668101005256,
+              "rurex_s": 0.019627420231699944,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
             },
             {
               "value": 50,
-              "re_s": 4.028110628016293,
-              "rurex_s": 0.028940530959516764
+              "re_s": 4.051592889241874,
+              "rurex_s": 0.03974828403443098,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
             },
             {
               "value": 75,
-              "re_s": 6.073731319047511,
-              "rurex_s": 0.04658951284363866
+              "re_s": 6.0454302011057734,
+              "rurex_s": 0.05579834245145321,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
             },
             {
               "value": 100,
-              "re_s": 8.04577206587419,
-              "rurex_s": 0.05845198081806302
+              "re_s": 8.024407519958913,
+              "rurex_s": 0.07938627526164055,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "enc_search_match",
+      "title": "Test 10 \u2014 Encoding regime: search, matching",
+      "description": "One document of 1024 K characters, rendered in each storage kind, with CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8 `bytes`; word and match counts agree across the scripts within 2%. Variable: the encoding regime. This row is a matching search: the pattern starts with a class, so no required first byte can skip the transcode, and the first word matches immediately. `re` matches the UCS buffer directly and pays nothing, so its cold and warm columns are the control: they must agree.",
+      "pattern": "\\S+",
+      "repl": null,
+      "regime_axis": true,
+      "data_example": "\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u2026",
+      "op": "search",
+      "sweeps": [
+        {
+          "param": "regime",
+          "unit": "",
+          "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "points": [
+            {
+              "value": "ascii",
+              "re_s": 1.1396042630076408e-07,
+              "rurex_s": 1.700393483042717e-07,
+              "regime": "ascii",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "bytes",
+              "re_s": 1.2840255396440626e-07,
+              "rurex_s": 1.9806236308068037e-07,
+              "regime": "bytes",
+              "chars": null,
+              "bytes": 1895504
+            },
+            {
+              "value": "latin1-cold",
+              "re_s": 1.2611332489177584e-07,
+              "rurex_s": 0.00024170359037816523,
+              "regime": "latin1-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "latin1-warm",
+              "re_s": 1.1943171406164764e-07,
+              "rurex_s": 1.881723660044372e-07,
+              "regime": "latin1-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-cold",
+              "re_s": 1.6379437502473593e-07,
+              "rurex_s": 0.00036448925454169513,
+              "regime": "ucs2-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-warm",
+              "re_s": 1.660579824820161e-07,
+              "rurex_s": 2.1425588242709636e-07,
+              "regime": "ucs2-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-cold",
+              "re_s": 1.6543925274163486e-07,
+              "rurex_s": 0.0006074223667383194,
+              "regime": "ucs4-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-warm",
+              "re_s": 1.6734021808952094e-07,
+              "rurex_s": 2.1262047160416843e-07,
+              "regime": "ucs4-warm",
+              "chars": 1048576,
+              "bytes": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "enc_search_none",
+      "title": "Test 11 \u2014 Encoding regime: search, no match",
+      "description": "One document of 1024 K characters, rendered in each storage kind, with CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8 `bytes`; word and match counts agree across the scripts within 2%. Variable: the encoding regime. This row is a search that cannot match: the class matches no code point, so the whole haystack is scanned and nothing is returned. `re` matches the UCS buffer directly and pays nothing, so its cold and warm columns are the control: they must agree.",
+      "pattern": "[^\\s\\S]",
+      "repl": null,
+      "regime_axis": true,
+      "data_example": "\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u2026",
+      "op": "search",
+      "sweeps": [
+        {
+          "param": "regime",
+          "unit": "",
+          "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "points": [
+            {
+              "value": "ascii",
+              "re_s": 0.004386430140584707,
+              "rurex_s": 0.0013208679668605327,
+              "regime": "ascii",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "bytes",
+              "re_s": 0.006556219346821308,
+              "rurex_s": 0.0024211561493575574,
+              "regime": "bytes",
+              "chars": null,
+              "bytes": 1895504
+            },
+            {
+              "value": "latin1-cold",
+              "re_s": 0.005301768463104963,
+              "rurex_s": 0.001866369228810072,
+              "regime": "latin1-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "latin1-warm",
+              "re_s": 0.00530314402654767,
+              "rurex_s": 0.0016236418858170509,
+              "regime": "latin1-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-cold",
+              "re_s": 0.008600615784525872,
+              "rurex_s": 0.0027779167238622905,
+              "regime": "ucs2-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-warm",
+              "re_s": 0.00860905261710286,
+              "rurex_s": 0.002416720511391759,
+              "regime": "ucs2-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-cold",
+              "re_s": 0.008313995040953159,
+              "rurex_s": 0.003132253782823682,
+              "regime": "ucs4-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-warm",
+              "re_s": 0.008314929120242596,
+              "rurex_s": 0.002516952771693468,
+              "regime": "ucs4-warm",
+              "chars": 1048576,
+              "bytes": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "enc_findall_match",
+      "title": "Test 12 \u2014 Encoding regime: findall, matching",
+      "description": "One document of 1024 K characters, rendered in each storage kind, with CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8 `bytes`; word and match counts agree across the scripts within 2%. Variable: the encoding regime. This row is a dense extraction: one four-digit token every eight units, so the per-match result objects are part of the measurement. `re` matches the UCS buffer directly and pays nothing, so its cold and warm columns are the control: they must agree.",
+      "pattern": "\\d{3,4}",
+      "repl": null,
+      "regime_axis": true,
+      "data_example": "1234 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c \u2026",
+      "op": "findall",
+      "sweeps": [
+        {
+          "param": "regime",
+          "unit": "",
+          "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "points": [
+            {
+              "value": "ascii",
+              "re_s": 0.007166055627167225,
+              "rurex_s": 0.0015845344308763741,
+              "regime": "ascii",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "bytes",
+              "re_s": 0.013456646166741849,
+              "rurex_s": 0.0003493627309799194,
+              "regime": "bytes",
+              "chars": null,
+              "bytes": 1855174
+            },
+            {
+              "value": "latin1-cold",
+              "re_s": 0.007191323153674603,
+              "rurex_s": 0.002096599880605936,
+              "regime": "latin1-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "latin1-warm",
+              "re_s": 0.0072315213829278946,
+              "rurex_s": 0.0018518758798018098,
+              "regime": "latin1-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-cold",
+              "re_s": 0.00868079710751772,
+              "rurex_s": 0.002904255632311106,
+              "regime": "ucs2-cold",
+              "chars": 1038496,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-warm",
+              "re_s": 0.00872015479952097,
+              "rurex_s": 0.002538587125018239,
+              "regime": "ucs2-warm",
+              "chars": 1038496,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-cold",
+              "re_s": 0.008993829172104596,
+              "rurex_s": 0.003262971257790923,
+              "regime": "ucs4-cold",
+              "chars": 1038496,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-warm",
+              "re_s": 0.008618655484169721,
+              "rurex_s": 0.002650312585756183,
+              "regime": "ucs4-warm",
+              "chars": 1038496,
+              "bytes": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "enc_findall_none",
+      "title": "Test 13 \u2014 Encoding regime: findall, no match",
+      "description": "One document of 1024 K characters, rendered in each storage kind, with CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8 `bytes`; word and match counts agree across the scripts within 2%. Variable: the encoding regime. This row is the same extraction with no digits in the document: the scan runs to the end and nothing is returned. `re` matches the UCS buffer directly and pays nothing, so its cold and warm columns are the control: they must agree.",
+      "pattern": "\\d{3,4}",
+      "repl": null,
+      "regime_axis": true,
+      "data_example": "\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u2026",
+      "op": "findall",
+      "sweeps": [
+        {
+          "param": "regime",
+          "unit": "",
+          "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "points": [
+            {
+              "value": "ascii",
+              "re_s": 0.006720414236187935,
+              "rurex_s": 0.0013161082984879612,
+              "regime": "ascii",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "bytes",
+              "re_s": 0.013537477934733033,
+              "rurex_s": 4.212997704744339e-05,
+              "regime": "bytes",
+              "chars": null,
+              "bytes": 1895504
+            },
+            {
+              "value": "latin1-cold",
+              "re_s": 0.00668026240542531,
+              "rurex_s": 0.0018687116773799062,
+              "regime": "latin1-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "latin1-warm",
+              "re_s": 0.0066099736653268334,
+              "rurex_s": 0.0016195185156539082,
+              "regime": "latin1-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-cold",
+              "re_s": 0.008025945797562599,
+              "rurex_s": 0.00277319029904902,
+              "regime": "ucs2-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-warm",
+              "re_s": 0.007989088129252196,
+              "rurex_s": 0.002418139697983861,
+              "regime": "ucs2-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-cold",
+              "re_s": 0.00863375535234809,
+              "rurex_s": 0.00300781661644578,
+              "regime": "ucs4-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-warm",
+              "re_s": 0.0084372641146183,
+              "rurex_s": 0.0025161998718976975,
+              "regime": "ucs4-warm",
+              "chars": 1048576,
+              "bytes": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "enc_split_match",
+      "title": "Test 14 \u2014 Encoding regime: split, matching",
+      "description": "One document of 1024 K characters, rendered in each storage kind, with CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8 `bytes`; word and match counts agree across the scripts within 2%. Variable: the encoding regime. This row is a split on every run of whitespace, one part per word. `re` matches the UCS buffer directly and pays nothing, so its cold and warm columns are the control: they must agree.",
+      "pattern": "\\s+",
+      "repl": null,
+      "regime_axis": true,
+      "data_example": "\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u2026",
+      "op": "split",
+      "sweeps": [
+        {
+          "param": "regime",
+          "unit": "",
+          "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "points": [
+            {
+              "value": "ascii",
+              "re_s": 0.01750103118829429,
+              "rurex_s": 0.01466725249774754,
+              "regime": "ascii",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "bytes",
+              "re_s": 0.024036737717688085,
+              "rurex_s": 0.013989825127646327,
+              "regime": "bytes",
+              "chars": null,
+              "bytes": 1895504
+            },
+            {
+              "value": "latin1-cold",
+              "re_s": 0.021156916115432977,
+              "rurex_s": 0.019171051029115916,
+              "regime": "latin1-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "latin1-warm",
+              "re_s": 0.021268630959093572,
+              "rurex_s": 0.01888588611036539,
+              "regime": "latin1-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-cold",
+              "re_s": 0.0241698089055717,
+              "rurex_s": 0.022603794001042843,
+              "regime": "ucs2-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-warm",
+              "re_s": 0.02399528669193387,
+              "rurex_s": 0.02177687278017402,
+              "regime": "ucs2-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-cold",
+              "re_s": 0.02564380969852209,
+              "rurex_s": 0.023859704658389092,
+              "regime": "ucs4-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-warm",
+              "re_s": 0.02411184785887599,
+              "rurex_s": 0.023011301644146442,
+              "regime": "ucs4-warm",
+              "chars": 1048576,
+              "bytes": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "enc_split_none",
+      "title": "Test 15 \u2014 Encoding regime: split, no match",
+      "description": "One document of 1024 K characters, rendered in each storage kind, with CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8 `bytes`; word and match counts agree across the scripts within 2%. Variable: the encoding regime. This row is a split that cannot match: the result is the whole document. `re` matches the UCS buffer directly and pays nothing, so its cold and warm columns are the control: they must agree.",
+      "pattern": "[^\\s\\S]",
+      "repl": null,
+      "regime_axis": true,
+      "data_example": "\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u2026",
+      "op": "split",
+      "sweeps": [
+        {
+          "param": "regime",
+          "unit": "",
+          "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "points": [
+            {
+              "value": "ascii",
+              "re_s": 0.004343910049647093,
+              "rurex_s": 0.0013526310864835978,
+              "regime": "ascii",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "bytes",
+              "re_s": 0.0065458896197378635,
+              "rurex_s": 0.0024630951695144175,
+              "regime": "bytes",
+              "chars": null,
+              "bytes": 1895504
+            },
+            {
+              "value": "latin1-cold",
+              "re_s": 0.005169863309711218,
+              "rurex_s": 0.0024357178434729577,
+              "regime": "latin1-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "latin1-warm",
+              "re_s": 0.005329568833112717,
+              "rurex_s": 0.002199531449005008,
+              "regime": "latin1-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-cold",
+              "re_s": 0.00858708031475544,
+              "rurex_s": 0.004005851596593857,
+              "regime": "ucs2-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-warm",
+              "re_s": 0.008595525622367858,
+              "rurex_s": 0.003658865923061967,
+              "regime": "ucs2-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-cold",
+              "re_s": 0.008283169474452734,
+              "rurex_s": 0.00423588240519166,
+              "regime": "ucs4-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-warm",
+              "re_s": 0.0083179135248065,
+              "rurex_s": 0.003645040737465024,
+              "regime": "ucs4-warm",
+              "chars": 1048576,
+              "bytes": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "enc_sub_literal_match",
+      "title": "Test 16 \u2014 Encoding regime: sub, literal template, matching",
+      "description": "One document of 1024 K characters, rendered in each storage kind, with CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8 `bytes`; word and match counts agree across the scripts within 2%. Variable: the encoding regime. This row is the literal fast path (ADR-0022): one whole-scan pass and one pre-expanded replacement. `re` matches the UCS buffer directly and pays nothing, so its cold and warm columns are the control: they must agree.",
+      "pattern": "\\s+",
+      "repl": " ",
+      "regime_axis": true,
+      "data_example": "\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u2026",
+      "op": "sub",
+      "sweeps": [
+        {
+          "param": "regime",
+          "unit": "",
+          "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "points": [
+            {
+              "value": "ascii",
+              "re_s": 0.021715572383254767,
+              "rurex_s": 0.006820347774773836,
+              "regime": "ascii",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "bytes",
+              "re_s": 0.03168200142681599,
+              "rurex_s": 0.007093705609440804,
+              "regime": "bytes",
+              "chars": null,
+              "bytes": 1895504
+            },
+            {
+              "value": "latin1-cold",
+              "re_s": 0.02373528145253658,
+              "rurex_s": 0.007122388370335102,
+              "regime": "latin1-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "latin1-warm",
+              "re_s": 0.021829504612833263,
+              "rurex_s": 0.006888654194772244,
+              "regime": "latin1-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-cold",
+              "re_s": 0.025409145373851062,
+              "rurex_s": 0.008643445428460836,
+              "regime": "ucs2-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-warm",
+              "re_s": 0.027675267588347197,
+              "rurex_s": 0.008266112804412841,
+              "regime": "ucs2-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-cold",
+              "re_s": 0.0291084767319262,
+              "rurex_s": 0.00890828162431717,
+              "regime": "ucs4-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-warm",
+              "re_s": 0.028664649464190006,
+              "rurex_s": 0.008309266716241836,
+              "regime": "ucs4-warm",
+              "chars": 1048576,
+              "bytes": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "enc_sub_literal_none",
+      "title": "Test 17 \u2014 Encoding regime: sub, literal template, no match",
+      "description": "One document of 1024 K characters, rendered in each storage kind, with CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8 `bytes`; word and match counts agree across the scripts within 2%. Variable: the encoding regime. This row is the literal path with no match: the document is copied and nothing is replaced. `re` matches the UCS buffer directly and pays nothing, so its cold and warm columns are the control: they must agree.",
+      "pattern": "[^\\s\\S]",
+      "repl": " ",
+      "regime_axis": true,
+      "data_example": "\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u2026",
+      "op": "sub",
+      "sweeps": [
+        {
+          "param": "regime",
+          "unit": "",
+          "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "points": [
+            {
+              "value": "ascii",
+              "re_s": 0.004364469386637211,
+              "rurex_s": 0.0013850412843748926,
+              "regime": "ascii",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "bytes",
+              "re_s": 0.006530361082404852,
+              "rurex_s": 0.002531063938513398,
+              "regime": "bytes",
+              "chars": null,
+              "bytes": 1895504
+            },
+            {
+              "value": "latin1-cold",
+              "re_s": 0.005241038668900728,
+              "rurex_s": 0.0024739122111350296,
+              "regime": "latin1-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "latin1-warm",
+              "re_s": 0.005299001317471266,
+              "rurex_s": 0.0022313216514885425,
+              "regime": "latin1-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-cold",
+              "re_s": 0.008560108803212643,
+              "rurex_s": 0.004092353228479624,
+              "regime": "ucs2-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-warm",
+              "re_s": 0.008557156957685948,
+              "rurex_s": 0.0037111085932701824,
+              "regime": "ucs2-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-cold",
+              "re_s": 0.008252451457083225,
+              "rurex_s": 0.004294305182993412,
+              "regime": "ucs4-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-warm",
+              "re_s": 0.008287073764950036,
+              "rurex_s": 0.0036781260278075933,
+              "regime": "ucs4-warm",
+              "chars": 1048576,
+              "bytes": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "enc_sub_group_match",
+      "title": "Test 18 \u2014 Encoding regime: sub, group reference, matching",
+      "description": "One document of 1024 K characters, rendered in each storage kind, with CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8 `bytes`; word and match counts agree across the scripts within 2%. Variable: the encoding regime. This row is the general `sub` path with a group reference, one match per eight units. `re` matches the UCS buffer directly and pays nothing, so its cold and warm columns are the control: they must agree.",
+      "pattern": "(\\w+)@",
+      "repl": "\\1 at",
+      "regime_axis": true,
+      "data_example": "user42@host \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f \u2026",
+      "op": "sub",
+      "sweeps": [
+        {
+          "param": "regime",
+          "unit": "",
+          "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "points": [
+            {
+              "value": "ascii",
+              "re_s": 0.034573566913604734,
+              "rurex_s": 0.0004632884208112955,
+              "regime": "ascii",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "bytes",
+              "re_s": 0.016537914332002402,
+              "rurex_s": 0.0005474556926637888,
+              "regime": "bytes",
+              "chars": null,
+              "bytes": 1846084
+            },
+            {
+              "value": "latin1-cold",
+              "re_s": 0.03566179778426885,
+              "rurex_s": 0.0012278714217245578,
+              "regime": "latin1-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "latin1-warm",
+              "re_s": 0.03582409042865038,
+              "rurex_s": 0.0010076572000980377,
+              "regime": "latin1-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-cold",
+              "re_s": 0.039865254517644645,
+              "rurex_s": 0.001953400243073702,
+              "regime": "ucs2-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-warm",
+              "re_s": 0.039908975828439,
+              "rurex_s": 0.001550132781267166,
+              "regime": "ucs2-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-cold",
+              "re_s": 0.04022885151207447,
+              "rurex_s": 0.00204119429923594,
+              "regime": "ucs4-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-warm",
+              "re_s": 0.04017474371939898,
+              "rurex_s": 0.001528086899779737,
+              "regime": "ucs4-warm",
+              "chars": 1048576,
+              "bytes": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "enc_sub_group_none",
+      "title": "Test 19 \u2014 Encoding regime: sub, group reference, no match",
+      "description": "One document of 1024 K characters, rendered in each storage kind, with CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8 `bytes`; word and match counts agree across the scripts within 2%. Variable: the encoding regime. This row is the general `sub` path with no match: the template is expanded zero times. `re` matches the UCS buffer directly and pays nothing, so its cold and warm columns are the control: they must agree.",
+      "pattern": "(\\w+)@",
+      "repl": "\\1 at",
+      "regime_axis": true,
+      "data_example": "\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440 \u0434\u0430\u043d\u043d\u044b\u0435 \u0437\u0434\u0435\u0441\u044c \u0438\n\u043f\u0440\u0438\u0432\u0435\u0442 \u2026",
+      "op": "sub",
+      "sweeps": [
+        {
+          "param": "regime",
+          "unit": "",
+          "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "points": [
+            {
+              "value": "ascii",
+              "re_s": 0.034951668698340654,
+              "rurex_s": 8.237045165151358e-05,
+              "regime": "ascii",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "bytes",
+              "re_s": 0.015440592169761657,
+              "rurex_s": 0.0001470352434553206,
+              "regime": "bytes",
+              "chars": null,
+              "bytes": 1895504
+            },
+            {
+              "value": "latin1-cold",
+              "re_s": 0.03601667480543256,
+              "rurex_s": 0.0008663642294704914,
+              "regime": "latin1-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "latin1-warm",
+              "re_s": 0.03584875697270036,
+              "rurex_s": 0.0006284170523285866,
+              "regime": "latin1-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-cold",
+              "re_s": 0.04110315423458814,
+              "rurex_s": 0.001718095107935369,
+              "regime": "ucs2-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs2-warm",
+              "re_s": 0.04102782905101776,
+              "rurex_s": 0.0013421440590173006,
+              "regime": "ucs2-warm",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-cold",
+              "re_s": 0.04056656509637833,
+              "rurex_s": 0.0016985270055010916,
+              "regime": "ucs4-cold",
+              "chars": 1048576,
+              "bytes": null
+            },
+            {
+              "value": "ucs4-warm",
+              "re_s": 0.04132656008005142,
+              "rurex_s": 0.0012104697758331894,
+              "regime": "ucs4-warm",
+              "chars": 1048576,
+              "bytes": null
             }
           ]
         }
@@ -336,6 +1288,8 @@
       "title": "Test 7 \u2014 Concurrency: threads on free-threaded Python",
       "description": "The same pile as Test 6 \u2014 8000 whole-haystack searches (1 MB each), split across N worker threads, wall-clock time for the whole pile \u2014 run on free-threaded CPython (3.14t, GIL off). With no GIL both engines turn threads into throughput (4-5x at 8 workers on this 4-core/8-thread machine), and rurex keeps its single-thread lead at every point.",
       "pattern": "the-needle-string",
+      "repl": null,
+      "regime_axis": false,
       "data_example": "text fox the value lorem dog dog jumps value fox line value code gamma brown delta hello quick the brown lazy \u2026",
       "op": "threaded_search",
       "sweeps": [
@@ -346,23 +1300,35 @@
           "points": [
             {
               "value": 1,
-              "re_s": 8.071551222354174,
-              "rurex_s": 0.1909246388822794
+              "re_s": 8.05610397644341,
+              "rurex_s": 0.1915861377492547,
+              "regime": null,
+              "chars": 1048575,
+              "bytes": null
             },
             {
               "value": 2,
-              "re_s": 4.081407818943262,
-              "rurex_s": 0.09956262493506074
+              "re_s": 4.092280107550323,
+              "rurex_s": 0.0970653248950839,
+              "regime": null,
+              "chars": 1048575,
+              "bytes": null
             },
             {
               "value": 4,
-              "re_s": 2.071608023252338,
-              "rurex_s": 0.06266137212514877
+              "re_s": 2.1148210568353534,
+              "rurex_s": 0.058277604170143604,
+              "regime": null,
+              "chars": 1048575,
+              "bytes": null
             },
             {
               "value": 8,
-              "re_s": 1.1103081069886684,
-              "rurex_s": 0.03986641904339194
+              "re_s": 1.1010466841980815,
+              "rurex_s": 0.04538930393755436,
+              "regime": null,
+              "chars": 1048575,
+              "bytes": null
             }
           ]
         }
@@ -373,6 +1339,8 @@
       "title": "Test 9 \u2014 Concurrency: needle position on free-threaded Python (4 workers)",
       "description": "The same pile as Test 8 \u2014 1000 searches over the 8 MB haystack across 4 workers, needle position swept 25\u2013100% \u2014 on free-threaded CPython (3.14t, GIL off). With no GIL both engines turn the workers into scan throughput at every position; the 8 MB doc exceeds this CPU's L3, so four parallel scanners share memory bandwidth and scale below the ideal 4\u00d7.",
       "pattern": "the-needle-string",
+      "repl": null,
+      "regime_axis": false,
       "data_example": "data data quick brown brown sit path over value node line da \u2026 the-needle-string dog delta gamma jumps sit rust omega alpha text delta brown \u2026",
       "op": "threaded_search",
       "sweeps": [
@@ -383,23 +1351,35 @@
           "points": [
             {
               "value": 25,
-              "re_s": 0.5234365491196513,
-              "rurex_s": 0.01971453707665205
+              "re_s": 0.5291477972641587,
+              "rurex_s": 0.019613602198660374,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
             },
             {
               "value": 50,
-              "re_s": 1.0708413822576404,
-              "rurex_s": 0.029795752838253975
+              "re_s": 1.048185121268034,
+              "rurex_s": 0.03338873200118542,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
             },
             {
               "value": 75,
-              "re_s": 1.6230847337283194,
-              "rurex_s": 0.05291055468842387
+              "re_s": 1.6140230111777782,
+              "rurex_s": 0.05352906230837107,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
             },
             {
               "value": 100,
-              "re_s": 2.0875177159905434,
-              "rurex_s": 0.0646434216760099
+              "re_s": 2.1750208996236324,
+              "rurex_s": 0.06280952133238316,
+              "regime": null,
+              "chars": 8388607,
+              "bytes": null
             }
           ]
         }
