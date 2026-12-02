@@ -26,7 +26,11 @@
 
 ### Spec/ADR amendments
 
-- None. api.md already says that this haystack raises.
+- api.md: the stand-in note now says that a haystack holding both a lone
+  surrogate and a real character from the stand-in block raises, in
+  either order, and that a block character alone is ordinary text. The
+  earlier wording ("a haystack that already contains a character from
+  that stand-in block") described a raise the code never did.
 
 ### Future-task notes
 
@@ -36,15 +40,12 @@
   you release. CI run 46404950338 built and tested it on x86_64.
 - [open] Measure the cost of the AVX2 per-chunk block check
   (`has_stand_in_block` in `src/utf8/simd.rs`) on an x86_64 host with
-  AVX2: the benchmark host `regexus` (see dev.md). The development host
-  is arm64 and runs only the scalar kernel, so the cost cannot be
-  measured there. The check adds one AND, one compare and one movemask
-  per 8-lane chunk with no surrogate, on the cold UCS-4 path only (UCS-1
-  and UCS-2 storage cannot hold the block). Compare the cold-transcode
-  benchmark rows for a UCS-4 haystack, on a build with and without the
-  check, and look for a change beyond run-to-run noise. If it shows up,
-  OR the surrogate and block compares into one movemask, and send hits
-  to `scalar_into`.
+  AVX2. Measured on the benchmark host `regexus`: 2.6% of the cold
+  UCS-4 transcode at 200k characters (95% CI [2.1, 3.9]) and 3.8% at
+  50k, from a back-to-back comparison against a build of the same source
+  with the check stubbed out. What remains is the optimisation: the
+  deferred scan of the buffer at the first mapped surrogate, and folding
+  the two compares into one movemask, are written up in issue #2.
 - [acted] The comment on `test_surrogates.py::test_stand_in_block_collision_raises`
   describes only the block-first order. The comment now states the
   rule: a lone surrogate plus a real block character, in either order.
