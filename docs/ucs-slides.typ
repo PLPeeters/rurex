@@ -120,7 +120,7 @@
   #v(18pt)
   #line(length: 100%, stroke: 0.8pt + hair)
   #v(11pt)
-  #dim[rurex never writes CPython's cache: the buffer is `PyMem_Malloc`-owned, and only `PyUnicode_AsUTF8AndSize` may fill it. Strings warmed solely by rurex re-transcode next scan, traded deliberately against a side cache that would have to survive object identity and lifetime.]
+  #dim[rurex's transcode path never writes CPython's cache: the buffer is `PyMem_Malloc`-owned, and only `PyUnicode_AsUTF8AndSize` may fill it. A string nothing else has encoded re-transcodes on the next scan (the iterator steps do fill the cache, through `extract::<&str>`), traded deliberately against a side cache that would have to survive object identity and lifetime.]
 ]
 
 // ---------- 5. prefilter ----------

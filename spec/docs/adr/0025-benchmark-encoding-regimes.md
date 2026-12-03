@@ -10,9 +10,10 @@ from fixed ASCII word lists, so every point is a compact UCS-1 `str`
 whose bytes are already valid UTF-8. rurex borrows that storage
 zero-copy, and the UCS-to-UTF-8 transcode never runs. That is the fastest
 regime and the least representative one: `re` matches the UCS buffer
-directly, while rurex must materialise UTF-8 for any other `str`, and it
-never writes CPython's UTF-8 cache (ADR-0012), so a string that nothing
-else in the process has encoded is encoded again on every call
+directly, while rurex must materialise UTF-8 for any other `str`, and its
+transcode path never writes CPython's UTF-8 cache (ADR-0012; the warm
+regime below has it filled by one `finditer` step), so a string that
+nothing else in the process has encoded is encoded again on every call
 (`architecture.md`, "The transcoded buffer lives for the duration of the
 call").
 

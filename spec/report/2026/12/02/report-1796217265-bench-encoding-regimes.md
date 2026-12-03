@@ -75,10 +75,13 @@
   tests' worker sweep under the encode and multiply the publication
   cycle. If a `bytes` row for the scan and extraction families is
   wanted, it is one more regime-like test, not a cross product.
-- [open] The warmer depends on `FindIter`'s `extract::<&str>` filling
-  CPython's cache (`src/regex.rs`). The self-check fails loudly if that
-  stops being true, but `architecture.md` does not mention that the
-  benchmark relies on it; one sentence there would close the loop.
+- [acted] The warmer depends on `FindIter`'s `extract::<&str>` filling
+  CPython's cache (`src/regex.rs`). `architecture.md` now names all five
+  paths that fill it (`FindIter` and `SreScanner` steps, `Scanner.scan`,
+  a lazy `Match.endpos`, the layout fallback) and says the benchmark's
+  warm regime is built from the first of them; the "never writes"
+  wording in `dev.md`, `docs/benchmarks.md` and ADR-0025 was qualified
+  to the transcode path.
 - [open] The UCS-4 rows pay the stand-in block check measured in issue
   #2 (2.6% of the cold transcode). It is inside the cold rows' noise
   here and not separately visible; no action unless the check is

@@ -192,7 +192,8 @@ UTF-8, so a `str` haystack must be viewed as UTF-8, in three ways
 1. compact ASCII — the UCS-1 data is already valid UTF-8, borrowed
    zero-copy;
 2. non-ASCII whose CPython UTF-8 cache is warm — borrowed zero-copy
-   (rurex never writes that cache: it is `PyMem_Malloc`-owned);
+   (rurex's transcode path never writes that cache: it is
+   `PyMem_Malloc`-owned; the entry points that do fill it are below);
 3. non-ASCII with a cold cache — first checked against the pattern's
    required first byte (below); only if that byte occurs is it
    transcoded into an owned buffer, by the AVX2 kernel where available
@@ -201,6 +202,20 @@ UTF-8, so a `str` haystack must be viewed as UTF-8, in three ways
    GIL is released around the transcode, so other Python threads can
    run during the encode; shorter sources stay GIL-held because the
    handoff would cost more than the encode (ADR-0014).
+
+Five paths do make CPython fill that cache, because they take the
+haystack through `extract::<&str>`, which calls `PyUnicode_AsUTF8`: the
+per-step fetch of `FindIter` and of `SreScanner`, the legacy
+`Scanner.scan`, the first `Match.endpos` read when `endpos` is `None`,
+and the `PyUnicode_AsUTF8AndSize` fallback that every operation takes
+when layout detection fails. Every other operation (`search`, `match`,
+`fullmatch`, `findall`, `split`, `sub`, `count`) only reads the cache
+through the detected layout. The consequence is per call, not per
+string: a program that only calls `sub` on a cold non-ASCII document
+re-encodes it on every call, while one `finditer` step — or one
+`endpos` read — leaves every later call on that string borrowing the
+cached bytes. The benchmark's warm encoding regime is built from
+exactly that step (`docs/benchmarks.md`, ADR-0025).
 
 The prefilter is derived from `regex-syntax`'s prefix-literal
 extractor on the first cold transcode, not at compile time, and cached

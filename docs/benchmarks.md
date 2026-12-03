@@ -107,8 +107,9 @@ or a density: the same document (1024 K characters, word and match
 counts equal within 2%) rendered as compact ASCII, Latin-1 (UCS-1 non-
 ASCII), Cyrillic (UCS-2) and Cyrillic plus one astral character (UCS-4),
 each `str` measured with CPython's UTF-8 cache cold and warm, plus the
-same characters as UTF-8 `bytes`. rurex matches UTF-8 and never writes
-that cache, so a cold `str` pays one UCS-to-UTF-8 encode per call while
+same characters as UTF-8 `bytes`. rurex matches UTF-8 and its transcode
+path never writes that cache, so a cold `str` pays one UCS-to-UTF-8
+encode per call while
 `re`, which matches the UCS buffer directly, pays nothing; the warm row
 is what the borrow path looks like once anything in the process has
 encoded the string. Rows are compared at equal character count, not
@@ -525,7 +526,7 @@ r"\S+"
 | ucs4-warm | 167 ns | 213 ns | `re` ×1.3 |
 
 The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
-once per call because rurex never writes CPython's cache; how visible it
+once per call because none of these operations fills that cache; how visible it
 is depends on how much work the operation does besides it. The `bytes`
 row is the same characters already encoded, so it pays nothing. `re`
 matches the UCS buffer directly, which is why its two rows are flat.
@@ -621,7 +622,7 @@ r"\d{3,4}"
 | ucs4-warm | 8.62 ms | 2.65 ms | rurex ×3.3 |
 
 The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
-once per call because rurex never writes CPython's cache; how visible it
+once per call because none of these operations fills that cache; how visible it
 is depends on how much work the operation does besides it. The `bytes`
 row is the same characters already encoded, so it pays nothing. `re`
 matches the UCS buffer directly, which is why its two rows are flat.
@@ -717,7 +718,7 @@ r"\s+"
 | ucs4-warm | 24.1 ms | 23.0 ms | rurex ×1.0 |
 
 The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
-once per call because rurex never writes CPython's cache; how visible it
+once per call because none of these operations fills that cache; how visible it
 is depends on how much work the operation does besides it. The `bytes`
 row is the same characters already encoded, so it pays nothing. `re`
 matches the UCS buffer directly, which is why its two rows are flat.
@@ -819,7 +820,7 @@ r"\s+"
 | ucs4-warm | 28.7 ms | 8.31 ms | rurex ×3.4 |
 
 The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
-once per call because rurex never writes CPython's cache; how visible it
+once per call because none of these operations fills that cache; how visible it
 is depends on how much work the operation does besides it. The `bytes`
 row is the same characters already encoded, so it pays nothing. `re`
 matches the UCS buffer directly, which is why its two rows are flat.
@@ -927,7 +928,7 @@ user42@host мир данные здесь и
 | ucs4-warm | 40.2 ms | 1.53 ms | rurex ×26.3 |
 
 The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
-once per call because rurex never writes CPython's cache; how visible it
+once per call because none of these operations fills that cache; how visible it
 is depends on how much work the operation does besides it. The `bytes`
 row is the same characters already encoded, so it pays nothing. `re`
 matches the UCS buffer directly, which is why its two rows are flat.
