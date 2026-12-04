@@ -125,3 +125,23 @@ def test_encoding_tests_are_the_tail_of_the_suite():
         "threads_pos_free",
     ]
     assert all(name.startswith("enc_") for name in names[9:])
+
+
+def test_size_and_density_tests_carry_both_forms():
+    """Tests 1-4 are measured on ASCII `str` and on UTF-8 `bytes`."""
+    for name in ("scan_size", "scan_position", "extract_size", "extract_density"):
+        test = [t for t in suite.TESTS if t["name"] == name][0]
+        sweeps = test["sweeps"]
+        assert [s["form"] for s in sweeps] == ["str", "bytes"], name
+        str_text = sweeps[0]["make"](sweeps[0]["values"][0])
+        bytes_text = sweeps[1]["make"](sweeps[1]["values"][0])
+        assert isinstance(str_text, str) and isinstance(bytes_text, bytes)
+        assert str_text.encode("utf-8") == bytes_text
+
+
+def test_other_tests_stay_single_form():
+    """Threaded and pathological sweeps keep one form (ADR-0025)."""
+    for name in ("pathological", "threads_gil", "threads_free",
+                 "threads_pos_gil", "threads_pos_free"):
+        test = [t for t in suite.TESTS if t["name"] == name][0]
+        assert all(s.get("form") is None for s in test["sweeps"]), name

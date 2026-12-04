@@ -84,6 +84,50 @@ def fmt_speedup(re_s: float | None, rurex_s: float | None) -> str:
     return f"`re` ×{fmt_ratio(rurex_s / re_s)}"
 
 
+FORM_COLUMNS = (
+    "`re` str",
+    "`re` bytes",
+    "rurex str",
+    "rurex bytes",
+    "rurex/re str",
+    "rurex/re bytes",
+)
+
+
+def rows_for_forms(sweeps: list[dict], label: str) -> list[str]:
+    """One row per swept value, with a column per form (ADR-0025).
+
+    The size and density families are measured on ASCII `str` and on the
+    same document as UTF-8 `bytes`, so one table carries both: scanning
+    is form-independent, while class-based extraction and the returned
+    object type are not. Column order matches the real-world pages.
+    """
+    by_form = {
+        sweep["form"]: {p["value"]: p for p in sweep["points"]}
+        for sweep in sweeps
+    }
+    out = []
+    for value in [p["value"] for p in sweeps[0]["points"]]:
+        points = [by_form["str"][value], by_form["bytes"][value]]
+        cells = [label.format(v=value)]
+        for point in points:
+            re_s = point.get("re_s")
+            cells.append(
+                "*≥ 2 s — still running at the timeout*"
+                if re_s is None
+                else fmt_time(re_s)
+            )
+        for point in points:
+            cells.append(fmt_time(point["rurex_s"]))
+        for point in points:
+            re_s = point.get("re_s")
+            cells.append(
+                "—" if re_s is None else fmt_speedup(re_s, point["rurex_s"])
+            )
+        out.append("| " + " | ".join(cells) + " |")
+    return out
+
+
 def rows_for(sweep: dict, label: str) -> list[str]:
     out = []
     for point in sweep["points"]:
@@ -124,13 +168,16 @@ def rewrite(text: str, tests: dict) -> tuple[str, list[str]]:
             and set(lines[i + 1]) <= set("|-: ")
         ):
             name, label, first_fmt = SECTIONS[section]
-            sweep = tests[name]["sweeps"][0]
+            sweeps = tests[name]["sweeps"]
             out.append(lines[i + 1])
             i += 2
             # Skip the old data rows.
             while i < len(lines) and lines[i].startswith("| "):
                 i += 1
-            out.extend(rows_for(sweep, first_fmt))
+            if len(sweeps) > 1 and all("form" in s for s in sweeps):
+                out.extend(rows_for_forms(sweeps, first_fmt))
+            else:
+                out.extend(rows_for(sweeps[0], first_fmt))
             continue
         i += 1
     return "\n".join(out), problems

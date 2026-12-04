@@ -65,6 +65,44 @@ def fmt_time(seconds):
     return f"{seconds:.2f} s"
 
 
+def forms_chart(test, sweeps, out_name, logx=False, logy=True):
+    """One chart for a sweep measured on two forms (ADR-0025).
+
+    Four lines: `re` and rurex, each as `str` (solid) and as `bytes`
+    (dashed). The documents are ASCII, so the two forms are the same
+    bytes and any gap comes from the engine's class vocabulary and the
+    returned object type, not from transcoding.
+    """
+    fig, ax = plt.subplots(figsize=(9.5, 5.4))
+    styles = {"str": "-", "bytes": (0, (5, 2))}
+    for sweep in sweeps:
+        form = sweep["form"]
+        xs = [p["value"] for p in sweep["points"]]
+        ys_re = [p["re_s"] for p in sweep["points"]]
+        ys_ru = [p["rurex_s"] for p in sweep["points"]]
+        ax.plot(xs, ys_re, color=COLOR_RE, linewidth=2.2, linestyle=styles[form],
+                marker="o" if form == "str" else "s", markersize=5.5,
+                label=f"re ({form})", zorder=3)
+        ax.plot(xs, ys_ru, color=COLOR_RUREX, linewidth=2.2, linestyle=styles[form],
+                marker="o" if form == "str" else "s", markersize=5.5,
+                label=f"rurex ({form})", zorder=3)
+    if logx:
+        ax.set_xscale("log")
+    if logy:
+        ax.set_yscale("log")
+    ax.set_xlabel(f"{sweeps[0]['param']} ({sweeps[0]['unit']})")
+    ax.set_ylabel("time per operation" + (" (log scale)" if logy else ""))
+    ax.set_title(test["title"], loc="left", fontsize=13, fontweight="bold", pad=12)
+    ax.text(0, 1.02, sweeps[0]["label"] + "; `str` solid, `bytes` dashed",
+            transform=ax.transAxes, fontsize=9.5, color="#666666")
+    ax.legend(loc="best")
+    fig.tight_layout()
+    path = IMG / out_name
+    fig.savefig(path, bbox_inches="tight")
+    plt.close(fig)
+    return path
+
+
 def sweep_chart(test, sweep, out_name, logx=False, logy=True):
     xs_re = [p["value"] for p in sweep["points"] if p["re_s"] is not None]
     ys_re = [p["re_s"] for p in sweep["points"] if p["re_s"] is not None]
@@ -145,7 +183,13 @@ def generate_charts(data):
             # The encoding-regime tables are read row by row; ten more
             # charts of the same shape would only add noise.
             continue
-        for sweep in test["sweeps"]:
+        sweeps = test["sweeps"]
+        if len(sweeps) > 1 and all("form" in s for s in sweeps):
+            hints = PRESENTATION.get((test["name"], sweeps[0]["param"]), {})
+            name = f"bench_{test['name']}_{sweeps[0]['param']}.png"
+            written.append(forms_chart(test, sweeps, name, **hints))
+            continue
+        for sweep in sweeps:
             hints = PRESENTATION.get((test["name"], sweep["param"]), {})
             name = f"bench_{test['name']}_{sweep['param']}.png"
             written.append(sweep_chart(test, sweep, name, **hints))

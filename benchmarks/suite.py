@@ -84,6 +84,31 @@ def _example(text, width=110):
     return text[:width].rstrip() + " …"
 
 
+def form_sweeps(sweeps):
+    r"""Wrap a size or density sweep into an ASCII `str` sweep and the
+    same document as UTF-8 `bytes`.
+
+    The documents are ASCII, so both forms are byte-identical: what
+    differs is the engine's class vocabulary (`\d`, `\w` are ASCII-only
+    in bytes mode) and the type of the returned objects. Scanning is
+    unaffected; dense class-based extraction is not. The results page
+    shows the two forms as columns (ADR-0025).
+    """
+    out = []
+    for sweep in sweeps:
+        out.append(dict(sweep, form="str"))
+        out.append(
+            dict(
+                sweep,
+                form="bytes",
+                make=lambda value, make=sweep["make"]: make(value).encode(
+                    "utf-8"
+                ),
+            )
+        )
+    return out
+
+
 TESTS = [
     {
         "name": "scan_size",
@@ -102,7 +127,7 @@ TESTS = [
             with_needle_at(4096, SCAN_PATTERN, 100)
         ),
         "op": "search",
-        "sweeps": [
+        "sweeps": form_sweeps([
             {
                 "param": "data_size",
                 "unit": "KB",
@@ -110,7 +135,7 @@ TESTS = [
                 "values": [64, 256, 1024, 4096, 16384],
                 "make": lambda kb: with_needle_at(kb * 1024, SCAN_PATTERN, 100),
             },
-        ],
+        ]),
     },
     {
         "name": "scan_position",
@@ -132,7 +157,7 @@ TESTS = [
             + _example(words(60, random.Random(3)))
         ),
         "op": "search",
-        "sweeps": [
+        "sweeps": form_sweeps([
             {
                 "param": "match_position",
                 "unit": "%",
@@ -142,7 +167,7 @@ TESTS = [
                     SCAN_POSITION_FIXED_KB * 1024, SCAN_PATTERN, pct
                 ),
             },
-        ],
+        ]),
     },
     {
         "name": "extract_size",
@@ -160,7 +185,7 @@ TESTS = [
         "pattern": EXTRACT_PATTERN,
         "data_example": _example(numbers_with_density(2048, 80)),
         "op": "findall",
-        "sweeps": [
+        "sweeps": form_sweeps([
             {
                 "param": "data_size",
                 "unit": "KB",
@@ -170,7 +195,7 @@ TESTS = [
                     kb * 1024, EXTRACT_SIZE_FIXED_DENSITY
                 ),
             },
-        ],
+        ]),
     },
     {
         "name": "extract_density",
@@ -189,7 +214,7 @@ TESTS = [
         "pattern": EXTRACT_PATTERN,
         "data_example": _example(numbers_with_density(2048, 160)),
         "op": "findall",
-        "sweeps": [
+        "sweeps": form_sweeps([
             {
                 "param": "match_density",
                 "unit": "matches/KB",
@@ -199,7 +224,7 @@ TESTS = [
                     EXTRACT_DENSITY_FIXED_KB * 1024, per_kb
                 ),
             },
-        ],
+        ]),
     },
     {
         "name": "pathological",

@@ -355,6 +355,9 @@ def run_test(test, quick):
                 "param": sweep["param"],
                 "unit": sweep["unit"],
                 "label": sweep["label"],
+                # "str"/"bytes" when a test is measured on both forms
+                # (ADR-0025); None for every other sweep.
+                "form": sweep.get("form"),
                 "points": points,
             }
         )
