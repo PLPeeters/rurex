@@ -63,6 +63,17 @@ already UTF-8.
    under the encode and multiply the publication cycle without adding
    information.
 
+7. **The size and density families carry the form as a column.** Tests
+   1-4 are measured twice, on ASCII `str` and on the same document as
+   UTF-8 `bytes`; the table shows `re` and rurex per form, and the chart
+   draws `str` solid and `bytes` dashed. This is the real-world pages'
+   convention (`telegram-benchmark.md` and `homepage-benchmark.md`
+   publish `re` str/bytes and rurex str/bytes columns). The documents
+   are ASCII, so no transcoding is involved and the scanning rows should
+   coincide; the extraction rows can diverge because `\d` and `\w` are
+   ASCII-only in `bytes` mode for both engines, and rurex returns byte
+   slices rather than character-converted strings.
+
 ## Alternatives rejected
 
 - **Cross every test with the eight regimes.** 38 points become 304, the

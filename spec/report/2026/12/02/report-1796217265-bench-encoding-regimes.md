@@ -70,11 +70,12 @@
   three runs while `docs/benchmarks.md` publishes one run with
   median-of-three repeats, and the page's Timing protocol says the
   same.
-- [open] The nine older tests still measure only compact ASCII `str`,
+- [acted] The nine older tests still measure only compact ASCII `str`,
   deliberately: multiplying them by eight would bury the threaded
   tests' worker sweep under the encode and multiply the publication
-  cycle. If a `bytes` row for the scan and extraction families is
-  wanted, it is one more regime-like test, not a cross product.
+  cycle. Settled for the size and density families by adding the form as
+  a *column* (Tests 1-4 run on `str` and on the same document as
+  `bytes`); threaded and pathological stay single-form (ADR-0025).
 - [acted] The warmer depends on `FindIter`'s `extract::<&str>` filling
   CPython's cache (`src/regex.rs`). `architecture.md` now names all five
   paths that fill it (`FindIter` and `SreScanner` steps, `Scanner.scan`,

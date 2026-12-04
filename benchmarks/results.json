@@ -41,46 +41,95 @@
           "param": "data_size",
           "unit": "KB",
           "label": "haystack size, needle at the end (worst case)",
+          "form": "str",
           "points": [
             {
               "value": 64,
-              "re_s": 5.4860373586416244e-05,
-              "rurex_s": 1.6474097175523638e-06,
+              "re_s": 5.528320968151092e-05,
+              "rurex_s": 1.6324500693008304e-06,
               "regime": null,
               "chars": 65535,
               "bytes": null
             },
             {
               "value": 256,
-              "re_s": 0.00024054746329784394,
-              "rurex_s": 5.7589144445955755e-06,
+              "re_s": 0.00024089227151125668,
+              "rurex_s": 5.759100653231144e-06,
               "regime": null,
               "chars": 262143,
               "bytes": null
             },
             {
               "value": 1024,
-              "re_s": 0.0009793374091386796,
-              "rurex_s": 3.0303956102579833e-05,
+              "re_s": 0.0009806963745504617,
+              "rurex_s": 2.4061344005167484e-05,
               "regime": null,
               "chars": 1048575,
               "bytes": null
             },
             {
               "value": 4096,
-              "re_s": 0.003987891273573041,
-              "rurex_s": 0.00012244423339143395,
+              "re_s": 0.003985276874154806,
+              "rurex_s": 0.00010401711380109191,
               "regime": null,
               "chars": 4194303,
               "bytes": null
             },
             {
               "value": 16384,
-              "re_s": 0.01593164405785501,
-              "rurex_s": 0.0005116628315299749,
+              "re_s": 0.015980636468157172,
+              "rurex_s": 0.000442336218431592,
               "regime": null,
               "chars": 16777215,
               "bytes": null
+            }
+          ]
+        },
+        {
+          "param": "data_size",
+          "unit": "KB",
+          "label": "haystack size, needle at the end (worst case)",
+          "form": "bytes",
+          "points": [
+            {
+              "value": 64,
+              "re_s": 5.499578509479761e-05,
+              "rurex_s": 1.4345411211252213e-06,
+              "regime": null,
+              "chars": null,
+              "bytes": 65535
+            },
+            {
+              "value": 256,
+              "re_s": 0.00024238543584942818,
+              "rurex_s": 5.310814585536718e-06,
+              "regime": null,
+              "chars": null,
+              "bytes": 262143
+            },
+            {
+              "value": 1024,
+              "re_s": 0.0009863209705799818,
+              "rurex_s": 2.1611323207616805e-05,
+              "regime": null,
+              "chars": null,
+              "bytes": 1048575
+            },
+            {
+              "value": 4096,
+              "re_s": 0.00396297044120729,
+              "rurex_s": 8.77492681145668e-05,
+              "regime": null,
+              "chars": null,
+              "bytes": 4194303
+            },
+            {
+              "value": 16384,
+              "re_s": 0.01602867739275098,
+              "rurex_s": 0.00037320717796683313,
+              "regime": null,
+              "chars": null,
+              "bytes": 16777215
             }
           ]
         }
@@ -100,46 +149,95 @@
           "param": "match_position",
           "unit": "%",
           "label": "needle position in the fixed 8 MB haystack",
+          "form": "str",
           "points": [
             {
               "value": 0,
-              "re_s": 6.693447846919299e-08,
-              "rurex_s": 1.278252978809178e-07,
+              "re_s": 6.700812745839357e-08,
+              "rurex_s": 1.2747358670458196e-07,
               "regime": null,
               "chars": 8388607,
               "bytes": null
             },
             {
               "value": 25,
-              "re_s": 0.0019697442324832083,
-              "rurex_s": 6.24282917007804e-05,
+              "re_s": 0.001962023340165615,
+              "rurex_s": 5.2440326288342475e-05,
               "regime": null,
               "chars": 8388607,
               "bytes": null
             },
             {
               "value": 50,
-              "re_s": 0.003985445741564036,
-              "rurex_s": 0.0001226420309394598,
+              "re_s": 0.003963929684832692,
+              "rurex_s": 0.00010470122378319502,
               "regime": null,
               "chars": 8388607,
               "bytes": null
             },
             {
               "value": 75,
-              "re_s": 0.005934055428951979,
-              "rurex_s": 0.0001841172152198851,
+              "re_s": 0.005925976186990738,
+              "rurex_s": 0.00015550534753128886,
               "regime": null,
               "chars": 8388607,
               "bytes": null
             },
             {
               "value": 100,
-              "re_s": 0.007935354374349118,
-              "rurex_s": 0.00024572918377816676,
+              "re_s": 0.007925225254148245,
+              "rurex_s": 0.00020643578749150038,
               "regime": null,
               "chars": 8388607,
               "bytes": null
+            }
+          ]
+        },
+        {
+          "param": "match_position",
+          "unit": "%",
+          "label": "needle position in the fixed 8 MB haystack",
+          "form": "bytes",
+          "points": [
+            {
+              "value": 0,
+              "re_s": 7.025792114436627e-08,
+              "rurex_s": 1.1531366873532534e-07,
+              "regime": null,
+              "chars": null,
+              "bytes": 8388607
+            },
+            {
+              "value": 25,
+              "re_s": 0.0019710791716352105,
+              "rurex_s": 4.301984738558531e-05,
+              "regime": null,
+              "chars": null,
+              "bytes": 8388607
+            },
+            {
+              "value": 50,
+              "re_s": 0.0039723943918943405,
+              "rurex_s": 0.00010205369535833597,
+              "regime": null,
+              "chars": null,
+              "bytes": 8388607
+            },
+            {
+              "value": 75,
+              "re_s": 0.005946707427501679,
+              "rurex_s": 0.00012852493673563004,
+              "regime": null,
+              "chars": null,
+              "bytes": 8388607
+            },
+            {
+              "value": 100,
+              "re_s": 0.007927300874143839,
+              "rurex_s": 0.000205624439753592,
+              "regime": null,
+              "chars": null,
+              "bytes": 8388607
             }
           ]
         }
@@ -159,38 +257,79 @@
           "param": "data_size",
           "unit": "KB",
           "label": "haystack size at fixed density (80 matches/KB)",
+          "form": "str",
           "points": [
             {
               "value": 64,
-              "re_s": 0.0006358077004551887,
-              "rurex_s": 0.0003223247230052948,
+              "re_s": 0.000614958031103015,
+              "rurex_s": 0.00031997151020914317,
               "regime": null,
               "chars": 65536,
               "bytes": null
             },
             {
               "value": 256,
-              "re_s": 0.002474039103835821,
-              "rurex_s": 0.0013079989096149802,
+              "re_s": 0.002546858349815011,
+              "rurex_s": 0.0012967969244346022,
               "regime": null,
               "chars": 262144,
               "bytes": null
             },
             {
               "value": 1024,
-              "re_s": 0.010621205158531665,
-              "rurex_s": 0.005847721081227064,
+              "re_s": 0.01066984492354095,
+              "rurex_s": 0.0057879170589149,
               "regime": null,
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": 4096,
-              "re_s": 0.04333848189562559,
-              "rurex_s": 0.02468793336302042,
+              "re_s": 0.041131647489964965,
+              "rurex_s": 0.024408395029604436,
               "regime": null,
               "chars": 4194304,
               "bytes": null
+            }
+          ]
+        },
+        {
+          "param": "data_size",
+          "unit": "KB",
+          "label": "haystack size at fixed density (80 matches/KB)",
+          "form": "bytes",
+          "points": [
+            {
+              "value": 64,
+              "re_s": 0.0006271836068481207,
+              "rurex_s": 0.0003127578338608146,
+              "regime": null,
+              "chars": null,
+              "bytes": 65536
+            },
+            {
+              "value": 256,
+              "re_s": 0.002549780746921897,
+              "rurex_s": 0.0012753786332905291,
+              "regime": null,
+              "chars": null,
+              "bytes": 262144
+            },
+            {
+              "value": 1024,
+              "re_s": 0.010886651743203402,
+              "rurex_s": 0.00568913334980607,
+              "regime": null,
+              "chars": null,
+              "bytes": 1048576
+            },
+            {
+              "value": 4096,
+              "re_s": 0.0443255877122283,
+              "rurex_s": 0.024017324857413768,
+              "regime": null,
+              "chars": null,
+              "bytes": 4194304
             }
           ]
         }
@@ -210,38 +349,79 @@
           "param": "match_density",
           "unit": "matches/KB",
           "label": "match density in the fixed 1 MB haystack",
+          "form": "str",
           "points": [
             {
               "value": 5,
-              "re_s": 0.0071485904976725575,
-              "rurex_s": 0.001607258152216673,
+              "re_s": 0.007152978926897049,
+              "rurex_s": 0.00160267089959234,
               "regime": null,
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": 20,
-              "re_s": 0.007816272806376218,
-              "rurex_s": 0.002404201999306679,
+              "re_s": 0.00786988066509366,
+              "rurex_s": 0.0023994428385049104,
               "regime": null,
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": 80,
-              "re_s": 0.010607869131490588,
-              "rurex_s": 0.005914665013551712,
+              "re_s": 0.010668584005907178,
+              "rurex_s": 0.0058043933846056465,
               "regime": null,
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": 160,
-              "re_s": 0.013285792199894786,
-              "rurex_s": 0.009853047523647547,
+              "re_s": 0.013234883546829224,
+              "rurex_s": 0.009628010652959347,
               "regime": null,
               "chars": 1048576,
               "bytes": null
+            }
+          ]
+        },
+        {
+          "param": "match_density",
+          "unit": "matches/KB",
+          "label": "match density in the fixed 1 MB haystack",
+          "form": "bytes",
+          "points": [
+            {
+              "value": 5,
+              "re_s": 0.007417289558798074,
+              "rurex_s": 0.0003439612053334713,
+              "regime": null,
+              "chars": null,
+              "bytes": 1048576
+            },
+            {
+              "value": 20,
+              "re_s": 0.008125569466501474,
+              "rurex_s": 0.0013244797196239233,
+              "regime": null,
+              "chars": null,
+              "bytes": 1048576
+            },
+            {
+              "value": 80,
+              "re_s": 0.010020205145701766,
+              "rurex_s": 0.005757456105202436,
+              "regime": null,
+              "chars": null,
+              "bytes": 1048576
+            },
+            {
+              "value": 160,
+              "re_s": 0.013851186726242304,
+              "rurex_s": 0.011534333694726229,
+              "regime": null,
+              "chars": null,
+              "bytes": 1048576
             }
           ]
         }
@@ -261,83 +441,84 @@
           "param": "input_length",
           "unit": "chars",
           "label": "input length n, text = \"x\" * n",
+          "form": null,
           "points": [
             {
               "value": 8,
-              "re_s": 1.3141892850399017e-05,
-              "rurex_s": 7.584558855742216e-08,
+              "re_s": 1.282617449760437e-05,
+              "rurex_s": 7.627565152943134e-08,
               "regime": null,
               "chars": 8,
               "bytes": null
             },
             {
               "value": 10,
-              "re_s": 3.78098338842392e-05,
-              "rurex_s": 7.825672030448914e-08,
+              "re_s": 3.7610530853271484e-05,
+              "rurex_s": 7.793211583048106e-08,
               "regime": null,
               "chars": 10,
               "bytes": null
             },
             {
               "value": 12,
-              "re_s": 0.00012303702533245087,
-              "rurex_s": 7.560026682913304e-08,
+              "re_s": 0.00012462027370929718,
+              "rurex_s": 7.589872144162654e-08,
               "regime": null,
               "chars": 12,
               "bytes": null
             },
             {
               "value": 14,
-              "re_s": 0.0004946468397974968,
-              "rurex_s": 7.827166896313429e-08,
+              "re_s": 0.0004837093874812126,
+              "rurex_s": 7.822639029473066e-08,
               "regime": null,
               "chars": 14,
               "bytes": null
             },
             {
               "value": 16,
-              "re_s": 0.0018786126747727394,
-              "rurex_s": 7.779822945594787e-08,
+              "re_s": 0.0019890787079930305,
+              "rurex_s": 7.761891968548298e-08,
               "regime": null,
               "chars": 16,
               "bytes": null
             },
             {
               "value": 18,
-              "re_s": 0.007871994748711586,
-              "rurex_s": 8.025629669427872e-08,
+              "re_s": 0.007660858333110809,
+              "rurex_s": 8.128238152712584e-08,
               "regime": null,
               "chars": 18,
               "bytes": null
             },
             {
               "value": 20,
-              "re_s": 0.0315424520522356,
-              "rurex_s": 8.215087689459324e-08,
+              "re_s": 0.03127331659197807,
+              "rurex_s": 8.417135700583458e-08,
               "regime": null,
               "chars": 20,
               "bytes": null
             },
             {
               "value": 22,
-              "re_s": 0.12249903194606304,
-              "rurex_s": 8.38291447609663e-08,
+              "re_s": 0.1227098423987627,
+              "rurex_s": 8.627015948295594e-08,
               "regime": null,
               "chars": 22,
               "bytes": null
             },
             {
               "value": 24,
-              "re_s": 0.48852038383483887,
-              "rurex_s": 8.678896408528089e-08,
+              "re_s": 0.48918290343135595,
+              "rurex_s": 8.775757346302271e-08,
               "regime": null,
               "chars": 24,
               "bytes": null
             },
             {
               "value": 26,
-              "re_s": 1.967135051265359,
-              "rurex_s": 9.013580307364464e-08,
+              "re_s": 1.9568859869614244,
+              "rurex_s": 8.997133858501911e-08,
               "regime": null,
               "chars": 26,
               "bytes": null
@@ -345,7 +526,7 @@
             {
               "value": 28,
               "re_s": null,
-              "rurex_s": 9.197229295969009e-08
+              "rurex_s": 9.26561925560236e-08
             }
           ]
         }
@@ -365,35 +546,36 @@
           "param": "threads",
           "unit": "workers",
           "label": "worker threads sharing one fixed pile of 8000 searches over a 1024 KB haystack (needle at the end)",
+          "form": null,
           "points": [
             {
               "value": 1,
-              "re_s": 7.883993168361485,
-              "rurex_s": 0.19759213831275702,
+              "re_s": 7.874171535484493,
+              "rurex_s": 0.20000103767961264,
               "regime": null,
               "chars": 1048575,
               "bytes": null
             },
             {
               "value": 2,
-              "re_s": 8.07759888842702,
-              "rurex_s": 0.10380232892930508,
+              "re_s": 8.087357504293323,
+              "rurex_s": 0.10606227815151215,
               "regime": null,
               "chars": 1048575,
               "bytes": null
             },
             {
               "value": 4,
-              "re_s": 8.082675050012767,
-              "rurex_s": 0.06338398717343807,
+              "re_s": 8.0559885436669,
+              "rurex_s": 0.061452751979231834,
               "regime": null,
               "chars": 1048575,
               "bytes": null
             },
             {
               "value": 8,
-              "re_s": 8.103530921973288,
-              "rurex_s": 0.04506537690758705,
+              "re_s": 8.0942253889516,
+              "rurex_s": 0.04648374114185572,
               "regime": null,
               "chars": 1048575,
               "bytes": null
@@ -416,35 +598,36 @@
           "param": "match_position",
           "unit": "%",
           "label": "needle position in the fixed 8 MB haystack, 4 workers \u00d7 a pile of 1000 searches",
+          "form": null,
           "points": [
             {
               "value": 25,
-              "re_s": 2.017668101005256,
-              "rurex_s": 0.019627420231699944,
+              "re_s": 2.0335095124319196,
+              "rurex_s": 0.019579497165977955,
               "regime": null,
               "chars": 8388607,
               "bytes": null
             },
             {
               "value": 50,
-              "re_s": 4.051592889241874,
-              "rurex_s": 0.03974828403443098,
+              "re_s": 4.021190516650677,
+              "rurex_s": 0.03680305276066065,
               "regime": null,
               "chars": 8388607,
               "bytes": null
             },
             {
               "value": 75,
-              "re_s": 6.0454302011057734,
-              "rurex_s": 0.05579834245145321,
+              "re_s": 6.064216690137982,
+              "rurex_s": 0.05325134005397558,
               "regime": null,
               "chars": 8388607,
               "bytes": null
             },
             {
               "value": 100,
-              "re_s": 8.024407519958913,
-              "rurex_s": 0.07938627526164055,
+              "re_s": 8.02650620881468,
+              "rurex_s": 0.06320754066109657,
               "regime": null,
               "chars": 8388607,
               "bytes": null
@@ -467,67 +650,68 @@
           "param": "regime",
           "unit": "",
           "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "form": null,
           "points": [
             {
               "value": "ascii",
-              "re_s": 1.1396042630076408e-07,
-              "rurex_s": 1.700393483042717e-07,
+              "re_s": 1.0801856825128198e-07,
+              "rurex_s": 1.687093903310597e-07,
               "regime": "ascii",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "bytes",
-              "re_s": 1.2840255396440626e-07,
-              "rurex_s": 1.9806236308068037e-07,
+              "re_s": 1.301500704139471e-07,
+              "rurex_s": 1.9898921577259897e-07,
               "regime": "bytes",
               "chars": null,
               "bytes": 1895504
             },
             {
               "value": "latin1-cold",
-              "re_s": 1.2611332489177584e-07,
-              "rurex_s": 0.00024170359037816523,
+              "re_s": 1.1960707372054458e-07,
+              "rurex_s": 0.00024067493621259927,
               "regime": "latin1-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "latin1-warm",
-              "re_s": 1.1943171406164764e-07,
-              "rurex_s": 1.881723660044372e-07,
+              "re_s": 1.1953204357996583e-07,
+              "rurex_s": 1.8842154275625944e-07,
               "regime": "latin1-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-cold",
-              "re_s": 1.6379437502473593e-07,
-              "rurex_s": 0.00036448925454169513,
+              "re_s": 1.631966158747673e-07,
+              "rurex_s": 0.00036958433128893374,
               "regime": "ucs2-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-warm",
-              "re_s": 1.660579824820161e-07,
-              "rurex_s": 2.1425588242709636e-07,
+              "re_s": 1.648787292651832e-07,
+              "rurex_s": 2.1162052266299725e-07,
               "regime": "ucs2-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-cold",
-              "re_s": 1.6543925274163486e-07,
-              "rurex_s": 0.0006074223667383194,
+              "re_s": 1.6782043687999248e-07,
+              "rurex_s": 0.0005080506280064583,
               "regime": "ucs4-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-warm",
-              "re_s": 1.6734021808952094e-07,
-              "rurex_s": 2.1262047160416843e-07,
+              "re_s": 1.6790741682052613e-07,
+              "rurex_s": 2.1164333168417214e-07,
               "regime": "ucs4-warm",
               "chars": 1048576,
               "bytes": null
@@ -550,67 +734,68 @@
           "param": "regime",
           "unit": "",
           "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "form": null,
           "points": [
             {
               "value": "ascii",
-              "re_s": 0.004386430140584707,
-              "rurex_s": 0.0013208679668605327,
+              "re_s": 0.00437623942270875,
+              "rurex_s": 0.00131967484485358,
               "regime": "ascii",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "bytes",
-              "re_s": 0.006556219346821308,
-              "rurex_s": 0.0024211561493575574,
+              "re_s": 0.006558337304741144,
+              "rurex_s": 0.0024167931731790306,
               "regime": "bytes",
               "chars": null,
               "bytes": 1895504
             },
             {
               "value": "latin1-cold",
-              "re_s": 0.005301768463104963,
-              "rurex_s": 0.001866369228810072,
+              "re_s": 0.00528189966455102,
+              "rurex_s": 0.001861090799793601,
               "regime": "latin1-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "latin1-warm",
-              "re_s": 0.00530314402654767,
-              "rurex_s": 0.0016236418858170509,
+              "re_s": 0.00528109934180975,
+              "rurex_s": 0.0016232071258127688,
               "regime": "latin1-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-cold",
-              "re_s": 0.008600615784525872,
-              "rurex_s": 0.0027779167238622905,
+              "re_s": 0.00859579412266612,
+              "rurex_s": 0.002771588284522295,
               "regime": "ucs2-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-warm",
-              "re_s": 0.00860905261710286,
-              "rurex_s": 0.002416720511391759,
+              "re_s": 0.00857376329600811,
+              "rurex_s": 0.002413359433412552,
               "regime": "ucs2-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-cold",
-              "re_s": 0.008313995040953159,
-              "rurex_s": 0.003132253782823682,
+              "re_s": 0.008268523719161749,
+              "rurex_s": 0.0030371153075248003,
               "regime": "ucs4-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-warm",
-              "re_s": 0.008314929120242596,
-              "rurex_s": 0.002516952771693468,
+              "re_s": 0.008256602343171835,
+              "rurex_s": 0.0025180811434984208,
               "regime": "ucs4-warm",
               "chars": 1048576,
               "bytes": null
@@ -633,67 +818,68 @@
           "param": "regime",
           "unit": "",
           "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "form": null,
           "points": [
             {
               "value": "ascii",
-              "re_s": 0.007166055627167225,
-              "rurex_s": 0.0015845344308763741,
+              "re_s": 0.007238580100238323,
+              "rurex_s": 0.001579338782466948,
               "regime": "ascii",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "bytes",
-              "re_s": 0.013456646166741849,
-              "rurex_s": 0.0003493627309799194,
+              "re_s": 0.013646793086081743,
+              "rurex_s": 0.00035130150336772206,
               "regime": "bytes",
               "chars": null,
               "bytes": 1855174
             },
             {
               "value": "latin1-cold",
-              "re_s": 0.007191323153674603,
-              "rurex_s": 0.002096599880605936,
+              "re_s": 0.007197589483112097,
+              "rurex_s": 0.00208911475725472,
               "regime": "latin1-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "latin1-warm",
-              "re_s": 0.0072315213829278946,
-              "rurex_s": 0.0018518758798018098,
+              "re_s": 0.007261126283556223,
+              "rurex_s": 0.0018477555876597763,
               "regime": "latin1-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-cold",
-              "re_s": 0.00868079710751772,
-              "rurex_s": 0.002904255632311106,
+              "re_s": 0.008708382453769446,
+              "rurex_s": 0.0029189602658152582,
               "regime": "ucs2-cold",
               "chars": 1038496,
               "bytes": null
             },
             {
               "value": "ucs2-warm",
-              "re_s": 0.00872015479952097,
-              "rurex_s": 0.002538587125018239,
+              "re_s": 0.008694288022816181,
+              "rurex_s": 0.0025381749775260686,
               "regime": "ucs2-warm",
               "chars": 1038496,
               "bytes": null
             },
             {
               "value": "ucs4-cold",
-              "re_s": 0.008993829172104596,
-              "rurex_s": 0.003262971257790923,
+              "re_s": 0.009045725092291831,
+              "rurex_s": 0.0033010876178741454,
               "regime": "ucs4-cold",
               "chars": 1038496,
               "bytes": null
             },
             {
               "value": "ucs4-warm",
-              "re_s": 0.008618655484169721,
-              "rurex_s": 0.002650312585756183,
+              "re_s": 0.009212583377957344,
+              "rurex_s": 0.0026483282912522555,
               "regime": "ucs4-warm",
               "chars": 1038496,
               "bytes": null
@@ -716,67 +902,68 @@
           "param": "regime",
           "unit": "",
           "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "form": null,
           "points": [
             {
               "value": "ascii",
-              "re_s": 0.006720414236187935,
-              "rurex_s": 0.0013161082984879612,
+              "re_s": 0.006763136405497789,
+              "rurex_s": 0.0013155813701450825,
               "regime": "ascii",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "bytes",
-              "re_s": 0.013537477934733033,
-              "rurex_s": 4.212997704744339e-05,
+              "re_s": 0.013619890622794627,
+              "rurex_s": 4.1406920552253724e-05,
               "regime": "bytes",
               "chars": null,
               "bytes": 1895504
             },
             {
               "value": "latin1-cold",
-              "re_s": 0.00668026240542531,
-              "rurex_s": 0.0018687116773799062,
+              "re_s": 0.006687921304255724,
+              "rurex_s": 0.001859946851618588,
               "regime": "latin1-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "latin1-warm",
-              "re_s": 0.0066099736653268334,
-              "rurex_s": 0.0016195185156539082,
+              "re_s": 0.006765918880701065,
+              "rurex_s": 0.0016208349633961916,
               "regime": "latin1-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-cold",
-              "re_s": 0.008025945797562599,
-              "rurex_s": 0.00277319029904902,
+              "re_s": 0.00800358559936285,
+              "rurex_s": 0.002792518697679043,
               "regime": "ucs2-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-warm",
-              "re_s": 0.007989088129252196,
-              "rurex_s": 0.002418139697983861,
+              "re_s": 0.007971144281327724,
+              "rurex_s": 0.0024203016329556702,
               "regime": "ucs2-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-cold",
-              "re_s": 0.00863375535234809,
-              "rurex_s": 0.00300781661644578,
+              "re_s": 0.008216404300183057,
+              "rurex_s": 0.0031657252088189126,
               "regime": "ucs4-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-warm",
-              "re_s": 0.0084372641146183,
-              "rurex_s": 0.0025161998718976975,
+              "re_s": 0.00837748683989048,
+              "rurex_s": 0.0025108564179390667,
               "regime": "ucs4-warm",
               "chars": 1048576,
               "bytes": null
@@ -799,67 +986,68 @@
           "param": "regime",
           "unit": "",
           "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "form": null,
           "points": [
             {
               "value": "ascii",
-              "re_s": 0.01750103118829429,
-              "rurex_s": 0.01466725249774754,
+              "re_s": 0.01743013421073556,
+              "rurex_s": 0.014527881797403098,
               "regime": "ascii",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "bytes",
-              "re_s": 0.024036737717688085,
-              "rurex_s": 0.013989825127646327,
+              "re_s": 0.02571374047547579,
+              "rurex_s": 0.014139148499816656,
               "regime": "bytes",
               "chars": null,
               "bytes": 1895504
             },
             {
               "value": "latin1-cold",
-              "re_s": 0.021156916115432977,
-              "rurex_s": 0.019171051029115916,
+              "re_s": 0.021050851605832577,
+              "rurex_s": 0.01885607694275677,
               "regime": "latin1-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "latin1-warm",
-              "re_s": 0.021268630959093572,
-              "rurex_s": 0.01888588611036539,
+              "re_s": 0.020792465656995773,
+              "rurex_s": 0.018603285402059556,
               "regime": "latin1-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-cold",
-              "re_s": 0.0241698089055717,
-              "rurex_s": 0.022603794001042843,
+              "re_s": 0.0242980120703578,
+              "rurex_s": 0.022079674806445838,
               "regime": "ucs2-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-warm",
-              "re_s": 0.02399528669193387,
-              "rurex_s": 0.02177687278017402,
+              "re_s": 0.024179932102560996,
+              "rurex_s": 0.02132310764864087,
               "regime": "ucs2-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-cold",
-              "re_s": 0.02564380969852209,
-              "rurex_s": 0.023859704658389092,
+              "re_s": 0.025706760305911302,
+              "rurex_s": 0.023229620419442654,
               "regime": "ucs4-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-warm",
-              "re_s": 0.02411184785887599,
-              "rurex_s": 0.023011301644146442,
+              "re_s": 0.02563232835382223,
+              "rurex_s": 0.022422242723405362,
               "regime": "ucs4-warm",
               "chars": 1048576,
               "bytes": null
@@ -882,67 +1070,68 @@
           "param": "regime",
           "unit": "",
           "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "form": null,
           "points": [
             {
               "value": "ascii",
-              "re_s": 0.004343910049647093,
-              "rurex_s": 0.0013526310864835978,
+              "re_s": 0.00436669060960412,
+              "rurex_s": 0.0013529974082484842,
               "regime": "ascii",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "bytes",
-              "re_s": 0.0065458896197378635,
-              "rurex_s": 0.0024630951695144175,
+              "re_s": 0.006529289018362761,
+              "rurex_s": 0.0024649447295814753,
               "regime": "bytes",
               "chars": null,
               "bytes": 1895504
             },
             {
               "value": "latin1-cold",
-              "re_s": 0.005169863309711218,
-              "rurex_s": 0.0024357178434729577,
+              "re_s": 0.005280019510537386,
+              "rurex_s": 0.0024277760460972788,
               "regime": "latin1-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "latin1-warm",
-              "re_s": 0.005329568833112717,
-              "rurex_s": 0.002199531449005008,
+              "re_s": 0.005274921357631683,
+              "rurex_s": 0.002189500154927373,
               "regime": "latin1-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-cold",
-              "re_s": 0.00858708031475544,
-              "rurex_s": 0.004005851596593857,
+              "re_s": 0.008603571727871896,
+              "rurex_s": 0.00403979679569602,
               "regime": "ucs2-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-warm",
-              "re_s": 0.008595525622367858,
-              "rurex_s": 0.003658865923061967,
+              "re_s": 0.00857011554762721,
+              "rurex_s": 0.0036831830814480783,
               "regime": "ucs2-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-cold",
-              "re_s": 0.008283169474452734,
-              "rurex_s": 0.00423588240519166,
+              "re_s": 0.008314173389226198,
+              "rurex_s": 0.004274356793612242,
               "regime": "ucs4-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-warm",
-              "re_s": 0.0083179135248065,
-              "rurex_s": 0.003645040737465024,
+              "re_s": 0.00829686228185892,
+              "rurex_s": 0.0036321353074163197,
               "regime": "ucs4-warm",
               "chars": 1048576,
               "bytes": null
@@ -965,67 +1154,68 @@
           "param": "regime",
           "unit": "",
           "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "form": null,
           "points": [
             {
               "value": "ascii",
-              "re_s": 0.021715572383254767,
-              "rurex_s": 0.006820347774773836,
+              "re_s": 0.021594567503780127,
+              "rurex_s": 0.0067081604525446896,
               "regime": "ascii",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "bytes",
-              "re_s": 0.03168200142681599,
-              "rurex_s": 0.007093705609440804,
+              "re_s": 0.03169634314253926,
+              "rurex_s": 0.007112824562937021,
               "regime": "bytes",
               "chars": null,
               "bytes": 1895504
             },
             {
               "value": "latin1-cold",
-              "re_s": 0.02373528145253658,
-              "rurex_s": 0.007122388370335102,
+              "re_s": 0.023826246988028286,
+              "rurex_s": 0.006955664120614529,
               "regime": "latin1-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "latin1-warm",
-              "re_s": 0.021829504612833263,
-              "rurex_s": 0.006888654194772244,
+              "re_s": 0.02354305936023593,
+              "rurex_s": 0.006700089927762747,
               "regime": "latin1-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-cold",
-              "re_s": 0.025409145373851062,
-              "rurex_s": 0.008643445428460836,
+              "re_s": 0.027289579063653945,
+              "rurex_s": 0.008560768272727727,
               "regime": "ucs2-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-warm",
-              "re_s": 0.027675267588347197,
-              "rurex_s": 0.008266112804412841,
+              "re_s": 0.02759036673232913,
+              "rurex_s": 0.00811148041859269,
               "regime": "ucs2-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-cold",
-              "re_s": 0.0291084767319262,
-              "rurex_s": 0.00890828162431717,
+              "re_s": 0.028233719803392888,
+              "rurex_s": 0.008798358514904975,
               "regime": "ucs4-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-warm",
-              "re_s": 0.028664649464190006,
-              "rurex_s": 0.008309266716241836,
+              "re_s": 0.028173723071813584,
+              "rurex_s": 0.008080023657530546,
               "regime": "ucs4-warm",
               "chars": 1048576,
               "bytes": null
@@ -1048,67 +1238,68 @@
           "param": "regime",
           "unit": "",
           "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "form": null,
           "points": [
             {
               "value": "ascii",
-              "re_s": 0.004364469386637211,
-              "rurex_s": 0.0013850412843748926,
+              "re_s": 0.004389791525900364,
+              "rurex_s": 0.0013813565857708455,
               "regime": "ascii",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "bytes",
-              "re_s": 0.006530361082404852,
-              "rurex_s": 0.002531063938513398,
+              "re_s": 0.00652647914364934,
+              "rurex_s": 0.002528593000024557,
               "regime": "bytes",
               "chars": null,
               "bytes": 1895504
             },
             {
               "value": "latin1-cold",
-              "re_s": 0.005241038668900728,
-              "rurex_s": 0.0024739122111350296,
+              "re_s": 0.0052912431210279465,
+              "rurex_s": 0.0024685041327029466,
               "regime": "latin1-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "latin1-warm",
-              "re_s": 0.005299001317471266,
-              "rurex_s": 0.0022313216514885425,
+              "re_s": 0.005318660084158182,
+              "rurex_s": 0.002230146173387766,
               "regime": "latin1-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-cold",
-              "re_s": 0.008560108803212643,
-              "rurex_s": 0.004092353228479624,
+              "re_s": 0.00860911000519991,
+              "rurex_s": 0.004097310043871403,
               "regime": "ucs2-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-warm",
-              "re_s": 0.008557156957685948,
-              "rurex_s": 0.0037111085932701824,
+              "re_s": 0.00858022179454565,
+              "rurex_s": 0.003712634602561593,
               "regime": "ucs2-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-cold",
-              "re_s": 0.008252451457083225,
-              "rurex_s": 0.004294305182993412,
+              "re_s": 0.008273165505379439,
+              "rurex_s": 0.00434196975082159,
               "regime": "ucs4-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-warm",
-              "re_s": 0.008287073764950036,
-              "rurex_s": 0.0036781260278075933,
+              "re_s": 0.008275592029094695,
+              "rurex_s": 0.003679219372570515,
               "regime": "ucs4-warm",
               "chars": 1048576,
               "bytes": null
@@ -1131,67 +1322,68 @@
           "param": "regime",
           "unit": "",
           "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "form": null,
           "points": [
             {
               "value": "ascii",
-              "re_s": 0.034573566913604734,
-              "rurex_s": 0.0004632884208112955,
+              "re_s": 0.03466269103810191,
+              "rurex_s": 0.0004615921415388584,
               "regime": "ascii",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "bytes",
-              "re_s": 0.016537914332002402,
-              "rurex_s": 0.0005474556926637888,
+              "re_s": 0.016783105162903666,
+              "rurex_s": 0.0005633940137922764,
               "regime": "bytes",
               "chars": null,
               "bytes": 1846084
             },
             {
               "value": "latin1-cold",
-              "re_s": 0.03566179778426885,
-              "rurex_s": 0.0012278714217245578,
+              "re_s": 0.03559012226760387,
+              "rurex_s": 0.0012281567230820656,
               "regime": "latin1-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "latin1-warm",
-              "re_s": 0.03582409042865038,
-              "rurex_s": 0.0010076572000980377,
+              "re_s": 0.03579722372815013,
+              "rurex_s": 0.0010299752000719308,
               "regime": "latin1-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-cold",
-              "re_s": 0.039865254517644645,
-              "rurex_s": 0.001953400243073702,
+              "re_s": 0.03972838642075658,
+              "rurex_s": 0.0019450782844796777,
               "regime": "ucs2-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-warm",
-              "re_s": 0.039908975828439,
-              "rurex_s": 0.001550132781267166,
+              "re_s": 0.039766295626759526,
+              "rurex_s": 0.0015782255912199616,
               "regime": "ucs2-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-cold",
-              "re_s": 0.04022885151207447,
-              "rurex_s": 0.00204119429923594,
+              "re_s": 0.03995533771812916,
+              "rurex_s": 0.0019629272632300855,
               "regime": "ucs4-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-warm",
-              "re_s": 0.04017474371939898,
-              "rurex_s": 0.001528086899779737,
+              "re_s": 0.04007264506071806,
+              "rurex_s": 0.001441173222847283,
               "regime": "ucs4-warm",
               "chars": 1048576,
               "bytes": null
@@ -1214,67 +1406,68 @@
           "param": "regime",
           "unit": "",
           "label": "haystack storage kind and UTF-8 cache state, 1024 K characters",
+          "form": null,
           "points": [
             {
               "value": "ascii",
-              "re_s": 0.034951668698340654,
-              "rurex_s": 8.237045165151358e-05,
+              "re_s": 0.03492477033287287,
+              "rurex_s": 7.958500850945711e-05,
               "regime": "ascii",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "bytes",
-              "re_s": 0.015440592169761657,
-              "rurex_s": 0.0001470352434553206,
+              "re_s": 0.015471210237592459,
+              "rurex_s": 0.00014506978774443268,
               "regime": "bytes",
               "chars": null,
               "bytes": 1895504
             },
             {
               "value": "latin1-cold",
-              "re_s": 0.03601667480543256,
-              "rurex_s": 0.0008663642294704914,
+              "re_s": 0.03581060254946351,
+              "rurex_s": 0.000866520730778575,
               "regime": "latin1-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "latin1-warm",
-              "re_s": 0.03584875697270036,
-              "rurex_s": 0.0006284170523285866,
+              "re_s": 0.035784946847707035,
+              "rurex_s": 0.0006319157239049673,
               "regime": "latin1-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-cold",
-              "re_s": 0.04110315423458814,
-              "rurex_s": 0.001718095107935369,
+              "re_s": 0.04082821104675531,
+              "rurex_s": 0.0017070478526875377,
               "regime": "ucs2-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs2-warm",
-              "re_s": 0.04102782905101776,
-              "rurex_s": 0.0013421440590173006,
+              "re_s": 0.04128346703946591,
+              "rurex_s": 0.0013360460801050066,
               "regime": "ucs2-warm",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-cold",
-              "re_s": 0.04056656509637833,
-              "rurex_s": 0.0016985270055010916,
+              "re_s": 0.040842737443745135,
+              "rurex_s": 0.0017138295527547598,
               "regime": "ucs4-cold",
               "chars": 1048576,
               "bytes": null
             },
             {
               "value": "ucs4-warm",
-              "re_s": 0.04132656008005142,
-              "rurex_s": 0.0012104697758331894,
+              "re_s": 0.04066691305488348,
+              "rurex_s": 0.001208489825949073,
               "regime": "ucs4-warm",
               "chars": 1048576,
               "bytes": null
@@ -1297,35 +1490,36 @@
           "param": "threads",
           "unit": "workers",
           "label": "worker threads sharing one fixed pile of 8000 searches over a 1024 KB haystack (needle at the end), GIL off",
+          "form": null,
           "points": [
             {
               "value": 1,
-              "re_s": 8.05610397644341,
-              "rurex_s": 0.1915861377492547,
+              "re_s": 8.094861306250095,
+              "rurex_s": 0.18891747761517763,
               "regime": null,
               "chars": 1048575,
               "bytes": null
             },
             {
               "value": 2,
-              "re_s": 4.092280107550323,
-              "rurex_s": 0.0970653248950839,
+              "re_s": 4.1739860801026225,
+              "rurex_s": 0.12453473079949617,
               "regime": null,
               "chars": 1048575,
               "bytes": null
             },
             {
               "value": 4,
-              "re_s": 2.1148210568353534,
-              "rurex_s": 0.058277604170143604,
+              "re_s": 2.089167218655348,
+              "rurex_s": 0.06760272197425365,
               "regime": null,
               "chars": 1048575,
               "bytes": null
             },
             {
               "value": 8,
-              "re_s": 1.1010466841980815,
-              "rurex_s": 0.04538930393755436,
+              "re_s": 1.0983216734603047,
+              "rurex_s": 0.045771182514727116,
               "regime": null,
               "chars": 1048575,
               "bytes": null
@@ -1348,35 +1542,36 @@
           "param": "match_position",
           "unit": "%",
           "label": "needle position in the fixed 8 MB haystack, 4 workers \u00d7 a pile of 1000 searches, GIL off",
+          "form": null,
           "points": [
             {
               "value": 25,
-              "re_s": 0.5291477972641587,
-              "rurex_s": 0.019613602198660374,
+              "re_s": 0.5310272360220551,
+              "rurex_s": 0.019587475806474686,
               "regime": null,
               "chars": 8388607,
               "bytes": null
             },
             {
               "value": 50,
-              "re_s": 1.048185121268034,
-              "rurex_s": 0.03338873200118542,
+              "re_s": 1.078858812339604,
+              "rurex_s": 0.03629529196768999,
               "regime": null,
               "chars": 8388607,
               "bytes": null
             },
             {
               "value": 75,
-              "re_s": 1.6140230111777782,
-              "rurex_s": 0.05352906230837107,
+              "re_s": 1.5733579406514764,
+              "rurex_s": 0.05493925418704748,
               "regime": null,
               "chars": 8388607,
               "bytes": null
             },
             {
               "value": 100,
-              "re_s": 2.1750208996236324,
-              "rurex_s": 0.06280952133238316,
+              "re_s": 2.1644761515781283,
+              "rurex_s": 0.0573278833180666,
               "regime": null,
               "chars": 8388607,
               "bytes": null

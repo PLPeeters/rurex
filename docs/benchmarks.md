@@ -102,6 +102,14 @@ Rust engine it embeds, across 44 curated tasks.
   Tests 8–9 scale to 3.4–3.9× of the ideal 4×, short of it because
   each call also touches memory outside the document.
 
+Tests 1-4 are measured on both forms: the haystack as ASCII `str` and
+the same document as UTF-8 `bytes`, shown as columns and as solid
+(`str`) and dashed (`bytes`) lines. The documents are ASCII, so no
+transcoding is involved. `re`'s two forms coincide everywhere; rurex's
+do not always: scanning favours `bytes` (a byte-literal prefix match),
+and class-based extraction favours `bytes` only while the scan
+dominates, because `\d` and `\w` are ASCII-only there.
+
 Tests 10-19 sweep the haystack's **encoding regime** instead of a size
 or a density: the same document (1024 K characters, word and match
 counts equal within 2%) rendered as compact ASCII, Latin-1 (UCS-1 non-
@@ -141,6 +149,12 @@ haystack must be scanned. Variable: haystack size from 64 KB to
 SIMD-accelerated prefilters, `re` steps its backtracking VM character
 by character.
 
+The same sweep runs a second time on the same document as UTF-8 `bytes`,
+shown as the dashed lines and the extra columns. The documents are
+ASCII, so no transcoding is involved: `re`'s two forms coincide to
+within noise, and rurex's `bytes` row is 10 to 20 percent faster because
+the needle is then a byte-literal prefix match instead of a UTF-8 one.
+
 **Pattern**
 
 ```python
@@ -158,13 +172,13 @@ amet node lazy fox alpha the the-needle-string …
 
 ![Scan vs size](img/bench_scan_size_data_size.png)
 
-| Size | `re` | rurex | Speedup |
-|---|---:|---:|---:|
-| 64 KB | 54.9 µs | 1.65 µs | rurex ×33.3 |
-| 256 KB | 241 µs | 5.76 µs | rurex ×41.8 |
-| 1024 KB | 979 µs | 30.3 µs | rurex ×32.3 |
-| 4096 KB | 3.99 ms | 122 µs | rurex ×32.6 |
-| 16384 KB | 15.9 ms | 512 µs | rurex ×31.1 |
+| Size | `re` str | `re` bytes | rurex str | rurex bytes | rurex/re str | rurex/re bytes |
+|---:|---:|---:|---:|---:|---:|---:|
+| 64 KB | 55.3 µs | 55.0 µs | 1.63 µs | 1.43 µs | rurex ×33.9 | rurex ×38.3 |
+| 256 KB | 241 µs | 242 µs | 5.76 µs | 5.31 µs | rurex ×41.8 | rurex ×45.6 |
+| 1024 KB | 981 µs | 986 µs | 24.1 µs | 21.6 µs | rurex ×40.8 | rurex ×45.6 |
+| 4096 KB | 3.99 ms | 3.96 ms | 104 µs | 87.7 µs | rurex ×38.3 | rurex ×45.2 |
+| 16384 KB | 16.0 ms | 16.0 ms | 442 µs | 373 µs | rurex ×36.1 | rurex ×42.9 |
 
 Both engines scale linearly; rurex' constant is more than an order of
 magnitude smaller. The advantage eases at 16 MB (×36) as scanning
@@ -179,6 +193,12 @@ The same single-needle literal search as Test 1, but the haystack is
 fixed at 8 MB and the variable is where in the text the needle sits,
 from the first bytes (0%) to the very end (100%). Position 0% favors
 `re`'s instant fast path; every later position is scan-bound.
+
+The same sweep runs a second time on the same document as UTF-8 `bytes`,
+shown as the dashed lines and the extra columns. The documents are
+ASCII, so no transcoding is involved: `re`'s two forms coincide to
+within noise, and rurex's `bytes` row is 10 to 20 percent faster because
+the needle is then a byte-literal prefix match instead of a UTF-8 one.
 
 **Pattern**
 
@@ -196,13 +216,13 @@ from the first bytes (0%) to the very end (100%). Position 0% favors
 
 ![Scan vs position](img/bench_scan_position_match_position.png)
 
-| Needle at | `re` | rurex | Speedup |
-|---|---:|---:|---:|
-| 0% | 66.9 ns | 128 ns | `re` ×1.9 |
-| 25% | 1.97 ms | 62.4 µs | rurex ×31.6 |
-| 50% | 3.99 ms | 123 µs | rurex ×32.5 |
-| 75% | 5.93 ms | 184 µs | rurex ×32.2 |
-| 100% | 7.94 ms | 246 µs | rurex ×32.3 |
+| Needle at | `re` str | `re` bytes | rurex str | rurex bytes | rurex/re str | rurex/re bytes |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0% | 67.0 ns | 70.3 ns | 127 ns | 115 ns | `re` ×1.9 | `re` ×1.6 |
+| 25% | 1.96 ms | 1.97 ms | 52.4 µs | 43.0 µs | rurex ×37.4 | rurex ×45.8 |
+| 50% | 3.96 ms | 3.97 ms | 105 µs | 102 µs | rurex ×37.9 | rurex ×38.9 |
+| 75% | 5.93 ms | 5.95 ms | 156 µs | 129 µs | rurex ×38.1 | rurex ×46.3 |
+| 100% | 7.93 ms | 7.93 ms | 206 µs | 206 µs | rurex ×38.4 | rurex ×38.6 |
 
 The closest point of the race is a needle in the very first bytes:
 `re`'s fast path answers in 67 ns and rurex in 128 ns — both well
@@ -222,6 +242,11 @@ of 80 matches per KB. Variable: haystack size from 64 KB to 4 MB (the
 match count grows with it). This is the match-dense regime, where
 building the returned values — not scanning — dominates.
 
+The same sweep runs a second time on the same document as UTF-8 `bytes`.
+At this fixed density the two forms nearly coincide for both engines:
+with a match every few words, building the result objects dominates and
+the class vocabulary barely matters.
+
 **Pattern**
 
 ```python
@@ -239,12 +264,12 @@ alpha word value value node al …
 
 ![Extraction vs size](img/bench_extract_size_data_size.png)
 
-| Size | `re` | rurex | Speedup |
-|---|---:|---:|---:|
-| 64 KB | 636 µs | 322 µs | rurex ×2.0 |
-| 256 KB | 2.47 ms | 1.31 ms | rurex ×1.9 |
-| 1024 KB | 10.6 ms | 5.85 ms | rurex ×1.8 |
-| 4096 KB | 43.3 ms | 24.7 ms | rurex ×1.8 |
+| Size | `re` str | `re` bytes | rurex str | rurex bytes | rurex/re str | rurex/re bytes |
+|---:|---:|---:|---:|---:|---:|---:|
+| 64 KB | 615 µs | 627 µs | 320 µs | 313 µs | rurex ×1.9 | rurex ×2.0 |
+| 256 KB | 2.55 ms | 2.55 ms | 1.30 ms | 1.28 ms | rurex ×2.0 | rurex ×2.0 |
+| 1024 KB | 10.7 ms | 10.9 ms | 5.79 ms | 5.69 ms | rurex ×1.8 | rurex ×1.9 |
+| 4096 KB | 41.1 ms | 44.3 ms | 24.4 ms | 24.0 ms | rurex ×1.7 | rurex ×1.8 |
 
 At this density rurex is steadily ×1.8–1.9 ahead: `findall` builds only
 the returned values (strings, or one string per group) in one pass —
@@ -258,6 +283,15 @@ The same digit-run extraction as Test 3, but the haystack is fixed at
 1 MB and the variable is match density, from 5 to 160 matches per KB.
 This isolates the per-match cost from the scan cost: sparse
 matches are scan-bound, dense matches are extraction-bound.
+
+The same sweep runs a second time on the same document as UTF-8 `bytes`.
+Here the forms diverge, and the shape of the gap is the point: at low
+density the scan dominates and rurex's `bytes` rows are several times
+faster, because `\d` there is an ASCII byte class (a cheap byte-class
+scan) while `str` pays the Unicode class; as density rises result
+construction takes over and the two forms converge; at the highest
+density the `bytes` row is slightly slower, where building byte slices
+replaces character-converted strings.
 
 **Pattern**
 
@@ -275,12 +309,12 @@ r"\d{3,4}"
 
 ![Extraction vs density](img/bench_extract_density_match_density.png)
 
-| Density | `re` | rurex | Speedup |
-|---|---:|---:|---:|
-| 5 /KB | 7.15 ms | 1.61 ms | rurex ×4.4 |
-| 20 /KB | 7.82 ms | 2.40 ms | rurex ×3.3 |
-| 80 /KB | 10.6 ms | 5.91 ms | rurex ×1.8 |
-| 160 /KB | 13.3 ms | 9.85 ms | rurex ×1.3 |
+| Density | `re` str | `re` bytes | rurex str | rurex bytes | rurex/re str | rurex/re bytes |
+|---:|---:|---:|---:|---:|---:|---:|
+| 5 /KB | 7.15 ms | 7.42 ms | 1.60 ms | 344 µs | rurex ×4.5 | rurex ×21.6 |
+| 20 /KB | 7.87 ms | 8.13 ms | 2.40 ms | 1.32 ms | rurex ×3.3 | rurex ×6.1 |
+| 80 /KB | 10.7 ms | 10.0 ms | 5.80 ms | 5.76 ms | rurex ×1.8 | rurex ×1.7 |
+| 160 /KB | 13.2 ms | 13.9 ms | 9.63 ms | 11.5 ms | rurex ×1.4 | rurex ×1.2 |
 
 With sparse matches, scanning dominates and rurex is up to 4.4×
 faster; as matches multiply, the per-match cost of building the
@@ -318,17 +352,17 @@ xxxxxxxxxxxxxxxxxxxxxxxx    (n = 24 of the sweep; no y — nothing matches)
 
 | n | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 8 | 13.1 µs | 75.8 ns | rurex ×173 |
-| 10 | 37.8 µs | 78.3 ns | rurex ×483 |
-| 12 | 123 µs | 75.6 ns | rurex ×1,627 |
-| 14 | 495 µs | 78.3 ns | rurex ×6,320 |
-| 16 | 1.88 ms | 77.8 ns | rurex ×24,147 |
-| 18 | 7.87 ms | 80.3 ns | rurex ×98,086 |
-| 20 | 31.5 ms | 82.2 ns | rurex ×383,958 |
-| 22 | 122 ms | 83.8 ns | rurex ×1,461,294 |
-| 24 | 489 ms | 86.8 ns | rurex ×5,628,831 |
-| 26 | 1.97 s | 90.1 ns | rurex ×21,824,125 |
-| 28 | *≥ 2 s — still running at the timeout* | 92.0 ns | — |
+| 8 | 12.8 µs | 76.3 ns | rurex ×168 |
+| 10 | 37.6 µs | 77.9 ns | rurex ×483 |
+| 12 | 125 µs | 75.9 ns | rurex ×1,642 |
+| 14 | 484 µs | 78.2 ns | rurex ×6,183 |
+| 16 | 1.99 ms | 77.6 ns | rurex ×25,626 |
+| 18 | 7.66 ms | 81.3 ns | rurex ×94,250 |
+| 20 | 31.3 ms | 84.2 ns | rurex ×371,543 |
+| 22 | 123 ms | 86.3 ns | rurex ×1,422,390 |
+| 24 | 489 ms | 87.8 ns | rurex ×5,574,253 |
+| 26 | 1.96 s | 90.0 ns | rurex ×21,750,104 |
+| 28 | *≥ 2 s — still running at the timeout* | 92.7 ns | — |
 
 Extrapolating `re`'s doubling curve, n=40 would take longer than the
 age of the universe. rurex answers every input in at most 100 ns
@@ -356,10 +390,10 @@ Y is the wall-clock for the whole pile.
 
 | Workers | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 1 | 7.88 s | 198 ms | rurex ×39.9 |
-| 2 | 8.08 s | 104 ms | rurex ×77.8 |
-| 4 | 8.08 s | 63.4 ms | rurex ×128 |
-| 8 | 8.10 s | 45.1 ms | rurex ×180 |
+| 1 | 7.87 s | 200 ms | rurex ×39.4 |
+| 2 | 8.09 s | 106 ms | rurex ×76.3 |
+| 4 | 8.06 s | 61.5 ms | rurex ×131 |
+| 8 | 8.09 s | 46.5 ms | rurex ×174 |
 
 `re` never buys throughput from threads on GIL Python: its pile is
 flat at 7.9–8.1 s at every worker count, because the GIL serializes
@@ -391,10 +425,10 @@ Y is the wall-clock for the whole pile.
 
 | Workers | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 1 | 8.06 s | 192 ms | rurex ×42.0 |
-| 2 | 4.09 s | 97.1 ms | rurex ×42.2 |
-| 4 | 2.11 s | 58.3 ms | rurex ×36.3 |
-| 8 | 1.10 s | 45.4 ms | rurex ×24.3 |
+| 1 | 8.09 s | 189 ms | rurex ×42.8 |
+| 2 | 4.17 s | 125 ms | rurex ×33.5 |
+| 4 | 2.09 s | 67.6 ms | rurex ×30.9 |
+| 8 | 1.10 s | 45.8 ms | rurex ×24.0 |
 
 Without the GIL both engines scale: `re` chews the pile 7.3× faster
 at 8 workers than at 1, rurex 4.1× (the four pinned cores are the
@@ -429,10 +463,10 @@ Y is the wall-clock for the whole pile.
 
 | Needle at | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 25% | 2.02 s | 19.6 ms | rurex ×103 |
-| 50% | 4.05 s | 39.7 ms | rurex ×102 |
-| 75% | 6.05 s | 55.8 ms | rurex ×108 |
-| 100% | 8.02 s | 79.4 ms | rurex ×101 |
+| 25% | 2.03 s | 19.6 ms | rurex ×104 |
+| 50% | 4.02 s | 36.8 ms | rurex ×109 |
+| 75% | 6.06 s | 53.3 ms | rurex ×114 |
+| 100% | 8.03 s | 63.2 ms | rurex ×127 |
 
 `re`'s wall equals its serialized per-op cost — Test 2's column ×
 1000 plus a few percent of contention: the GIL serializes every
@@ -466,10 +500,10 @@ Y is the wall-clock for the whole pile.
 
 | Needle at | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| 25% | 529 ms | 19.6 ms | rurex ×27.0 |
-| 50% | 1.05 s | 33.4 ms | rurex ×31.4 |
-| 75% | 1.61 s | 53.5 ms | rurex ×30.2 |
-| 100% | 2.18 s | 62.8 ms | rurex ×34.6 |
+| 25% | 531 ms | 19.6 ms | rurex ×27.1 |
+| 50% | 1.08 s | 36.3 ms | rurex ×29.7 |
+| 75% | 1.57 s | 54.9 ms | rurex ×28.6 |
+| 100% | 2.16 s | 57.3 ms | rurex ×37.8 |
 
 Without the GIL both engines turn the four workers into throughput at
 every position — 1000 searches over 8 MB finish in 65 ms for rurex
@@ -516,14 +550,14 @@ r"\S+"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| ascii | 114 ns | 170 ns | `re` ×1.5 |
-| bytes | 128 ns | 198 ns | `re` ×1.5 |
-| latin1-cold | 126 ns | 242 µs | `re` ×1,917 |
-| latin1-warm | 119 ns | 188 ns | `re` ×1.6 |
-| ucs2-cold | 164 ns | 364 µs | `re` ×2,225 |
-| ucs2-warm | 166 ns | 214 ns | `re` ×1.3 |
-| ucs4-cold | 165 ns | 607 µs | `re` ×3,672 |
-| ucs4-warm | 167 ns | 213 ns | `re` ×1.3 |
+| ascii | 108 ns | 169 ns | `re` ×1.6 |
+| bytes | 130 ns | 199 ns | `re` ×1.5 |
+| latin1-cold | 120 ns | 241 µs | `re` ×2,012 |
+| latin1-warm | 120 ns | 188 ns | `re` ×1.6 |
+| ucs2-cold | 163 ns | 370 µs | `re` ×2,265 |
+| ucs2-warm | 165 ns | 212 ns | `re` ×1.3 |
+| ucs4-cold | 168 ns | 508 µs | `re` ×3,027 |
+| ucs4-warm | 168 ns | 212 ns | `re` ×1.3 |
 
 The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
 once per call because none of these operations fills that cache; how visible it
@@ -563,14 +597,14 @@ r"[^\s\S]"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| ascii | 4.39 ms | 1.32 ms | rurex ×3.3 |
+| ascii | 4.38 ms | 1.32 ms | rurex ×3.3 |
 | bytes | 6.56 ms | 2.42 ms | rurex ×2.7 |
-| latin1-cold | 5.30 ms | 1.87 ms | rurex ×2.8 |
-| latin1-warm | 5.30 ms | 1.62 ms | rurex ×3.3 |
-| ucs2-cold | 8.60 ms | 2.78 ms | rurex ×3.1 |
-| ucs2-warm | 8.61 ms | 2.42 ms | rurex ×3.6 |
-| ucs4-cold | 8.31 ms | 3.13 ms | rurex ×2.7 |
-| ucs4-warm | 8.31 ms | 2.52 ms | rurex ×3.3 |
+| latin1-cold | 5.28 ms | 1.86 ms | rurex ×2.8 |
+| latin1-warm | 5.28 ms | 1.62 ms | rurex ×3.3 |
+| ucs2-cold | 8.60 ms | 2.77 ms | rurex ×3.1 |
+| ucs2-warm | 8.57 ms | 2.41 ms | rurex ×3.6 |
+| ucs4-cold | 8.27 ms | 3.04 ms | rurex ×2.7 |
+| ucs4-warm | 8.26 ms | 2.52 ms | rurex ×3.3 |
 
 With nothing to return, the row isolates the scan plus, on the cold
 rows, the encode: the cold-to-warm gap is that encode and nothing else.
@@ -612,14 +646,14 @@ r"\d{3,4}"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| ascii | 7.17 ms | 1.58 ms | rurex ×4.5 |
-| bytes | 13.5 ms | 349 µs | rurex ×38.5 |
-| latin1-cold | 7.19 ms | 2.10 ms | rurex ×3.4 |
-| latin1-warm | 7.23 ms | 1.85 ms | rurex ×3.9 |
-| ucs2-cold | 8.68 ms | 2.90 ms | rurex ×3.0 |
-| ucs2-warm | 8.72 ms | 2.54 ms | rurex ×3.4 |
-| ucs4-cold | 8.99 ms | 3.26 ms | rurex ×2.8 |
-| ucs4-warm | 8.62 ms | 2.65 ms | rurex ×3.3 |
+| ascii | 7.24 ms | 1.58 ms | rurex ×4.6 |
+| bytes | 13.6 ms | 351 µs | rurex ×38.8 |
+| latin1-cold | 7.20 ms | 2.09 ms | rurex ×3.4 |
+| latin1-warm | 7.26 ms | 1.85 ms | rurex ×3.9 |
+| ucs2-cold | 8.71 ms | 2.92 ms | rurex ×3.0 |
+| ucs2-warm | 8.69 ms | 2.54 ms | rurex ×3.4 |
+| ucs4-cold | 9.05 ms | 3.30 ms | rurex ×2.7 |
+| ucs4-warm | 9.21 ms | 2.65 ms | rurex ×3.5 |
 
 The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
 once per call because none of these operations fills that cache; how visible it
@@ -659,14 +693,14 @@ r"\d{3,4}"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| ascii | 6.72 ms | 1.32 ms | rurex ×5.1 |
-| bytes | 13.5 ms | 42.1 µs | rurex ×321 |
-| latin1-cold | 6.68 ms | 1.87 ms | rurex ×3.6 |
-| latin1-warm | 6.61 ms | 1.62 ms | rurex ×4.1 |
-| ucs2-cold | 8.03 ms | 2.77 ms | rurex ×2.9 |
-| ucs2-warm | 7.99 ms | 2.42 ms | rurex ×3.3 |
-| ucs4-cold | 8.63 ms | 3.01 ms | rurex ×2.9 |
-| ucs4-warm | 8.44 ms | 2.52 ms | rurex ×3.4 |
+| ascii | 6.76 ms | 1.32 ms | rurex ×5.1 |
+| bytes | 13.6 ms | 41.4 µs | rurex ×329 |
+| latin1-cold | 6.69 ms | 1.86 ms | rurex ×3.6 |
+| latin1-warm | 6.77 ms | 1.62 ms | rurex ×4.2 |
+| ucs2-cold | 8.00 ms | 2.79 ms | rurex ×2.9 |
+| ucs2-warm | 7.97 ms | 2.42 ms | rurex ×3.3 |
+| ucs4-cold | 8.22 ms | 3.17 ms | rurex ×2.6 |
+| ucs4-warm | 8.38 ms | 2.51 ms | rurex ×3.3 |
 
 With nothing to return, the row isolates the scan plus, on the cold
 rows, the encode: the cold-to-warm gap is that encode and nothing else.
@@ -708,14 +742,14 @@ r"\s+"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| ascii | 17.5 ms | 14.7 ms | rurex ×1.2 |
-| bytes | 24.0 ms | 14.0 ms | rurex ×1.7 |
-| latin1-cold | 21.2 ms | 19.2 ms | rurex ×1.1 |
-| latin1-warm | 21.3 ms | 18.9 ms | rurex ×1.1 |
-| ucs2-cold | 24.2 ms | 22.6 ms | rurex ×1.1 |
-| ucs2-warm | 24.0 ms | 21.8 ms | rurex ×1.1 |
-| ucs4-cold | 25.6 ms | 23.9 ms | rurex ×1.1 |
-| ucs4-warm | 24.1 ms | 23.0 ms | rurex ×1.0 |
+| ascii | 17.4 ms | 14.5 ms | rurex ×1.2 |
+| bytes | 25.7 ms | 14.1 ms | rurex ×1.8 |
+| latin1-cold | 21.1 ms | 18.9 ms | rurex ×1.1 |
+| latin1-warm | 20.8 ms | 18.6 ms | rurex ×1.1 |
+| ucs2-cold | 24.3 ms | 22.1 ms | rurex ×1.1 |
+| ucs2-warm | 24.2 ms | 21.3 ms | rurex ×1.1 |
+| ucs4-cold | 25.7 ms | 23.2 ms | rurex ×1.1 |
+| ucs4-warm | 25.6 ms | 22.4 ms | rurex ×1.1 |
 
 The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
 once per call because none of these operations fills that cache; how visible it
@@ -755,14 +789,14 @@ r"[^\s\S]"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| ascii | 4.34 ms | 1.35 ms | rurex ×3.2 |
-| bytes | 6.55 ms | 2.46 ms | rurex ×2.7 |
-| latin1-cold | 5.17 ms | 2.44 ms | rurex ×2.1 |
-| latin1-warm | 5.33 ms | 2.20 ms | rurex ×2.4 |
-| ucs2-cold | 8.59 ms | 4.01 ms | rurex ×2.1 |
-| ucs2-warm | 8.60 ms | 3.66 ms | rurex ×2.3 |
-| ucs4-cold | 8.28 ms | 4.24 ms | rurex ×2.0 |
-| ucs4-warm | 8.32 ms | 3.65 ms | rurex ×2.3 |
+| ascii | 4.37 ms | 1.35 ms | rurex ×3.2 |
+| bytes | 6.53 ms | 2.46 ms | rurex ×2.6 |
+| latin1-cold | 5.28 ms | 2.43 ms | rurex ×2.2 |
+| latin1-warm | 5.27 ms | 2.19 ms | rurex ×2.4 |
+| ucs2-cold | 8.60 ms | 4.04 ms | rurex ×2.1 |
+| ucs2-warm | 8.57 ms | 3.68 ms | rurex ×2.3 |
+| ucs4-cold | 8.31 ms | 4.27 ms | rurex ×1.9 |
+| ucs4-warm | 8.30 ms | 3.63 ms | rurex ×2.3 |
 
 With nothing to return, the row isolates the scan plus, on the cold
 rows, the encode: the cold-to-warm gap is that encode and nothing else.
@@ -810,14 +844,14 @@ r"\s+"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| ascii | 21.7 ms | 6.82 ms | rurex ×3.2 |
-| bytes | 31.7 ms | 7.09 ms | rurex ×4.5 |
-| latin1-cold | 23.7 ms | 7.12 ms | rurex ×3.3 |
-| latin1-warm | 21.8 ms | 6.89 ms | rurex ×3.2 |
-| ucs2-cold | 25.4 ms | 8.64 ms | rurex ×2.9 |
-| ucs2-warm | 27.7 ms | 8.27 ms | rurex ×3.3 |
-| ucs4-cold | 29.1 ms | 8.91 ms | rurex ×3.3 |
-| ucs4-warm | 28.7 ms | 8.31 ms | rurex ×3.4 |
+| ascii | 21.6 ms | 6.71 ms | rurex ×3.2 |
+| bytes | 31.7 ms | 7.11 ms | rurex ×4.5 |
+| latin1-cold | 23.8 ms | 6.96 ms | rurex ×3.4 |
+| latin1-warm | 23.5 ms | 6.70 ms | rurex ×3.5 |
+| ucs2-cold | 27.3 ms | 8.56 ms | rurex ×3.2 |
+| ucs2-warm | 27.6 ms | 8.11 ms | rurex ×3.4 |
+| ucs4-cold | 28.2 ms | 8.80 ms | rurex ×3.2 |
+| ucs4-warm | 28.2 ms | 8.08 ms | rurex ×3.5 |
 
 The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
 once per call because none of these operations fills that cache; how visible it
@@ -863,14 +897,14 @@ r"[^\s\S]"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| ascii | 4.36 ms | 1.39 ms | rurex ×3.2 |
+| ascii | 4.39 ms | 1.38 ms | rurex ×3.2 |
 | bytes | 6.53 ms | 2.53 ms | rurex ×2.6 |
-| latin1-cold | 5.24 ms | 2.47 ms | rurex ×2.1 |
-| latin1-warm | 5.30 ms | 2.23 ms | rurex ×2.4 |
-| ucs2-cold | 8.56 ms | 4.09 ms | rurex ×2.1 |
-| ucs2-warm | 8.56 ms | 3.71 ms | rurex ×2.3 |
-| ucs4-cold | 8.25 ms | 4.29 ms | rurex ×1.9 |
-| ucs4-warm | 8.29 ms | 3.68 ms | rurex ×2.3 |
+| latin1-cold | 5.29 ms | 2.47 ms | rurex ×2.1 |
+| latin1-warm | 5.32 ms | 2.23 ms | rurex ×2.4 |
+| ucs2-cold | 8.61 ms | 4.10 ms | rurex ×2.1 |
+| ucs2-warm | 8.58 ms | 3.71 ms | rurex ×2.3 |
+| ucs4-cold | 8.27 ms | 4.34 ms | rurex ×1.9 |
+| ucs4-warm | 8.28 ms | 3.68 ms | rurex ×2.2 |
 
 With nothing to return, the row isolates the scan plus, on the cold
 rows, the encode: the cold-to-warm gap is that encode and nothing else.
@@ -918,14 +952,14 @@ user42@host мир данные здесь и
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| ascii | 34.6 ms | 463 µs | rurex ×74.6 |
-| bytes | 16.5 ms | 547 µs | rurex ×30.2 |
-| latin1-cold | 35.7 ms | 1.23 ms | rurex ×29.0 |
-| latin1-warm | 35.8 ms | 1.01 ms | rurex ×35.6 |
-| ucs2-cold | 39.9 ms | 1.95 ms | rurex ×20.4 |
-| ucs2-warm | 39.9 ms | 1.55 ms | rurex ×25.7 |
-| ucs4-cold | 40.2 ms | 2.04 ms | rurex ×19.7 |
-| ucs4-warm | 40.2 ms | 1.53 ms | rurex ×26.3 |
+| ascii | 34.7 ms | 462 µs | rurex ×75.1 |
+| bytes | 16.8 ms | 563 µs | rurex ×29.8 |
+| latin1-cold | 35.6 ms | 1.23 ms | rurex ×29.0 |
+| latin1-warm | 35.8 ms | 1.03 ms | rurex ×34.8 |
+| ucs2-cold | 39.7 ms | 1.95 ms | rurex ×20.4 |
+| ucs2-warm | 39.8 ms | 1.58 ms | rurex ×25.2 |
+| ucs4-cold | 40.0 ms | 1.96 ms | rurex ×20.4 |
+| ucs4-warm | 40.1 ms | 1.44 ms | rurex ×27.8 |
 
 The gap between the cold and warm rows is the UCS-to-UTF-8 encode, paid
 once per call because none of these operations fills that cache; how visible it
@@ -971,14 +1005,14 @@ r"\1 at"
 
 | Regime | `re` | rurex | Speedup |
 |---|---:|---:|---:|
-| ascii | 35.0 ms | 82.4 µs | rurex ×424 |
-| bytes | 15.4 ms | 147 µs | rurex ×105 |
-| latin1-cold | 36.0 ms | 866 µs | rurex ×41.6 |
-| latin1-warm | 35.8 ms | 628 µs | rurex ×57.0 |
-| ucs2-cold | 41.1 ms | 1.72 ms | rurex ×23.9 |
-| ucs2-warm | 41.0 ms | 1.34 ms | rurex ×30.6 |
-| ucs4-cold | 40.6 ms | 1.70 ms | rurex ×23.9 |
-| ucs4-warm | 41.3 ms | 1.21 ms | rurex ×34.1 |
+| ascii | 34.9 ms | 79.6 µs | rurex ×439 |
+| bytes | 15.5 ms | 145 µs | rurex ×107 |
+| latin1-cold | 35.8 ms | 867 µs | rurex ×41.3 |
+| latin1-warm | 35.8 ms | 632 µs | rurex ×56.6 |
+| ucs2-cold | 40.8 ms | 1.71 ms | rurex ×23.9 |
+| ucs2-warm | 41.3 ms | 1.34 ms | rurex ×30.9 |
+| ucs4-cold | 40.8 ms | 1.71 ms | rurex ×23.8 |
+| ucs4-warm | 40.7 ms | 1.21 ms | rurex ×33.7 |
 
 With nothing to return, the row isolates the scan plus, on the cold
 rows, the encode: the cold-to-warm gap is that encode and nothing else.
