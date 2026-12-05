@@ -61,11 +61,14 @@ and free-threaded interpreters. All benchmark targets depend on
 `build-release`.
 
 `make bench` ends with `benchmarks/bench_tables.py`, which rewrites the
-nine result tables in `docs/benchmarks.md` from `results.json` (the
-prose around them is hand-written). Its `--check` mode exits non-zero
-when the page is stale, so a run that forgot the step is visible; the
-tables used to be maintained by copy-paste, which is how some of them
-came to show another test's numbers.
+result tables in `docs/benchmarks.md` from `results.json` (the prose
+around them is hand-written). Its `--check` mode exits non-zero when the
+page is stale, so a run that forgot the step is visible; the tables used
+to be maintained by copy-paste, which is how some of them came to show
+another test's numbers. Because the header row belongs to the page and
+the data rows belong to the generator, it also refuses to write a row
+whose cell count differs from its header's: `--check` alone cannot see
+that, since it regenerates the same wrong rows.
 
 Tests 10-19 sweep the haystack's encoding regime rather than a size:
 the same document as compact ASCII, Latin-1, Cyrillic, Cyrillic plus an

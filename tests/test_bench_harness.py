@@ -145,3 +145,41 @@ def test_other_tests_stay_single_form():
                  "threads_pos_gil", "threads_pos_free"):
         test = [t for t in suite.TESTS if t["name"] == name][0]
         assert all(s.get("form") is None for s in test["sweeps"]), name
+
+
+def test_table_generator_refuses_a_row_wider_than_its_header():
+    """A generator change and a hand-edited header must not disagree.
+
+    Regression test for the form-column republish: paired sweeps without
+    the matching header wrote seven-cell rows under a three-cell header,
+    and --check agreed with the output because it regenerates the same
+    rows.
+    """
+    import textwrap
+
+    import bench_tables
+
+    page = textwrap.dedent(
+        """\
+        ## Test 1 — synthetic
+
+        | Size | `re` | rurex |
+        |---|---:|---:|
+        | 64 KB | 1 us | 2 us |
+        """
+    )
+    points = [{"value": 64, "re_s": 1e-6, "rurex_s": 2e-6}]
+    sweep = {
+        "param": "data_size",
+        "unit": "KB",
+        "label": "x",
+        "form": "str",
+        "points": points,
+    }
+    tests = {
+        "scan_size": {
+            "sweeps": [sweep, dict(sweep, form="bytes")],
+        }
+    }
+    with pytest.raises(SystemExit, match="header has 3 columns, generated row has 7"):
+        bench_tables.rewrite(page, tests)

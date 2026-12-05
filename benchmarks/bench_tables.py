@@ -169,15 +169,27 @@ def rewrite(text: str, tests: dict) -> tuple[str, list[str]]:
         ):
             name, label, first_fmt = SECTIONS[section]
             sweeps = tests[name]["sweeps"]
+            header_cols = len(line.split("|")) - 2
             out.append(lines[i + 1])
             i += 2
             # Skip the old data rows.
             while i < len(lines) and lines[i].startswith("| "):
                 i += 1
             if len(sweeps) > 1 and all("form" in s for s in sweeps):
-                out.extend(rows_for_forms(sweeps, first_fmt))
+                rows = rows_for_forms(sweeps, first_fmt)
             else:
-                out.extend(rows_for(sweeps[0], first_fmt))
+                rows = rows_for(sweeps[0], first_fmt)
+            # The header is the page's, the rows are ours: if the two
+            # disagree the table is broken, and --check cannot see it
+            # because it regenerates the same wrong rows. Refuse to write.
+            for row in rows:
+                cells = len(row.split("|")) - 2
+                if cells != header_cols:
+                    raise SystemExit(
+                        f"{name}: header has {header_cols} columns, "
+                        f"generated row has {cells}: {row}"
+                    )
+            out.extend(rows)
             continue
         i += 1
     return "\n".join(out), problems

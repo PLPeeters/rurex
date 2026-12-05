@@ -74,8 +74,9 @@
   `bench_tables.py` silently fell back to the single-form path and wrote
   four-cell rows under a seven-cell header. Caught by reading the
   regenerated page, not by `--check`, which compares tables to the JSON
-  and therefore agreed with the wrong output. A cheap guard would be to
-  assert the row width against the header's.
+  and therefore agreed with the wrong output. `bench_tables.py` now
+  refuses to write a row whose cell count differs from its header's, with
+  a regression test in `tests/test_bench_harness.py`.
 - A republish rewrites every PNG, even where the chart shape did not
   change, because the run re-measures every point; the commit therefore
   touches all 19 images. Worth knowing before reviewing a benchmark
