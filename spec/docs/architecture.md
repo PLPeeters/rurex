@@ -120,7 +120,7 @@ stored program.
   (167 -> 302 ns), because the per-value Python objects sit on CPython's
   shared reference-count paths. The engine does scale (`is_match`:
   1.04× at four workers), so the remaining lever is fewer Python objects
-  per call, which is an API question (`plan.md`).
+  per call, which is an open API question.
 - Every thread matches with its own clone of the engine (one per
   pattern, in the same thread-local table as the capture scratch, keyed
   by the never-reused pattern id). A shared `regex::Regex` serves all

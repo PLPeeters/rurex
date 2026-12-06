@@ -55,7 +55,7 @@ def test_lone_surrogate_without_the_required_byte_is_no_match():
     # The skipped transcode is what re does implicitly: it never
     # encodes, so a lone surrogate is just another code unit. When the
     # required byte is present the transcode still raises; full
-    # surrogate parity is tracked in plan.md.
+    # surrogate parity is a separate task.
     text = "abc\ud800xyz"
     assert rurex.compile(PATTERN).findall(text) == stdre.findall(PATTERN, text) == []
 

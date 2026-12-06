@@ -27,8 +27,6 @@ by ADR-NNNN)") — records are never renumbered.
 
 ## Referencing
 
-- Plan records name relevant ADRs on their `References:` line (see
-  `task_tracking.md`).
 - Finished tasks record ADR changes in their report under
   `### Spec/ADR amendments` (see `report_tracking.md`).
 - `spec/docs/index.md` catalogs the `adr/` directory.

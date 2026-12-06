@@ -55,7 +55,7 @@ conservative: a false "impossible" answer would silently drop matches.
    returns the no-match answer instead of raising `UnicodeEncodeError`;
    `re` also returns a normal result because it never encodes. Strings
    that do reach the transcoder still raise, so full surrogate parity
-   is a separate task in `plan.md`.
+   is a separate task.
 6. **Every text method opts in explicitly.** `findall`, `finditer`,
    `search`, `match`/`prefixmatch`, `fullmatch`, `is_match`, `split`,
    `sub` and `subn` use the filtered haystack. Their no-match answers

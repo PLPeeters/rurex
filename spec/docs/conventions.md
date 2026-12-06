@@ -3,7 +3,7 @@
 ## Documents
 
 - One focused topic per document under `spec/docs/`; `index.md` catalogs
-  them; `plan.md` is the open-task list.
+  them.
 - Docs describe the intended design, never known breakage. Fix the code,
   not the truth.
 - Keep documents in sync with the implementation at every commit (see the

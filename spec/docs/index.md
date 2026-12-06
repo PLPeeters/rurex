@@ -12,7 +12,6 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
 5. [dev.md](dev.md) — prerequisites and the local build/run loop.
 6. [testing.md](testing.md) — the two test layers and the per-session
    final checks.
-7. [plan.md](plan.md) — open tasks.
 
 ## Decision records
 
@@ -125,5 +124,5 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   assert work counts instead of wall-clock ratios, and CI makes a missing
   counter a failure.
 
-Workflow files (task/report/ADR lifecycle, session workflow) live in
+Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

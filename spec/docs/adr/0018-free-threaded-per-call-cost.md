@@ -82,10 +82,9 @@ workers. Contradictory and small: reverted rather than shipped.
    Rust frames account for ~12% of that. The remaining lever is the
    number of Python-visible operations per call and the cost of the
    PyO3 trampoline, not the matching engine.
-3. **Keep the plan task, with that scope.** The record is rewritten to
-   target the measured cause (see `plan.md`); its first step is a
-   measurement of the trampoline itself rather than another engine-side
-   change.
+3. **Keep the follow-up task, with that scope.** It targets the measured
+   cause; its first step is a measurement of the trampoline itself rather
+   than another engine-side change.
 
 ## Alternatives rejected
 
