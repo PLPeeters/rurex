@@ -30,7 +30,13 @@ unanchored path this replaces kept the context.
    no "match starting exactly here" search. The call passes the whole
    text up to `endpos` as the haystack and `pos` as the start of an
    `Anchored::Yes` input span, so look-behind still sees the text before
-   `pos` and `endpos` still acts as the text end.
+   `pos` and `endpos` still acts as the text end. A window with `endpos <
+   pos` matches nothing, as the `re` documentation says, although
+   CPython's `match` still matches some patterns on that empty window
+   (`api.md`); CPython's vendored `test_re.py` does not exercise that
+   window (the conformance ledger was untouched and the suite passes), so
+   the only evidence for following the documentation over CPython's
+   behavior is rurex's own `tests/test_match_endpos.py`.
 2. **Leftmost-first is unchanged**: the anchored answer at a position is
    the match an unanchored search reports there, so results do not move.
 3. **Same per-thread cache as the other engines** (ADR-0017, ADR-0019):

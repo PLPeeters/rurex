@@ -221,9 +221,10 @@ def test_pos_and_endpos_window_matches_re(hay, method):
 def test_inverted_window_match_finds_nothing(pattern):
     # `re` documents that no match is found when `endpos < pos`, but its
     # `match` and scanner `match()` still succeed for some patterns on an
-    # empty inverted window (`compile("").match("abcd", 1, 0)` and `\b`
-    # match at (1, 1); `x*` does not). That is a CPython quirk, not
-    # reproduced: rurex finds nothing for every pattern.
+    # empty inverted window (`compile("").match("abcd", 1, 0)` matches at
+    # (1, 1) on every version, `\b` from Python 3.14; `x*` never does).
+    # That is a CPython quirk, not reproduced: rurex finds nothing for
+    # every pattern.
     p = rurex.compile(pattern)
     assert p.match("abcd", 1, 0) is None
     assert p.prefixmatch("abcd", 1, 0) is None

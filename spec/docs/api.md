@@ -298,8 +298,10 @@ the Rust extension and never leaks (the rure-python lesson).
   backref with more than two branches` — exactly as `re` reports them.
 - When `endpos < pos` no match is found, for every method. CPython's
   `match`/`prefixmatch` and scanner `match()` still match for some
-  patterns on that empty window (`compile("").match("abcd", 1, 0)`, `\b`),
-  contrary to its own docs; rurex does not reproduce that quirk.
+  patterns on that empty window (`compile("").match("abcd", 1, 0)` on
+  every version; from Python 3.14 also `\b` or `\B`, depending on the
+  character before `pos`), contrary to its own docs; rurex does not
+  reproduce that quirk.
 - `prefixmatch` is the preferred name for `re.match`, which also
   ships as `match` (soft deprecated, like Python 3.15; ADR-0007).
 - `Pattern.count(text, pos=0, endpos=None)` is an addition, not a
