@@ -8,11 +8,38 @@ authoritative checks live next to each oracle binding in
 because the shim is installed *after* this file has been imported.
 """
 
+import os
 import pathlib
 import sys
+
+import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
 from re_guard import require_stdlib_re  # noqa: E402
 
 require_stdlib_re()
+
+
+@pytest.fixture
+def counted():
+    """`counted(fn)` runs `fn` and returns the work counters it caused.
+
+    The counters exist only in an extension built with the `counters`
+    feature (ADR-0028). Without it the test skips, unless
+    `RUREX_REQUIRE_COUNTERS=1` (CI and `make test-all` set it), where
+    a build without them is a failure rather than a silent skip.
+    """
+    import rurex
+
+    if not hasattr(rurex, "_counters"):
+        if os.environ.get("RUREX_REQUIRE_COUNTERS") == "1":
+            pytest.fail("RUREX_REQUIRE_COUNTERS=1 but rurex was built without the `counters` feature")
+        pytest.skip("rurex was built without the `counters` feature")
+
+    def run(fn):
+        rurex._counters()
+        fn()
+        return rurex._counters()
+
+    return run

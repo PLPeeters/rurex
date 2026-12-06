@@ -17,7 +17,8 @@ Run: `cargo test`
 Run: `make test` (or `make build && pytest`; the extension must be
 built into the running environment first). `make build` installs the
 release build by default; `make build-debug` is available for a debug
-artifact.
+artifact. `make build-test` installs a release build with the `counters`
+feature, which the work-counting tests need (see "Work-counting tests").
 
 - Files: `tests/test_*.py`.
 - Cover every public name in `spec/docs/api.md`: compilation, flags,
@@ -28,15 +29,28 @@ artifact.
 - Where they differ (no backreferences/lookaround), assert the documented
   failure mode (`rurex.error`).
 
+### Work-counting tests
+
+Cost guards (a miss stops at the start position, a `pos` near the end of
+an ASCII text is not walked, a loop does one engine call per step) assert
+counts, not wall-clock time (ADR-0028). They use the `counted(fn)`
+fixture from `tests/conftest.py`, which runs `fn` and returns the
+`rurex._counters()` dict (`walked`, `transcoded`, `anchored`, `searched`).
+`_counters` exists only in a build with the `counters` Cargo feature, so
+the tests skip on a plain build; with `RUREX_REQUIRE_COUNTERS=1` the
+skip becomes a failure. CI and `make test-all` set it. Do not add
+`perf_counter` ratios to `tests/`; time belongs in `benchmarks/`.
+
 ## Final checks (per session, before committing)
 
-1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` —
-   clean.
+1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`
+   (also with `--features counters`) — clean.
 2. `cargo test` — pass.
-3. `make test-all` — pass. It builds the extension in release mode, runs
-   the pytest suite, and runs each conformance suite in its own process
-   (see "Oracle guard" below). The release build is intentional: it
-   leaves the installed extension benchmark-ready.
+3. `make test-all` — pass. It builds the counting test extension, runs
+   the pytest suite with `RUREX_REQUIRE_COUNTERS=1`, runs each
+   conformance suite in its own process (see "Oracle guard" below), and
+   reinstalls the plain release build, which leaves the installed
+   extension benchmark-ready.
 4. `python -c "import rurex"` — imports cleanly in a fresh interpreter.
 5. No hard-coded credentials anywhere in the change.
 6. If the work publishes benchmark numbers: they were measured on the
@@ -48,7 +62,8 @@ artifact.
 
 CI runs the same checks on every push and PR to `main`
 (`.github/workflows/ci.yml`): the `rust` job covers 1–3, the `python`
-job builds the extension with `maturin develop`, runs `pytest`, and
+job builds the extension with `maturin develop --features counters`,
+runs `pytest` with `RUREX_REQUIRE_COUNTERS=1`, and
 runs the conformance suites (below) on every matrix cell, Python
 3.10–3.15 plus the free-threaded builds (ADR-0021). Runs and logs:
 https://github.com/lorien/rurex/actions

@@ -437,6 +437,7 @@ def main():
     if "--test" in sys.argv:
         only = sys.argv[sys.argv.index("--test") + 1]
 
+    measurement.require_plain_build()
     limit = measurement.max_load()
     if limit is not None:
         load = measurement.loadavg()

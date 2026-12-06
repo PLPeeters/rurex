@@ -19,6 +19,11 @@ build-debug:
 build-release:
 	VIRTUAL_ENV=$(VENV) $(MATURIN) develop --release
 
+# The test build: release plus the work counters the cost tests read
+# (ADR-0028). Never benchmark or ship this build.
+build-test:
+	VIRTUAL_ENV=$(VENV) $(MATURIN) develop --release --features counters
+
 # Optional: the free-threaded venv is used by the Telegram benchmark
 # when it exists. Missing it is not an error.
 build-free:
@@ -28,6 +33,8 @@ build-free:
 		echo "no $(FREE_PYTHON); skipping free-threaded build"; \
 	fi
 
+# Runs against whatever extension is installed; the counter tests skip
+# unless it was built by `build-test`.
 test:
 	$(PYTHON) -m pytest tests/ -q
 
@@ -42,15 +49,21 @@ test-conformance:
 		tests/divergences/vendored_divergences_live.py \
 		tests/divergences/vendored_divergences_engine.py -q
 
-# Final checks: leave a release build installed so a benchmark run
-# afterwards measures the optimized extension, not a debug one.
-test-all: build-release test test-conformance
+# Final checks: the counter tests need the `build-test` extension, so a
+# missing counter fails here instead of skipping. The plain release build
+# goes back in last so a benchmark run afterwards measures the optimized
+# extension, not a debug or counting one.
+test-all: build-test
+	RUREX_REQUIRE_COUNTERS=1 $(PYTHON) -m pytest tests/ -q
+	$(MAKE) test-conformance
+	$(MAKE) build-release
 
 fmt:
 	cargo fmt --check
 
 clippy:
 	cargo clippy --all-targets -- -D warnings
+	cargo clippy --all-targets --features counters -- -D warnings
 
 rust-test:
 	cargo test
@@ -87,6 +100,6 @@ docs-pdf:
 	$(TYPST) compile docs/ucs-explainer.typ docs/ucs-explainer.pdf
 	$(TYPST) compile docs/ucs-slides.typ docs/ucs-slides.pdf
 
-.PHONY: venv build build-debug build-release build-free test \
+.PHONY: venv build build-debug build-release build-test build-free test \
 	test-conformance test-all fmt clippy rust-test check bench \
 	bench-telegram bench-html bench-rebar docs-pdf

@@ -94,13 +94,13 @@ warnings_helper = _WarningsHelperModule()
 
 
 class CPUStopwatch:
-    """Wall-clock stopwatch with a `.seconds` attribute."""
+    """CPU-time stopwatch with a `.seconds` attribute, like CPython's."""
 
     def __enter__(self):
-        self._t0 = time.monotonic()
+        self._t0 = time.process_time()
         self.seconds = 0.0
         return self
 
     def __exit__(self, *exc):
-        self.seconds = time.monotonic() - self._t0
+        self.seconds = time.process_time() - self._t0
         return False

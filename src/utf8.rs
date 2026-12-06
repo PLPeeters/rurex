@@ -663,6 +663,7 @@ unsafe fn transcode(
     data: *const u8,
     stand_in: bool,
 ) -> PyResult<Utf8Scratch> {
+    crate::counters::add(crate::counters::Counter::Transcoded, len);
     let cap = (match kind {
         Kind::Ucs1 => len * 2,
         Kind::Ucs2 => len * 3,

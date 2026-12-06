@@ -4,7 +4,7 @@ On a compact ASCII `str` one character is one byte, so the window needs no
 character walk, and span conversion for a non-ASCII `str` counts from the
 window start instead of offset 0. Two kinds of test: differential parity
 with stdlib `re` over every window shape (clamping, `endpos` below `pos`,
-`endpos=0`, astral characters), and cost-scaling tests that fail when a
+`endpos=0`, astral characters), and work-counting tests that fail when a
 call walks the characters before `pos`.
 """
 
@@ -14,7 +14,7 @@ import sys
 import pytest
 
 import rurex
-from support import best, same_match, warm_utf8_cache
+from support import same_match, warm_utf8_cache
 
 PATTERNS = [
     r"a",
@@ -152,7 +152,10 @@ def test_clamping_cases_equal_re(pattern, text):
         assert ours.count(text, pos, endpos) == len(list(theirs.finditer(text, pos, endpos)))
 
 
-# --- cost scaling ----------------------------------------------------------
+# --- work counts -----------------------------------------------------------
+#
+# The counters (ADR-0028) count the characters rurex walks and transcodes
+# and the engine calls it makes, so the tests pin the work, not the time.
 
 
 def _first_match(p, s, pos):
@@ -170,16 +173,18 @@ CALLS = {
 
 
 @pytest.mark.parametrize("method", list(CALLS))
-def test_ascii_pos_near_the_end_costs_what_pos_zero_costs(method):
+def test_ascii_pos_near_the_end_does_the_work_of_pos_zero(counted, method):
     # The window holds just the final "b" in both cases; only the number
-    # of characters before `pos` differs. Walking them takes milliseconds.
+    # of characters before `pos` differs. Walking them is the regression.
     call = CALLS[method]
     p = rurex.compile("b")
     small, big = "b", "a" * 1_000_000 + "b"
     assert call(p, small, 0) is not None and call(p, big, 1_000_000) is not None
-    t_small = best(lambda: call(p, small, 0), 2000)
-    t_big = best(lambda: call(p, big, 1_000_000), 2000)
-    assert t_big < 10 * t_small + 20e-6, (method, t_small, t_big)
+    at_zero = counted(lambda: call(p, small, 0))
+    near_end = counted(lambda: call(p, big, 1_000_000))
+    assert near_end == at_zero
+    assert near_end["walked"] <= 1  # the matched "b" at most
+    assert near_end["transcoded"] == 0
 
 
 def _search_loop(p, text):
@@ -190,28 +195,36 @@ def _search_loop(p, text):
     return n
 
 
-def test_ascii_search_loop_scales_linearly():
+def test_ascii_search_loop_walks_nothing(counted):
     p = rurex.compile("b")
-    small, big = "ab " * 2_000, "ab " * 20_000
-    assert _search_loop(p, big) == 20_000
-    t_small = best(lambda: _search_loop(p, small), 1, repeat=3)
-    t_big = best(lambda: _search_loop(p, big), 1, repeat=3)
-    # Linear growth is 10x for 10x the text; a walk to `pos` per call is
-    # about 100x. 30x leaves room for a debug build on a shared runner.
-    assert t_big < 30 * t_small, (t_small, t_big)
+    text = "ab " * 5_000
+    found = []
+    counts = counted(lambda: found.append(_search_loop(p, text)))
+    assert found == [5_000]
+    # One engine call per match plus the final miss, and no walk to `pos`.
+    assert counts["searched"] == found[0] + 1, (
+        "guards: one engine call per search step, so the loop is linear. "
+        "A deliberate engine-path change (a find_at fast path, a prefilter) "
+        "needs this count updated, not the test removed."
+    )
+    assert counts["walked"] == 0, "guards: no walk to `pos` per call on ASCII"
 
 
-def test_ascii_fullmatch_loop_scales_linearly():
+def test_ascii_fullmatch_loop_walks_nothing(counted):
     p = rurex.compile("b")
-    small, big = "ab" * 2_000, "ab" * 20_000
+    text = "ab" * 5_000
 
-    def run(text):
+    def run():
         for pos in range(1, len(text), 2):
             assert p.fullmatch(text, pos, pos + 1)
 
-    t_small = best(lambda: run(small), 1, repeat=3)
-    t_big = best(lambda: run(big), 1, repeat=3)
-    assert t_big < 30 * t_small, (t_small, t_big)
+    counts = counted(run)
+    assert counts["searched"] == 5_000, (
+        "guards: one engine call per fullmatch, so the loop is linear. "
+        "A deliberate engine-path change (a find_at fast path, a prefilter) "
+        "needs this count updated, not the test removed."
+    )
+    assert counts["walked"] == 0, "guards: no walk to `pos` per call on ASCII"
 
 
 def test_non_ascii_search_loop_spans_equal_re():

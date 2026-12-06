@@ -92,6 +92,21 @@ def _available_cpus():
         return set(range(os.cpu_count() or 1))
 
 
+def require_plain_build():
+    """Exit when the installed rurex is the counting test build (ADR-0028).
+
+    The counters add work to every call, so no benchmark may time that
+    build. Every measured point picks its CPUs through
+    `pick_physical_cpus`, which calls this; `ab.py` runs those points.
+    """
+    if hasattr(rurex, "_counters"):
+        sys.exit(
+            "rurex was built with the `counters` test feature, which adds "
+            "work to every call; run `make build-release` and measure that "
+            "build"
+        )
+
+
 def pick_physical_cpus(nthreads):
     """Choose nthreads CPUs, preferring one distinct physical core each.
 
@@ -99,6 +114,7 @@ def pick_physical_cpus(nthreads):
     the machine has fewer physical cores than workers, the remaining
     workers reuse cores and `distinct` is False.
     """
+    require_plain_build()
     available = _available_cpus()
     cores = _lscpu_topology() or _sysfs_topology()
     chosen = []

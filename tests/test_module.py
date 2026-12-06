@@ -76,8 +76,9 @@ def test_public_surface():
         + ["L", "LOCALE", "DEBUG"]
     )
     # PyO3 maintains __all__ on the extension module; maturin's package
-    # shim re-exports the public names through it.
-    assert sorted(rurex.__all__) == sorted(allowed)
+    # shim re-exports the public names through it. The `counters` build
+    # (ADR-0028) adds the private `_counters`, which is not public surface.
+    assert sorted(n for n in rurex.__all__ if n != "_counters") == sorted(allowed)
     public = {name for name in dir(rurex) if not name.startswith("_")}
     # `maturin develop` installs an editable shim package whose
     # `from .rurex import *` leaks the submodule name into dir(); a real
