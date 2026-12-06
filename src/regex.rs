@@ -14,6 +14,7 @@ use pyo3::types::PyGenericAlias;
 use pyo3::types::{PyAny, PyBytes, PyDict, PyList, PyString, PyTuple, PyType};
 use regex_automata::{Anchored, Input, MatchKind, meta, util::captures::Captures, util::syntax};
 
+use crate::counters::{self, Counter};
 use crate::error;
 use crate::flags;
 use crate::match_::{Match, Spans};
@@ -151,6 +152,13 @@ fn str_surrogatepass<'a>(s: &'a Bound<'_, PyString>) -> PyResult<Cow<'a, [u8]>> 
     }
 }
 
+/// The number of characters in `s`, counted as rurex's own walk.
+fn count_chars(s: &str) -> usize {
+    let n = s.chars().count();
+    counters::add(Counter::Walked, n);
+    n
+}
+
 /// Rewrite engine byte spans to Python character offsets in place.
 ///
 /// `ascii` means the haystack's UTF-8 is all-ASCII, so byte offsets
@@ -203,7 +211,7 @@ fn to_py_spans(s: &str, ascii: bool, start: (usize, usize), spans: &mut [Option<
     let mut count = start.1;
     let mut prev = start.0;
     for i in 0..unique {
-        count += s[prev..bytes[i]].chars().count();
+        count += count_chars(&s[prev..bytes[i]]);
         prev = bytes[i];
         chars[i] = count;
     }
@@ -253,6 +261,7 @@ fn text_window(
             }
         }
     }
+    counters::add(Counter::Walked, seen);
     // A `pos` past the last character clamps to the text end, whose
     // character index is the whole walk's count.
     let pc = if pb.is_some() { pos } else { seen };
@@ -2093,6 +2102,7 @@ fn find_at_bounded_bytes<'h>(
 /// miss costs what the pattern needs to fail at `at`, not the length of
 /// the haystack. `at` must not exceed `hay.len()`.
 fn anchored_spans(re: &meta::Regex, id: u64, hay: &[u8], at: usize) -> Option<Spans> {
+    counters::add(Counter::Anchored, 1);
     ANCHORED_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         let (engine, caps) = cache.get(id, || (re.clone(), re.create_captures()));
@@ -2115,6 +2125,7 @@ fn captures_spans_text(re: &regex::Regex, id: u64, hay: &str, start: usize) -> O
     if start > hay.len() {
         return None;
     }
+    counters::add(Counter::Searched, 1);
     with_text_engine(re, id, |engine, locs| {
         engine.captures_read_at(locs, hay, start)?;
         Some(text_spans_of(locs))
@@ -2428,6 +2439,7 @@ fn captures_spans_bytes(
     if start > hay.len() {
         return None;
     }
+    counters::add(Counter::Searched, 1);
     with_bytes_engine(re, id, |engine, locs| {
         engine.captures_read_at(locs, hay, start)?;
         let mut spans = Spans::with_capacity(locs.len());
@@ -2577,7 +2589,7 @@ pub(crate) fn substitute(
                         })?;
                         out.extend_from_slice(&str_surrogatepass(piece)?);
                         if !ascii {
-                            chars_prev += s[prev..se].chars().count();
+                            chars_prev += count_chars(&s[prev..se]);
                         }
                     }
                 }
@@ -2847,7 +2859,7 @@ impl FindIter {
                 let ascii = crate::utf8::is_ascii_obj(self.string.bind(py));
                 let mut spans = spans;
                 to_py_spans(hay, ascii, (self.bytes_seen, self.chars_seen), &mut spans);
-                self.chars_seen += s[self.bytes_seen..se].chars().count();
+                self.chars_seen += count_chars(&s[self.bytes_seen..se]);
                 self.bytes_seen = se;
                 self.pending = advance.or(pending);
                 Ok(Some(Match::new(
@@ -3012,7 +3024,7 @@ impl SreScanner {
                 let advance = advance_after(&spans, &mut self.scan);
                 let mut spans = spans;
                 to_py_spans(hay, ascii, (self.bytes_seen, self.chars_seen), &mut spans);
-                self.chars_seen += s[self.bytes_seen..se].chars().count();
+                self.chars_seen += count_chars(&s[self.bytes_seen..se]);
                 self.bytes_seen = se;
                 self.pending = advance.or(pending);
                 Ok(Some(Match::new(

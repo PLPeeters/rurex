@@ -120,6 +120,10 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
 - [adr/0027-window-conversion.md](adr/0027-window-conversion.md) —
   one `pos`/`endpos` window helper for every text method: O(1) on ASCII
   `str`, and offset conversion counted from the window start.
+- [adr/0028-work-counters-test-hook.md](adr/0028-work-counters-test-hook.md) —
+  a `counters` Cargo feature exposes `rurex._counters()`; the cost tests
+  assert work counts instead of wall-clock ratios, and CI makes a missing
+  counter a failure.
 
 Workflow files (task/report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

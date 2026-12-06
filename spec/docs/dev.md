@@ -30,6 +30,14 @@ or directly:
     maturin develop --release
     maturin develop              # debug
 
+    make build-test       # release build with the work counters (ADR-0028)
+
+`make build-test` (`maturin develop --release --features counters`) is the
+build the cost tests need: it adds the private `rurex._counters()`.
+Without it those tests skip, unless `RUREX_REQUIRE_COUNTERS=1` is set, which
+makes the missing counters a failure. Never benchmark or publish this
+build; the benchmark runners refuse to start on it (`benchmarks/measurement.py`).
+
 `make build` is deliberately a release build. A debug extension left
 installed silently makes every benchmark several times slower; use
 `make build-debug` when debug assertions are what you want.
@@ -43,11 +51,13 @@ Smoke check:
     make check
 
 `make check` runs `cargo fmt --check`, `cargo clippy --all-targets --
--D warnings`, `cargo test`, and `make test-all`. `make test-all` builds
-the extension in release mode (so the installed artifact stays
-benchmark-ready), runs `pytest tests/`, and runs the conformance
-suites — each in its own process, because the CPython harness replaces
-`re` process-wide (see `spec/docs/testing.md`).
+-D warnings` (with and without the `counters` feature), `cargo test`, and
+`make test-all`. `make test-all` builds the counting test extension
+(`make build-test`), runs `pytest tests/` with `RUREX_REQUIRE_COUNTERS=1`,
+runs the conformance suites, and reinstalls the plain release build (so
+the installed artifact stays benchmark-ready). The pytest suite and each
+conformance suite run in their own process, because the CPython harness
+replaces `re` process-wide (see `spec/docs/testing.md`).
 
 ## Benchmarks
 

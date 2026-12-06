@@ -53,6 +53,7 @@ by placeholder release 0.0.1.
       match_.rs          the `Match` type returned by search/prefixmatch/finditer
       flags.rs           flag constants and translation to regex::RegexBuilder
       error.rs           regex::Error -> rurex.error mapping
+      counters.rs        test-only work counters (`counters` feature, ADR-0028)
     tests/               pytest suite (test_*.py)
     spec/
       docs/              design documents (source of truth; see index.md)

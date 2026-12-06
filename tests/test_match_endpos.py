@@ -17,7 +17,6 @@ import sys
 import pytest
 
 import rurex
-from support import best
 
 TEXTS = [
     "",
@@ -277,27 +276,30 @@ def test_finditer_and_scanner_over_a_bytes_like_report_the_length(hay):
     assert [p.scanner(hay, 0, 4).search().endpos] == [4]
 
 
-def test_reading_endpos_does_not_fill_the_utf8_cache():
+@pytest.mark.parametrize("how", ["search", "finditer"])
+def test_reading_endpos_does_not_fill_the_utf8_cache(how):
     # `sys.getsizeof` of a compact non-ASCII `str` includes the cached
     # UTF-8 copy once one exists, so a growing size means a cache fill.
     text = "é" * 10_000 + "b"
-    m = rurex.compile("b").search(text)
+    p = rurex.compile("b")
+    matches = [p.search(text)] if how == "search" else list(p.finditer(text))
     before = sys.getsizeof(text)
-    assert m.endpos == len(text)
+    assert [m.endpos for m in matches] == [len(text)]
     assert sys.getsizeof(text) == before
 
 
-def _endpos_per_match(p, text):
-    return [m.endpos for m in p.finditer(text)]
-
-
-def test_endpos_per_finditer_match_scales_linearly():
-    # Counting the characters per match is quadratic: about 100x for
-    # 10x the matches. Linear growth is 10x; 30x leaves room for a debug
-    # build on a shared runner.
+@pytest.mark.parametrize("unit", ["a", "é"], ids=["ascii", "non-ascii"])
+def test_finditer_span_conversion_walks_each_character_a_bounded_number_of_times(counted, unit):
+    # Guards `finditer`'s span walk only: converting each match's spans
+    # from the text start walks about n^2/2 characters over n matches,
+    # while counting from the previous match walks each character a fixed
+    # number of times (at most twice: the span offsets and the cursor).
+    # It does not see `Match.endpos`, which is read in O(1) from the
+    # object (the UTF-8 cache test above covers that for non-ASCII).
     p = rurex.compile("b")
-    small, big = "ab" * 2_000, "ab" * 20_000
-    assert len(_endpos_per_match(p, big)) == 20_000
-    t_small = best(lambda: _endpos_per_match(p, small), 1, repeat=3)
-    t_big = best(lambda: _endpos_per_match(p, big), 1, repeat=3)
-    assert t_big < 30 * t_small, (t_small, t_big)
+    text = (unit + "b") * 5_000
+    counts = counted(lambda: [m.endpos for m in p.finditer(text)])
+    assert counts["walked"] <= 2 * len(text), (
+        "finditer walks characters from before the previous match; a "
+        "deliberate change to the conversion needs this bound updated"
+    )

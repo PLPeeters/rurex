@@ -14,6 +14,7 @@ module, `rurex`.
     src/prefilter.rs           lazily derived first-byte prefilter for cold str
     src/flags.rs               flag bit constants -> RegexBuilder options
     src/error.rs               regex::Error -> rurex.error (Exception subclass)
+    src/counters.rs            test-only work counters (`counters` feature, ADR-0028)
         |
     src/lib.rs  #[pymodule]    module init, module-level functions (compile, escape)
 

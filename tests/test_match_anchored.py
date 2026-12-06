@@ -4,8 +4,8 @@ The match is asked of the engine at the window start, so a pattern that
 fails there stops instead of scanning on to the next match or to the end
 of the text. Two kinds of test: differential parity with stdlib `re`
 (`pos`/`endpos` clamping, empty matches, look-behind context before
-`pos`, the scanner's cursor), and cost-scaling tests that fail on a scan
-whose cost follows the haystack length.
+`pos`, the scanner's cursor), and work-counting tests that fail when a
+miss goes through the unanchored engine, which scans on past the start.
 """
 
 import itertools
@@ -15,7 +15,7 @@ import sys
 import pytest
 
 import rurex
-from support import best, same_match, warm_utf8_cache
+from support import same_match, warm_utf8_cache
 
 PATTERNS = [
     r"a",
@@ -177,41 +177,63 @@ def test_scanner_match_with_pos_endpos():
         same_match(o, t, "window")
 
 
-# --- cost scaling ----------------------------------------------------------
+# --- work counts -----------------------------------------------------------
+#
+# The counters (ADR-0028) cannot see how far an engine call reads, so these
+# tests pin the structure that bounds it: a miss asks the start-anchored
+# engine once, never the unanchored search engine that would scan on to the
+# next match or the end of the text.
 
 
-def _failing_haystacks():
-    yield "ascii", rurex.compile(r"a+b"), lambda n: "x" + "a" * n
-    yield "bytes", rurex.compile(rb"a+b"), lambda n: b"x" + b"a" * n
-    yield (
-        "non-ascii (CPython UTF-8 cache warm)",
+# kind -> (pattern, make(n)): a haystack whose `a+b` match fails at the start.
+FAILING_HAYSTACKS = {
+    "ascii": (rurex.compile(r"a+b"), lambda n: "x" + "a" * n),
+    "bytes": (rurex.compile(rb"a+b"), lambda n: b"x" + b"a" * n),
+    "non-ascii, CPython UTF-8 cache warm": (
         rurex.compile(r"a+b"),
         lambda n: warm_utf8_cache("é" + "a" * n),
-    )
-    yield pytest.param(
-        "non-ascii (cold)",
-        rurex.compile(r"a+b"),
-        lambda n: "é" + "a" * n,
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason="a cold non-ASCII str is transcoded to UTF-8 whole on every "
-            "call (ADR-0012), so the call costs O(len) before the engine runs; "
-            "a later window-bounded transcode change owns this cost",
-        ),
-    )
+    ),
+    "non-ascii, cold": (rurex.compile(r"a+b"), lambda n: "é" + "a" * n),
+}
+COLD_TRANSCODE = pytest.mark.xfail(
+    strict=True,
+    reason="a cold non-ASCII str is transcoded to UTF-8 whole on every "
+    "call (ADR-0012), so the call costs O(len) before the engine runs; "
+    "a later window-bounded transcode change owns this cost",
+)
 
 
-@pytest.mark.parametrize("kind,pattern,make", list(_failing_haystacks()))
+@pytest.mark.parametrize("kind", FAILING_HAYSTACKS)
 @pytest.mark.parametrize("method", ["match", "prefixmatch"])
-def test_failed_match_cost_does_not_follow_haystack_length(kind, pattern, make, method):
-    small, big = make(9), make(1_000_000)
+def test_failed_match_asks_only_the_anchored_engine(counted, kind, method):
+    pattern, make = FAILING_HAYSTACKS[kind]
+    text = make(1_000_000)
     call = getattr(pattern, method)
-    assert call(small) is None and call(big) is None
-    t_small = best(lambda: call(small), 2000)
-    t_big = best(lambda: call(big), 100)
-    # A full scan of 1M characters takes hundreds of microseconds; the
-    # bound leaves room for timer noise on a loaded machine.
-    assert t_big < 10 * t_small + 20e-6, (kind, t_small, t_big)
+    assert call(text) is None
+    counts = counted(lambda: call(text))
+    assert counts["anchored"] == 1, (
+        "guards: a miss asks the start-anchored engine exactly once. "
+        "A deliberate engine-path change (a find_at fast path, a prefilter) "
+        "needs this count updated, not the test removed."
+    )
+    assert counts["searched"] == 0, "guards: a miss never takes the unanchored search engine"
+    assert counts["walked"] == 0, "guards: no `pos` walk on a match at the text start"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param(kind, marks=COLD_TRANSCODE) if kind.endswith("cold") else kind
+        for kind in FAILING_HAYSTACKS
+    ],
+)
+@pytest.mark.parametrize("method", ["match", "prefixmatch"])
+def test_failed_match_does_not_transcode_the_whole_text(counted, kind, method):
+    pattern, make = FAILING_HAYSTACKS[kind]
+    text = make(1_000_000)
+    call = getattr(pattern, method)
+    counts = counted(lambda: call(text))
+    assert counts["transcoded"] < len(text)
 
 
 def _lex_pass(tok, text, step):
@@ -219,23 +241,25 @@ def _lex_pass(tok, text, step):
     while pos < n:
         m = tok.match(text, pos)
         pos = m.end() if m and m.end() > pos else pos + step
+    return n
 
 
 @pytest.mark.parametrize("make_text", [str, lambda s: s.encode()], ids=["str", "bytes"])
-def test_lexer_loop_scales_linearly(make_text):
-    # Every position fails (the text has no digit), so a match that scans
-    # on to the end of the text makes the loop quadratic.
+def test_lexer_loop_asks_the_anchored_engine_once_per_position(counted, make_text):
+    # Every position fails (the text has no digit), so a match that
+    # searched on to the end of the text would be quadratic.
     tok = rurex.compile(make_text(r"\d+"))
-    step = 1
-    small, big = make_text("ab -" * 2_000), make_text("ab -" * 20_000)
-    t_small = best(lambda: _lex_pass(tok, small, step), 1, repeat=3)
-    t_big = best(lambda: _lex_pass(tok, big, step), 1, repeat=3)
-    # Linear growth is 10x for 10x the text and a scan to the end of the
-    # text per miss is about 100x, so 30x separates them with room for a
-    # debug build on a shared CI runner. The ticket's 12x target is a
-    # release-build measurement (8.8x ASCII, 9.6x bytes; see the
-    # start-anchored-match report).
-    assert t_big < 30 * t_small, (t_small, t_big)
+    text = make_text("ab -" * 5_000)
+    counts = counted(lambda: _lex_pass(tok, text, 1))
+    assert counts["anchored"] == len(text), (
+        "guards: one anchored engine call per position, so the loop is linear. "
+        "A deliberate engine-path change (a find_at fast path, a prefilter) "
+        "needs this count updated, not the test removed."
+    )
+    assert counts["searched"] == 0, "guards: a miss never takes the unanchored search engine"
+    # No `pos` walk per call (ASCII) and no transcode (ASCII, bytes).
+    assert counts["walked"] == 0
+    assert counts["transcoded"] == 0
 
 
 def test_lexer_loop_with_tokens_matches_re():

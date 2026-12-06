@@ -9,6 +9,7 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes, PyString};
 
+mod counters;
 mod error;
 mod flags;
 mod match_;
@@ -384,6 +385,8 @@ fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(split, m)?)?;
     m.add_function(wrap_pyfunction!(sub, m)?)?;
     m.add_function(wrap_pyfunction!(subn, m)?)?;
+    #[cfg(feature = "counters")]
+    m.add_function(wrap_pyfunction!(counters::counters, m)?)?;
     m.add_class::<Regex>()?;
     m.add_class::<Scanner>()?;
     m.add_class::<RegexSet>()?;

@@ -29,6 +29,7 @@ jobs:
           python3 --version
       - run: cargo fmt --check
       - run: cargo clippy -- -D warnings
+      - run: cargo clippy --features counters -- -D warnings
       - run: cargo test
         env:
           PYO3_PYTHON: python3
@@ -84,6 +85,10 @@ jobs:
           # it; the shared build step invokes .venv/bin/pip).
           uv venv .venv --seed --python "${{ matrix.python-version }}"
       - name: Build extension and run tests
+        env:
+          # The cost tests read the `counters` build's work counters
+          # (ADR-0028); a build without them fails instead of skipping.
+          RUREX_REQUIRE_COUNTERS: "1"
         run: |
           # Free-threaded cells arrive with .venv already created from
           # the uv-managed t-interpreter.
@@ -93,7 +98,7 @@ jobs:
           .venv/bin/pip install --disable-pip-version-check --quiet maturin pytest \
             'tomli; python_version < "3.11"'
           source .venv/bin/activate
-          maturin develop
+          maturin develop --features counters
           python -m pytest tests/ -q
       - name: Conformance suites (CPython test_re, rust-regex corpus, divergences)
         # Two pytest processes, as in `make test-conformance`: the
