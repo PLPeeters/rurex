@@ -195,15 +195,33 @@ Haystacks and `repl` accept any bytes-like object (`bytearray`,
 `Match.string` keeps the original object and `group()` returns plain
 `bytes`. `Match` reads (`group`, `groups`, `groupdict`, `m[...]`,
 `expand`) copy only the slice they return and see the object's current
-contents, clamped to its current length, as `re` does. Unlike `re`,
-which raises `TypeError` for a non-contiguous buffer (for example
+contents, clamped to its current length, as `re` does. One-shot methods
+(`search`, `match`, `fullmatch`, `findall`, `split`, `sub`, `subn`,
+`count`, `is_match`, the module-level forms and `RegexSet`'s methods) read
+such an input in place and do not copy it, so `p.match(buf, pos)` in a
+loop over a `bytearray` costs the same at any buffer size. As in `re`,
+the buffer is exported for the call: while it runs, resizing the object
+(from a callable `repl`, or another thread on a free-threaded build) raises
+`BufferError`, for objects that honor exports (`bytearray`, `memoryview`,
+`array.array`, `mmap`; `ctypes.resize` does not). Writes to the contents
+are not blocked. A scan over any buffer but a `memoryview` of a `bytes`
+object keeps the GIL (a read-only mmap or NumPy view can still sit over
+writable memory), so on a GIL build no other Python thread writes the
+buffer meanwhile, and only `bytes` data lets other threads run during a
+long scan. A callable `repl` can still write the buffer between steps.
+On a free-threaded build a thread that writes the buffer during a scan
+can make its results wrong or inconsistent. That is formally undefined
+behavior in Rust terms and the same exposure as `re` there; in practice
+it does not read outside the buffer, because the export prevents a
+resize. Unlike `re`, which raises
+`TypeError` for a non-contiguous buffer (for example
 `memoryview(b"abcd")[::2]`), rurex accepts it and reads a copy of its
-bytes in C order. One-shot methods
-copy such inputs once per call; `finditer`
-and `scanner` copy once at creation — iteration sees a snapshot, so
-unlike `re` (which locks the buffer and raises `BufferError` on
-resize during iteration), mutation is simply invisible to the
-iterator.
+bytes in C order. The abi3 fallback wheel (ADR-0005)
+copies every bytes-like input, because the stable ABI has no buffer
+access before Python 3.11. `finditer` and `scanner` copy once at creation — iteration
+sees a snapshot, so unlike `re` (which locks the buffer and raises
+`BufferError` on resize during iteration), mutation is simply invisible
+to the iterator.
 
 ## RegexSet objects
 
