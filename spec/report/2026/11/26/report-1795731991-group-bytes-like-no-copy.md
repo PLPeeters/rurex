@@ -125,3 +125,8 @@ and `Match.string` is still the original object.
   triaged, run those suites by hand and compare counts with `HEAD`.
 - [acted] The wall-clock scaling test is replaced by a `copied` counter
   assertion, which does not depend on haystack size or cache.
+- [acted] CI never compiled the abi3 route, which is the only build that
+  uses the memoryview read. The `rust` job now runs `cargo clippy
+  --all-targets --features abi3`, and the 3.10 `python` cell builds an
+  abi3 wheel with `counters`, installs it and runs
+  `tests/test_match_bytes_like.py` and `tests/test_buffers.py`.

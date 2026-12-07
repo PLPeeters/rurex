@@ -30,6 +30,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy -- -D warnings
       - run: cargo clippy --features counters -- -D warnings
+      # The abi3-py310 fallback wheel (ADR-0005) compiles a different set
+      # of code (no `Py_buffer` before 3.11).
+      - run: cargo clippy --all-targets --features abi3 -- -D warnings
       - run: cargo test
         env:
           PYO3_PYTHON: python3
@@ -112,3 +115,19 @@ jobs:
             tests/rustregex/vendored_corpus_parity.py \
             tests/divergences/vendored_divergences_live.py \
             tests/divergences/vendored_divergences_engine.py -q
+      - name: abi3 build (3.10 floor, ADR-0005)
+        # The abi3-py310 wheel reads bytes-like haystacks through the
+        # memoryview route, which the default build never compiles.
+        # `counters` is on because the cost tests need it under
+        # RUREX_REQUIRE_COUNTERS. Last, so the conformance suites above
+        # ran on the default build.
+        if: ${{ matrix.python-version == '3.10' }}
+        env:
+          RUREX_REQUIRE_COUNTERS: "1"
+        run: |
+          source .venv/bin/activate
+          maturin build --release --features abi3,counters --out "$RUNNER_TEMP/abi3-wheels"
+          # The glob doubles as the check that the wheel is abi3.
+          pip install --disable-pip-version-check --quiet --force-reinstall \
+            "$RUNNER_TEMP"/abi3-wheels/rurex-*-cp310-abi3-*.whl
+          python -m pytest tests/test_match_bytes_like.py tests/test_buffers.py -q
