@@ -194,3 +194,6 @@ impl RegexSet {
         PyList::new(py, flags_vec)
     }
 }
+
+// A pyclass must not need more than 16-byte alignment (ADR-0029).
+const _: () = assert!(std::mem::align_of::<RegexSet>() <= 16);

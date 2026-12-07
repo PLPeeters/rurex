@@ -10,6 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes, PyString};
 
 mod counters;
+mod engine_cache;
 mod error;
 mod flags;
 mod match_;
