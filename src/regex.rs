@@ -284,14 +284,18 @@ fn next_boundary(s: &str, at: usize) -> usize {
 /// releases the GIL during matching at any size).
 const GIL_RELEASE_MIN_HAY: usize = 4 * 1024;
 
-/// `py.detach(f)` when the scan window is large enough to be worth
-/// releasing the GIL for; `f()` GIL-held otherwise.
-fn maybe_detach<F, T>(py: Python<'_>, hay_len: usize, f: F) -> T
+/// `py.detach(f)` when the haystack cannot change under the scan and the
+/// scan window is large enough to be worth releasing the GIL for; `f()`
+/// GIL-held otherwise. `can_detach` is `HayKeep::detachable`: a writable
+/// borrowed buffer keeps the thread attached, because another Python
+/// thread could write it while the scan reads it.
+fn maybe_detach<F, T>(py: Python<'_>, can_detach: bool, hay_len: usize, f: F) -> T
 where
     F: Ungil + FnOnce() -> T,
     T: Ungil,
 {
-    if hay_len >= GIL_RELEASE_MIN_HAY {
+    if can_detach && hay_len >= GIL_RELEASE_MIN_HAY {
+        counters::add(Counter::Detached, 1);
         py.detach(f)
     } else {
         f()
@@ -643,11 +647,11 @@ pub(crate) fn bytes_like_slice<'py>(
 }
 
 /// Copy bytes `start..end` out of `obj`'s buffer, clamped to its current
-/// length. `PyBUF_SIMPLE` asks for a C-contiguous run of bytes, so an
-/// object that is not a buffer, or whose layout is strided or released,
-/// fails the request: `Ok(None)`, and the caller takes the memoryview
-/// route, which also raises `re`'s errors. An allocation failure is a
-/// real error and propagates.
+/// length. An object that is not a buffer, or whose layout is strided or
+/// released, is refused by `Export::get`: `Ok(None)`, and the caller
+/// takes the memoryview route, which also raises `re`'s errors. An
+/// allocation failure is a real error and propagates; the export is
+/// released on every path, because `buf` drops with the function.
 #[cfg(not(feature = "abi3"))]
 fn buffer_piece<'py>(
     py: Python<'py>,
@@ -655,44 +659,25 @@ fn buffer_piece<'py>(
     start: usize,
     end: usize,
 ) -> PyResult<Option<Bound<'py, PyBytes>>> {
-    let mut view = std::mem::MaybeUninit::<pyo3::ffi::Py_buffer>::uninit();
-    // SAFETY: on success `PyObject_GetBuffer` initializes `view`, which is
-    // released below before it leaves this function.
-    if unsafe {
-        pyo3::ffi::PyObject_GetBuffer(obj.as_ptr(), view.as_mut_ptr(), pyo3::ffi::PyBUF_SIMPLE)
-    } != 0
-    {
-        drop(PyErr::fetch(py));
+    let Some(buf) = Export::get(obj)? else {
         return Ok(None);
-    }
-    // SAFETY: the call above succeeded.
-    let mut view = unsafe { view.assume_init() };
-    // A simple export is `len` contiguous bytes at `buf`; an empty one
-    // may carry a null pointer, so an empty piece never reads from it.
-    let len = view.len as usize;
-    let end = end.min(len);
-    let start = start.min(end);
-    let src = if start == end {
-        c"".as_ptr()
-    } else {
-        // SAFETY: `start < end <= len`, inside the exported allocation.
-        unsafe { view.buf.cast::<std::ffi::c_char>().add(start) }
     };
-    // SAFETY: `src` points at `end - start` readable bytes (the export
-    // keeps `len` bytes at `buf` readable until the release below). This
-    // call runs no Python code, so on a GIL build no thread writes the
-    // buffer during the copy; a free-threaded build can race a writer on
-    // the bytes (not their allocation), as `bytes(bytearray)` does. It
-    // returns null on allocation failure, which is checked only after the
-    // release, so the export is never leaked.
-    let ptr = unsafe { pyo3::ffi::PyBytes_FromStringAndSize(src, (end - start) as isize) };
-    // SAFETY: `view` is a live export obtained above, released once.
-    unsafe { pyo3::ffi::PyBuffer_Release(&mut view) };
+    let data = buf.bytes();
+    let end = end.min(data.len());
+    let piece = &data[start.min(end)..end];
+    // SAFETY: `piece` is `piece.len()` readable bytes (an empty slice is
+    // never dereferenced). The call runs no Python code, so on a GIL build
+    // no thread writes the buffer during the copy; a free-threaded build
+    // can race a writer on the bytes (not their allocation), as
+    // `bytes(bytearray)` does. It returns null on allocation failure.
+    let ptr = unsafe {
+        pyo3::ffi::PyBytes_FromStringAndSize(piece.as_ptr().cast(), piece.len() as isize)
+    };
     if ptr.is_null() {
         return Err(PyErr::fetch(py));
     }
     if cfg!(feature = "counters") {
-        counters::add(Counter::Copied, end - start);
+        counters::add(Counter::Copied, piece.len());
     }
     // SAFETY: `ptr` is a new reference to a `bytes` object.
     Ok(Some(unsafe {
@@ -701,9 +686,11 @@ fn buffer_piece<'py>(
 }
 
 /// Owns the haystack source for one call: the original `str`/`bytes`
-/// object (borrowed zero-copy, subclasses included) or a `bytes` copy
-/// of a bytes-like input (bytearray, memoryview, array, ...). `hay()`
-/// derives the borrowed view, so call sites bind the `HayKeep` first.
+/// object (borrowed zero-copy, subclasses included), a bytes-like input
+/// (bytearray, memoryview, array, ...) read in place through an exported
+/// buffer, or a `bytes` copy of a bytes-like input that cannot be read in
+/// place. `hay()` derives the borrowed view, so call sites bind the
+/// `HayKeep` first.
 pub(crate) enum HayKeep<'py> {
     Text(Bound<'py, PyString>, Option<crate::utf8::Utf8Scratch>),
     /// `copied` is true when `bound` is a snapshot of a bytes-like
@@ -711,6 +698,17 @@ pub(crate) enum HayKeep<'py> {
     Bytes {
         bound: Bound<'py, PyBytes>,
         copied: bool,
+    },
+    /// A C-contiguous bytes-like object, read in place. The export is
+    /// held until this value drops, so an exporter that honors exports
+    /// is not resized or freed while a scan runs.
+    ///
+    /// `immutable` is true only for a memoryview of a `bytes` object
+    /// (`borrow_buffer` decides), which is when a scan may release the GIL.
+    #[cfg(not(feature = "abi3"))]
+    Buffer {
+        buf: Export,
+        immutable: bool,
     },
 }
 
@@ -762,13 +760,143 @@ impl<'py> HayKeep<'py> {
                 }
             }
             HayKeep::Bytes { bound, .. } => Ok(Some(Hay::Bytes(bound.as_bytes()))),
+            #[cfg(not(feature = "abi3"))]
+            HayKeep::Buffer { buf, .. } => Ok(Some(Hay::Bytes(buf.bytes()))),
+        }
+    }
+
+    /// Whether a scan over this haystack may release the GIL. `str`,
+    /// `bytes` and copies own immutable data. A borrowed buffer qualifies
+    /// only when its root is `bytes`; any other (a bytearray, an array, an
+    /// mmap, a read-only view of writable memory) could be written by
+    /// another Python thread during a GIL-free scan.
+    pub(crate) fn detachable(&self) -> bool {
+        match self {
+            #[cfg(not(feature = "abi3"))]
+            HayKeep::Buffer { immutable, .. } => *immutable,
+            _ => true,
         }
     }
 }
 
+/// A held `PyBUF_SIMPLE` export of a bytes-like object: `len` contiguous
+/// bytes, released when the value drops (so on every path, including an
+/// allocation failure while copying out of it). `PyBUF_SIMPLE` is what
+/// makes a strided, released or non-buffer object fail the request. It
+/// also makes moving the struct safe: a simple request leaves `shape`,
+/// `strides` and `suboffsets` null, so nothing in it points back into
+/// itself (`PyBuffer_FillInfo` aims `shape` at the struct's own `len` only
+/// when the consumer asks for a shape).
+///
+/// An exporter that honors exports (bytearray, memoryview, array, mmap)
+/// does not resize or free the memory while the export is held;
+/// `ctypes.resize` ignores exports, so this is not universal.
+#[cfg(not(feature = "abi3"))]
+pub(crate) struct Export(pyo3::ffi::Py_buffer);
+
+#[cfg(not(feature = "abi3"))]
+impl Export {
+    /// `Ok(None)` when the object cannot be exported this way: it is not a
+    /// buffer (`TypeError`), not C-contiguous (`BufferError`, a strided
+    /// memoryview) or a released memoryview (`ValueError`). The caller
+    /// then goes through `bytes_like` or the memoryview route, which also
+    /// raise `re`'s errors. Any other exception, such as one raised by a
+    /// PEP 688 `__buffer__`, an interrupt or a memory error, propagates.
+    fn get(obj: &Bound<'_, PyAny>) -> PyResult<Option<Self>> {
+        let mut view = std::mem::MaybeUninit::<pyo3::ffi::Py_buffer>::uninit();
+        // SAFETY: on success `PyObject_GetBuffer` initializes `view`, which
+        // `Drop` releases.
+        let status = unsafe {
+            pyo3::ffi::PyObject_GetBuffer(obj.as_ptr(), view.as_mut_ptr(), pyo3::ffi::PyBUF_SIMPLE)
+        };
+        if status != 0 {
+            let py = obj.py();
+            let err = PyErr::fetch(py);
+            let refused = err.is_instance_of::<PyTypeError>(py)
+                || err.is_instance_of::<pyo3::exceptions::PyBufferError>(py)
+                || err.is_instance_of::<PyValueError>(py);
+            return if refused { Ok(None) } else { Err(err) };
+        }
+        // SAFETY: the call above succeeded.
+        Ok(Some(Export(unsafe { view.assume_init() })))
+    }
+
+    /// The exported bytes.
+    ///
+    /// The bytes themselves can still change under a read, which is a data
+    /// race in Rust terms (undefined behavior). A scan with the GIL held
+    /// is exposed to a callable `repl` writing the buffer between steps
+    /// and, on a free-threaded build, to another thread; in practice the
+    /// data race changes what is read, and the blocked resize keeps the
+    /// read inside the allocation. A scan with the GIL released runs only
+    /// over `bytes` data (`HayKeep::detachable`), so on a GIL build no
+    /// thread writes the buffer during a scan.
+    fn bytes(&self) -> &[u8] {
+        let len = self.0.len as usize;
+        if len == 0 {
+            // An empty export may carry a null or dangling pointer.
+            return &[];
+        }
+        // SAFETY: a simple export is `len` readable bytes at `buf` until
+        // the release in `Drop`.
+        unsafe { std::slice::from_raw_parts(self.0.buf.cast::<u8>(), len) }
+    }
+}
+
+#[cfg(not(feature = "abi3"))]
+impl Drop for Export {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is a live export, released once; the interpreter
+        // is attached for the release.
+        Python::attach(|_| unsafe { pyo3::ffi::PyBuffer_Release(&mut self.0) });
+    }
+}
+
+/// `Export::get` for a whole-call scan, with whether that memory is
+/// immutable.
+///
+/// Only a memoryview of a `bytes` object counts as immutable (a `bytes`
+/// haystack itself never gets here). A read-only export proves nothing
+/// about the memory behind it: an `ACCESS_READ` mmap, a read-only NumPy
+/// view of a writable array, `memoryview(bytearray).toreadonly()` and a
+/// PEP 688 exporter returning a read-only view of a bytearray are all
+/// read-only over memory another thread can write.
+#[cfg(not(feature = "abi3"))]
+fn borrow_buffer(obj: &Bound<'_, PyAny>) -> PyResult<Option<(Export, bool)>> {
+    let Some(buf) = Export::get(obj)? else {
+        return Ok(None);
+    };
+    let immutable = obj
+        .cast::<PyMemoryView>()
+        .ok()
+        .and_then(|view| view.getattr("obj").ok())
+        .is_some_and(|root| root.cast::<PyBytes>().is_ok());
+    Ok(Some((buf, immutable)))
+}
+
+/// The haystack of a one-shot call. A bytes-like input is read in place
+/// for the duration of the call, as `re` does, except under the abi3
+/// build, whose 3.10 floor has no `Py_buffer` (ADR-0005): it copies.
 pub(crate) fn extract_hay<'py>(
     bytes_mode: bool,
     obj: &'py Bound<'py, PyAny>,
+) -> PyResult<HayKeep<'py>> {
+    extract_hay_impl(bytes_mode, obj, true)
+}
+
+/// The haystack of an iterator (`finditer`, the scanners): a bytes-like
+/// input is copied once, so the iterator outlives the call.
+pub(crate) fn extract_snapshot_hay<'py>(
+    bytes_mode: bool,
+    obj: &'py Bound<'py, PyAny>,
+) -> PyResult<HayKeep<'py>> {
+    extract_hay_impl(bytes_mode, obj, false)
+}
+
+fn extract_hay_impl<'py>(
+    bytes_mode: bool,
+    obj: &'py Bound<'py, PyAny>,
+    #[cfg_attr(feature = "abi3", expect(unused_variables))] borrow: bool,
 ) -> PyResult<HayKeep<'py>> {
     if bytes_mode {
         if let Ok(bound) = obj.cast::<PyBytes>() {
@@ -784,7 +912,16 @@ pub(crate) fn extract_hay<'py>(
                 "cannot use a bytes pattern on a string-like object",
             ));
         }
+        #[cfg(not(feature = "abi3"))]
+        if borrow {
+            if let Some((buf, immutable)) = borrow_buffer(obj)? {
+                return Ok(HayKeep::Buffer { buf, immutable });
+            }
+        }
         let owned = bytes_like(obj.py(), obj)?;
+        if cfg!(feature = "counters") {
+            counters::add(Counter::Copied, owned.as_bytes().len());
+        }
         Ok(HayKeep::Bytes {
             bound: owned,
             copied: true,
@@ -1181,6 +1318,7 @@ impl Regex {
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
         let re = this.clone_ref(py);
         let mut keep = extract_hay(bytes_mode, string)?;
+        let detach = keep.detachable();
         let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
             return Ok(None);
         };
@@ -1194,8 +1332,9 @@ impl Regex {
                 let hay = &s[pb..eb];
                 match slf.anchored() {
                     Some(Inner::Text(engine)) => {
-                        let spans =
-                            maybe_detach(py, hay.len(), || captures_spans_text(engine, hay, 0));
+                        let spans = maybe_detach(py, detach, hay.len(), || {
+                            captures_spans_text(engine, hay, 0)
+                        });
                         Ok(spans.map(|mut sp| {
                             for span in sp.iter_mut() {
                                 *span = span.map(|(a, b)| (a + pb, b + pb));
@@ -1219,7 +1358,7 @@ impl Regex {
                             Inner::Bytes(_) => unreachable!(),
                         };
                         let whole = &s[..eb];
-                        let spans = maybe_detach(py, whole.len(), || {
+                        let spans = maybe_detach(py, detach, whole.len(), || {
                             captures_spans_text(engine, whole, pb)
                         });
                         Ok(spans.filter(|sp| sp[0] == Some((pb, eb))).map(|mut sp| {
@@ -1244,8 +1383,9 @@ impl Regex {
                 let hay = &b[pb..eb];
                 match slf.anchored() {
                     Some(Inner::Bytes(engine)) => {
-                        let spans =
-                            maybe_detach(py, hay.len(), || captures_spans_bytes(engine, hay, 0));
+                        let spans = maybe_detach(py, detach, hay.len(), || {
+                            captures_spans_bytes(engine, hay, 0)
+                        });
                         Ok(spans.map(|sp| {
                             let sp = offset_spans(sp, pb);
                             Match::new(
@@ -1265,7 +1405,7 @@ impl Regex {
                             Inner::Text(_) => unreachable!(),
                         };
                         let whole = &b[..eb];
-                        let spans = maybe_detach(py, whole.len(), || {
+                        let spans = maybe_detach(py, detach, whole.len(), || {
                             captures_spans_bytes(engine, whole, pb)
                         });
                         Ok(spans.filter(|sp| sp[0] == Some((pb, eb))).map(|sp| {
@@ -1293,7 +1433,7 @@ impl Regex {
     ) -> PyResult<FindIter> {
         let slf = this.bind(py).get();
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
-        let mut keep = extract_hay(bytes_mode, string)?;
+        let mut keep = extract_snapshot_hay(bytes_mode, string)?;
         // A bytes-like input (bytearray, memoryview, ...) is copied
         // once here: the iterator sees a snapshot, like `re` sees a
         // locked buffer (resize during iteration is invisible instead
@@ -1456,6 +1596,7 @@ impl Regex {
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
         let re = this.clone_ref(py);
         let mut keep = extract_hay(bytes_mode, string)?;
+        let detach = keep.detachable();
         let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
             return Ok(None);
         };
@@ -1471,7 +1612,9 @@ impl Regex {
                     Inner::Bytes(_) => unreachable!(),
                 };
                 let hay = &s[..eb];
-                let spans = maybe_detach(py, hay.len(), || captures_spans_text(engine, hay, pb));
+                let spans = maybe_detach(py, detach, hay.len(), || {
+                    captures_spans_text(engine, hay, pb)
+                });
                 Ok(spans.map(|mut sp| {
                     to_py_spans(s, ascii, (pb, pc), &mut sp);
                     Match::new(
@@ -1494,7 +1637,9 @@ impl Regex {
                     Inner::Text(_) => unreachable!(),
                 };
                 let hay = &b[..eb];
-                let spans = maybe_detach(py, hay.len(), || captures_spans_bytes(engine, hay, pb));
+                let spans = maybe_detach(py, detach, hay.len(), || {
+                    captures_spans_bytes(engine, hay, pb)
+                });
                 Ok(spans.map(|sp| {
                     Match::new(
                         re,
@@ -1522,6 +1667,7 @@ impl Regex {
     ) -> PyResult<usize> {
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
         let mut keep = extract_hay(bytes_mode, string)?;
+        let detach = keep.detachable();
         let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
             return Ok(0);
         };
@@ -1536,7 +1682,7 @@ impl Regex {
                     Inner::Bytes(_) => unreachable!(),
                 };
                 let retry = slf.retry_engine().map(Arc::as_ref);
-                Ok(maybe_detach(py, eb - pb, || {
+                Ok(maybe_detach(py, detach, eb - pb, || {
                     count_text(engine, retry, s, pb, eb)
                 }))
             }
@@ -1549,7 +1695,7 @@ impl Regex {
                     Inner::Text(_) => unreachable!(),
                 };
                 let retry = slf.retry_engine().map(Arc::as_ref);
-                Ok(maybe_detach(py, eb - pb, || {
+                Ok(maybe_detach(py, detach, eb - pb, || {
                     count_bytes(engine, retry, b, pb, eb)
                 }))
             }
@@ -1566,6 +1712,7 @@ impl Regex {
         let slf = this.bind(py).get();
         let bytes_mode = matches!(slf.inner, Inner::Bytes(_));
         let mut keep = extract_hay(bytes_mode, string)?;
+        let detach = keep.detachable();
         let Some(hay) = keep.hay_with(slf.cold().as_ref(), slf.stand_in)? else {
             return Ok(PyList::empty(py));
         };
@@ -1577,7 +1724,7 @@ impl Regex {
                 };
                 let retry = slf.retry_engine().map(Arc::as_ref);
                 let groups = slf.groups;
-                let spans = maybe_detach(py, eb - pb, || {
+                let spans = maybe_detach(py, detach, eb - pb, || {
                     scan_all_flat_text(engine, retry, s, pb, eb, groups)
                 });
                 findall_list_text(py, s, groups, &spans, mapped)
@@ -1588,7 +1735,7 @@ impl Regex {
                 };
                 let retry = slf.retry_engine().map(Arc::as_ref);
                 let groups = slf.groups;
-                let spans = maybe_detach(py, eb - pb, || {
+                let spans = maybe_detach(py, detach, eb - pb, || {
                     scan_all_flat_bytes(engine, retry, b, pb, eb, groups)
                 });
                 findall_list_bytes(py, b, groups, &spans)
@@ -1657,6 +1804,7 @@ impl Regex {
     /// True if the pattern matches anywhere in `text`.
     fn is_match<'py>(&self, py: Python<'py>, string: &Bound<'py, PyAny>) -> PyResult<bool> {
         let mut keep = extract_hay(matches!(self.inner, Inner::Bytes(_)), string)?;
+        let detach = keep.detachable();
         let Some(hay) = keep.hay_with(self.cold().as_ref(), self.stand_in)? else {
             return Ok(false);
         };
@@ -1666,7 +1814,7 @@ impl Regex {
                     Inner::Text(re) => re,
                     Inner::Bytes(_) => unreachable!(),
                 };
-                Ok(maybe_detach(py, s.len(), || {
+                Ok(maybe_detach(py, detach, s.len(), || {
                     re.with(|engine, _| engine.is_match(s))
                 }))
             }
@@ -1675,7 +1823,7 @@ impl Regex {
                     Inner::Bytes(re) => re,
                     Inner::Text(_) => unreachable!(),
                 };
-                Ok(maybe_detach(py, b.len(), || {
+                Ok(maybe_detach(py, detach, b.len(), || {
                     re.with(|engine, _| engine.is_match(b))
                 }))
             }
@@ -2359,6 +2507,8 @@ pub(crate) fn substitute(
     };
 
     let mut keep = extract_hay(bytes_mode, string)?;
+
+    let detach = keep.detachable();
     let ascii = crate::utf8::is_ascii_obj(string);
     let Some(hay) = keep.hay_with(reg.cold().as_ref(), reg.stand_in)? else {
         // Nothing matched: the haystack itself, as in `split_from`.
@@ -2377,7 +2527,7 @@ pub(crate) fn substitute(
     match (hay, &reg.inner) {
         (Hay::Text(s, mapped), Inner::Text(engine)) => {
             if let Some(lit) = &literal {
-                let (out, n) = maybe_detach(py, s.len(), || {
+                let (out, n) = maybe_detach(py, detach, s.len(), || {
                     engine.with(|engine, _| {
                         replace_literal(
                             s.as_bytes(),
@@ -2455,7 +2605,7 @@ pub(crate) fn substitute(
         }
         (Hay::Bytes(b), Inner::Bytes(engine)) => {
             if let Some(lit) = &literal {
-                let (out, n) = maybe_detach(py, b.len(), || {
+                let (out, n) = maybe_detach(py, detach, b.len(), || {
                     engine.with(|engine, _| {
                         replace_literal(
                             b,

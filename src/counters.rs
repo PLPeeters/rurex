@@ -22,10 +22,13 @@ pub(crate) enum Counter {
     /// and a callable `sub`.
     Searched,
     /// Bytes copied out of a bytes-like haystack (bytearray, memoryview,
-    /// array, ...) by `Match` reads.
+    /// array, ...): by `Match` reads, and whole when a call or an iterator
+    /// takes a snapshot instead of reading in place.
     Copied,
     /// Search-state bundles built (a cold lazy DFA and capture scratch).
     Caches,
+    /// Scans that ran with the GIL released.
+    Detached,
 }
 
 #[cfg(feature = "counters")]
@@ -38,7 +41,7 @@ mod on {
     use super::Counter;
 
     thread_local! {
-        static COUNTS: Cell<[u64; 6]> = const { Cell::new([0; 6]) };
+        static COUNTS: Cell<[u64; 7]> = const { Cell::new([0; 7]) };
     }
 
     #[inline]
@@ -62,6 +65,7 @@ mod on {
         out.set_item("searched", all[Counter::Searched as usize])?;
         out.set_item("copied", all[Counter::Copied as usize])?;
         out.set_item("caches", all[Counter::Caches as usize])?;
+        out.set_item("detached", all[Counter::Detached as usize])?;
         Ok(out)
     }
 }

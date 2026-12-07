@@ -205,11 +205,15 @@ is the only expected failure at the boundary and always maps to
 `src/utf8/simd.rs`, and the UCS scan in `src/prefilter.rs`), authorized
 by [adr/0012-simd-transcoder-and-detected-layout.md](adr/0012-simd-transcoder-and-detected-layout.md),
 [adr/0013-cold-str-required-prefix-prefilter.md](adr/0013-cold-str-required-prefix-prefilter.md),
-and [adr/0014-gil-released-transcode.md](adr/0014-gil-released-transcode.md),
-and to the cache handoff in `src/engine_cache.rs` (one `Box::from_raw` in
+and [adr/0014-gil-released-transcode.md](adr/0014-gil-released-transcode.md);
+to the cache handoff in `src/engine_cache.rs` (one `Box::from_raw` in
 `Handoff::drop`, the dereference of a held slot pointer, one
 `ManuallyDrop::take`), authorized by
-[adr/0030-engine-cache-handoff.md](adr/0030-engine-cache-handoff.md).
+[adr/0030-engine-cache-handoff.md](adr/0030-engine-cache-handoff.md),
+and to the `Py_buffer` export of a bytes-like object, `Export` in
+`src/regex.rs` (`PyObject_GetBuffer`, `PyBuffer_Release`, one
+`slice::from_raw_parts`) and the `bytes` allocation in `buffer_piece`,
+authorized by [adr/0031-borrow-bytes-like-one-shot.md](adr/0031-borrow-bytes-like-one-shot.md).
 A pyclass must not need more than 16-byte alignment, so over-aligned
 state (an `Engine`) sits behind a `Box` (ADR-0030).
 Everything else relies on PyO3 and the regex crates handling their own
@@ -276,6 +280,38 @@ The detach is safe because `utf8_of_filtered` holds the
 buffer cannot move or be freed while another Python thread runs. The
 raw pointer crosses the detach as a `usize` because raw pointers are
 not `Ungil`; the scratch still comes from the calling thread's pool.
+
+A bytes-like haystack (bytearray, memoryview, array, mmap, ...) of a
+one-shot call is borrowed the same way. `extract_hay` exports its
+`Py_buffer` (`Export`, a `PyBUF_SIMPLE` request) and keeps it in `HayKeep::Buffer` until
+the call returns, so an exporter that honors exports (`ctypes.resize`
+does not) cannot be resized or freed while a scan runs: CPython raises
+`BufferError` on a resize meanwhile, as in `re`. A C-contiguous export is
+read where it lies; anything else (a strided memoryview, which `re`
+rejects) takes the old `bytes(obj)` copy, which also raises `re`'s
+`TypeError` for non-buffers.
+
+The export stops a resize, not a write, so the GIL rule differs from
+`str` and `bytes`: `HayKeep::detachable` is true for `str`, `bytes`,
+copies, and a memoryview whose `.obj` is a `bytes` instance. That is an
+allowlist, not a read-only check: a read-only export can sit over
+writable memory (an `ACCESS_READ` mmap, a read-only NumPy view of a
+writable array, `memoryview(bytearray).toreadonly()`, a PEP 688 exporter
+returning a read-only view of a bytearray). Every
+`maybe_detach` site and `RegexSet`'s scans take it, and a scan over a
+writable buffer keeps the thread attached. On a GIL build no other Python
+thread can then write the buffer during the scan; a callable `repl` can
+still write it between steps, which is formally a data race and benign.
+On a free-threaded build no attach state excludes writers, and the scan
+can read bytes another thread writes: results can be wrong or
+inconsistent. That is formally undefined behavior; in practice the read
+stays inside the allocation, because the export blocks the resize. `re`
+has the same exposure there. `finditer` and the scanners ask
+`extract_snapshot_hay` instead, which always copies, because the
+iterator outlives the call. The abi3 build copies everywhere:
+`Py_buffer` is stable-ABI only from 3.11 and the wheel targets 3.10
+(ADR-0005). See
+[adr/0031-borrow-bytes-like-one-shot.md](adr/0031-borrow-bytes-like-one-shot.md).
 
 The transcoded buffer lives for the duration of the call (`HayKeep`),
 so re-scans of a string only rurex touched re-transcode each time —
