@@ -1,7 +1,7 @@
 # Work counters behind a Cargo feature replace wall-clock cost tests
 
 Date: 2026-12-06
-Status: accepted (revised 2026-12-07: added the `copied` counter; revised 2026-12-07: added the `caches` counter)
+Status: accepted (revised 2026-12-07: added the `copied` counter; revised 2026-12-07: `copied` also counts haystack snapshots, and the `caches` and `detached` counters were added)
 
 ## Context
 
@@ -22,21 +22,25 @@ not report them.
 ## Decision
 
 1. **A `counters` Cargo feature, off by default.** With it, `src/counters.rs`
-   keeps six thread-local counts and the extension gains a private
+   keeps seven thread-local counts and the extension gains a private
    `rurex._counters()` that returns them as a dict and resets them:
    `walked` (characters walked to map `pos`/`endpos` or spans to byte
    offsets), `transcoded` (characters transcoded to UTF-8), `anchored`
    (calls into the start-anchored engine), `searched` (single-step capture
    calls: `search`, `fullmatch`, `finditer` and scanner steps, and the
    per-match steps of `split` and a callable `sub`), `copied` (bytes
-   copied out of a bytes-like haystack by `Match` reads), `caches`
-   (search-state bundles built, each a cold lazy DFA). Without the
+   copied out of a bytes-like haystack by `Match` reads, and whole when a
+   call or an iterator takes a snapshot instead of reading in place),
+   `caches` (search-state bundles built, each a cold lazy DFA),
+   `detached` (scans that ran with the GIL released). Without the
    feature `counters::add` is an empty inline function and `_counters`
    does not exist.
 2. **Tests assert counts.** Each former timing test asserts exact or
    tightly bounded counts that separate the fixed behaviour from the
    regression: a `Match` read over a bytes-like haystack has
    `copied` equal to the sum of the piece lengths, not the haystack size;
+   a one-shot call over a bytearray has `copied == 0`; a scan over
+   `bytes` data has `detached == 1` and over a writable buffer `0`;
    rotating through 40 patterns builds 40 `caches` once, then none;
    a miss has `anchored == 1`, `searched == 0`, `walked == 0`;
    a lexer loop over n positions has `anchored == n`; an ASCII `pos` near
