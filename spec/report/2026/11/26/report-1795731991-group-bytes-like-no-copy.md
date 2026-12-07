@@ -105,11 +105,11 @@ and `Match.string` is still the original object.
   whole-buffer borrow needs its own helper, because the abi3-py310 build
   has no `Py_buffer` accessor (it needs
   `cfg(any(not(Py_LIMITED_API), Py_3_11))` or another approach).
-- [needs-decision] rurex accepts a non-contiguous memoryview haystack
+- [acted] rurex accepts a non-contiguous memoryview haystack
   (logical C-order bytes) where `re` raises `TypeError`. This existing
-  behavior is pinned by `test_non_contiguous_memoryview_is_still_read`
-  but `spec/docs/api.md` does not list it as a difference from `re`.
-  Decide: document it, or reject such views.
+  behavior is pinned by `test_non_contiguous_memoryview_is_still_read`.
+  Decided: keep it and document it; `spec/docs/api.md` (Bytes mode) now
+  lists it as a difference from `re`.
 - [open] A group read on a strided memoryview still flattens the whole
   view per call, so reading groups across a `finditer` over one stays
   quadratic. It is reachable only because of the previous item.

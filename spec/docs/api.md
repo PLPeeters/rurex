@@ -195,7 +195,10 @@ Haystacks and `repl` accept any bytes-like object (`bytearray`,
 `Match.string` keeps the original object and `group()` returns plain
 `bytes`. `Match` reads (`group`, `groups`, `groupdict`, `m[...]`,
 `expand`) copy only the slice they return and see the object's current
-contents, clamped to its current length, as `re` does. One-shot methods
+contents, clamped to its current length, as `re` does. Unlike `re`,
+which raises `TypeError` for a non-contiguous buffer (for example
+`memoryview(b"abcd")[::2]`), rurex accepts it and reads a copy of its
+bytes in C order. One-shot methods
 copy such inputs once per call; `finditer`
 and `scanner` copy once at creation — iteration sees a snapshot, so
 unlike `re` (which locks the buffer and raises `BufferError` on
