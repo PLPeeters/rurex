@@ -1,7 +1,8 @@
 # Per-thread capture-location scratch instead of `Captures` per call
 
 Date: 2026-10-20
-Status: accepted
+Status: accepted (superseded in part by ADR-0030: the scratch now lives in the
+per-engine cache bundle, not a thread-local table)
 
 ## Context
 
