@@ -24,6 +24,8 @@ pub(crate) enum Counter {
     /// Bytes copied out of a bytes-like haystack (bytearray, memoryview,
     /// array, ...) by `Match` reads.
     Copied,
+    /// Search-state bundles built (a cold lazy DFA and capture scratch).
+    Caches,
 }
 
 #[cfg(feature = "counters")]
@@ -36,7 +38,7 @@ mod on {
     use super::Counter;
 
     thread_local! {
-        static COUNTS: Cell<[u64; 5]> = const { Cell::new([0; 5]) };
+        static COUNTS: Cell<[u64; 6]> = const { Cell::new([0; 6]) };
     }
 
     #[inline]
@@ -59,6 +61,7 @@ mod on {
         out.set_item("anchored", all[Counter::Anchored as usize])?;
         out.set_item("searched", all[Counter::Searched as usize])?;
         out.set_item("copied", all[Counter::Copied as usize])?;
+        out.set_item("caches", all[Counter::Caches as usize])?;
         Ok(out)
     }
 }

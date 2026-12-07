@@ -77,7 +77,8 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
 - [adr/0017-thread-local-capture-locations.md](adr/0017-thread-local-capture-locations.md) —
   one `CaptureLocations` per pattern per thread, keyed by a never-reused
   pattern id, so `search`/`finditer`/`sub` steps and grouped `findall`
-  matches stop allocating a `Captures` per call.
+  matches stop allocating a `Captures` per call (the scratch lives in
+  the engine's cache bundle since ADR-0029).
 - [adr/0018-free-threaded-per-call-cost.md](adr/0018-free-threaded-per-call-cost.md) —
   per-thread engine clones were measured and reverted: the shared engine
   pool is not what stops the free-threaded rows from scaling, per-call
@@ -87,10 +88,10 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   that builds no result object, defined as the length of the same
   iteration.
 - [adr/0019-per-thread-engines.md](adr/0019-per-thread-engines.md) —
-  supersedes ADR-0018: a per-thread engine clone (own cache pool, shared
-  program) is what makes short-haystack scans scale on free-threaded
-  Python; ADR-0018's refutation rested on a probe that recreated threads
-  per round.
+  supersedes ADR-0018: a cache the thread owns, not the shared pool, is
+  what makes short-haystack scans scale on free-threaded Python;
+  ADR-0018's refutation rested on a probe that recreated threads per
+  round. Its per-thread clone design is superseded in part by ADR-0029.
 - [adr/0021-conformance-suites-on-every-python.md](adr/0021-conformance-suites-on-every-python.md) —
   conformance suites run on every CI cell: the 3.13-triaged ledgers
   plus per-version drift tables for the live `re` oracle, and
@@ -123,6 +124,12 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   a `counters` Cargo feature exposes `rurex._counters()`; the cost tests
   assert work counts instead of wall-clock ratios, and CI makes a missing
   counter a failure.
+- [adr/0029-engine-cache-handoff.md](adr/0029-engine-cache-handoff.md) —
+  supersedes the per-thread clone design of ADR-0019 and the scratch
+  location of ADR-0017: each engine hands out up to four cache bundles
+  through padded atomic slots, with a bounded per-thread table as the
+  busy path, so rotating through many patterns no longer rebuilds a
+  cold cache per call.
 
 Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

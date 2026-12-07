@@ -1,7 +1,9 @@
 # Per-thread engine clones for free-threaded scaling
 
 Date: 2026-10-21
-Status: accepted (supersedes ADR-0018)
+Status: accepted (supersedes ADR-0018; superseded in part by ADR-0029: the
+per-thread clone design, the four-slot table and the two ids per pattern are
+replaced there, and this record's finding about the shared pool still holds)
 
 ## Context
 
