@@ -88,7 +88,9 @@ already UTF-8.
   `@` occurs inside Cyrillic UCS-2 units whether or not the text has an
   `@`.
 - **A fresh object per timed call for cold rows.** Unnecessary: rurex
-  never fills the cache, so a reused object stays cold. It would have
+  never fills the cache of an exact `str`, and every row uses one, so a
+  reused object stays cold (a `str` subclass instance fills its own
+  cache, ADR-0032). It would have
   multiplied memory by the iteration count.
 - **Warm the cache with `pickle` or another stdlib path.** Fragile and
   version-dependent; rurex's own borrow path is the operation the warm

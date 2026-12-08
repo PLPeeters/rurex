@@ -378,9 +378,9 @@ the Rust extension and never leaks (the rure-python lesson).
   contains a surrogate is rejected at compile time (pattern-side parity
   is a separate task).
   An exact `str` without a surrogate is untouched, so its fast paths
-  and cost are unchanged. A `str` subclass instance is matched the
-  same way as an exact `str`, and none of its overridden methods is
-  called. A subclass instance fills its own UTF-8 cache with CPython's
+  and cost are unchanged. A `str` subclass instance gives the same
+  answers as an exact `str`, and none of its overridden methods is
+  called. Its cost differs, as described below. A subclass instance fills its own UTF-8 cache with CPython's
   encoder on first use, as before, so a reused instance is encoded
   once; rurex never fills the cache of an exact `str`. A call that the
   prefilter proves has no match does not fill the cache and is about 20
@@ -388,7 +388,9 @@ the Rust extension and never leaks (the rure-python lesson).
   holds a lone surrogate cannot be encoded, so rurex transcodes it on
   every call, as for an exact `str`, after one pass over its units to
   find the surrogate (about 3% of a search at the end of a
-  600K-character haystack; ADR-0032). The import-time layout
+  600K-character haystack; ADR-0032). The fill holds the GIL, so a
+  large subclass instance does not release it during the encode, as an
+  exact `str` does (ADR-0014). The import-time layout
   detection must validate for this. If detection fails, every `str`
   falls back to CPython's encoder, and a lone surrogate raises
   `UnicodeEncodeError`. `sub`/`subn` restore only text taken from the

@@ -284,7 +284,8 @@ One difference: after the prefilter, a cold non-ASCII subclass instance
 fills its own UTF-8 cache with `PyUnicode_AsUTF8AndSize` and borrows it,
 so a reused instance is encoded once; an instance that holds a lone
 surrogate skips the fill and takes the Rust transcode. rurex never
-fills an exact `str`. Only an object whose layout cannot be validated,
+fills an exact `str`. The fill holds the GIL, so a large subclass
+instance does not get ADR-0014's GIL release. Only an object whose layout cannot be validated,
 or a pre-3.12 legacy string that was never readied, takes
 `PyUnicode_AsUTF8AndSize` without trying the layout first.
 
