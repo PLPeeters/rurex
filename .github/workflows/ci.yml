@@ -131,7 +131,7 @@ jobs:
           pip install --disable-pip-version-check --quiet --force-reinstall \
             "$RUNNER_TEMP"/abi3-wheels/rurex-*-cp310-abi3-*.whl
           python -m pytest tests/test_match_bytes_like.py tests/test_one_shot_bytes_like.py \
-            tests/test_buffers.py -q
+            tests/test_buffers.py tests/test_str_subclass.py -q
 
       # What users install: the release wheel, no test-only feature,
       # imported from site-packages rather than the develop build. The
