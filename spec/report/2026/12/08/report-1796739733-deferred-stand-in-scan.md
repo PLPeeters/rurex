@@ -32,9 +32,15 @@
   (`"avx2,bmi2"`, which rustc does enable), and reports a `cfg_attr`-wrapped
   attribute as an unsupported form instead of guessing whether its
   condition applies. `bmi2` is split: the use half binds every function,
-  the call half exempts allowlisted ones. Twelve self-tests feed crafted
-  sources to the rules, so a rule that stops firing fails CI; the file
-  header and `dev.md` state the rule and the measured consequence.
+  the call half exempts allowlisted ones. Fifteen self-tests feed crafted
+  sources to the rules, so a rule that stops firing fails CI (22 tests in
+  the file); the file header and `dev.md` state the rule and the measured
+  consequence.
+- Six review rounds on the PR, each settled before the next: four
+  correctness/coverage items on the guard, three documentation items, and
+  the `cfg_attr` constraint recorded as a decision rather than left
+  implicit. Every round's fix was checked against the mutation it was meant
+  to catch, and the review history is in the PR rather than here.
 - `Counter::Scanned` (ADR-0028, `testing.md`) makes the scan visible to
   Python, and the guard also runs the scan-count assertions through the
   real entry point (the AVX2 kernel where the host has it), not only the
