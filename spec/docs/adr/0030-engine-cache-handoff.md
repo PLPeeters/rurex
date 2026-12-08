@@ -217,6 +217,9 @@ and E4 measured the same.
 
 ## Consequences
 
+- `RegexSet` is untouched: it still runs on the `regex` crate's own
+  `RegexSet` and its mutex-guarded cache pool, so this record's handoff,
+  its bounds and its scaling measurements cover `Regex` only.
 - The cliff is gone: 5, 8, 16 and 32 rotating patterns cost 170, 227,
   235 and 232 ns per call, against 47,655, 48,040, 41,874 and 29,180 ns
   at HEAD.

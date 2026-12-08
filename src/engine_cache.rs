@@ -90,6 +90,11 @@ impl Engine {
     pub fn new(pattern: &str, cfg: &Config, bytes: bool) -> Result<Engine, String> {
         meta::Builder::new()
             .configure(
+                // `regex::builders`' own defaults, as of regex 1.13 and
+                // regex-automata 0.4.18. The size-limit message is pinned by
+                // `engine_agrees_with_the_regex_crate`, but the hybrid cache
+                // capacity is observable from no test at all: re-check both
+                // lines by hand when either crate is bumped.
                 meta::Config::new()
                     .nfa_size_limit(Some(10 * (1 << 20)))
                     .hybrid_cache_capacity(2 * (1 << 20))
@@ -378,7 +383,13 @@ impl<T: Send> Handoff<T> {
             // `Box::into_raw` pointer that the swap above removed from the
             // slot, so this guard is its only owner.
             let bundle = if p == unbuilt() {
-                Box::into_raw(Box::new(make()))
+                // The slot is null until the bundle exists, so a `make` that
+                // unwinds must put the marker back: null means "a search
+                // holds this slot", and nothing would ever clear it again.
+                let mut rebuilt = Unbuilt { slot, armed: true };
+                let bundle = Box::into_raw(Box::new(make()));
+                rebuilt.armed = false;
+                bundle
             } else {
                 p
             };
@@ -416,6 +427,24 @@ impl<T> Held<'_, T> {
         // SAFETY: `bundle` points to a live `T` that only this guard
         // reaches (see `Handoff`), and `&mut self` makes the borrow unique.
         unsafe { &mut *self.bundle }
+    }
+}
+
+/// Restores a slot's `unbuilt()` marker if the bundle's construction
+/// unwinds. The slot is cleared before `make` runs (so no two threads build
+/// into it), and a null slot is what a search holding the bundle looks like;
+/// without this guard a single panicking build would retire that slot for
+/// the life of the engine, pushing every later search onto the busy path.
+struct Unbuilt<'a, T> {
+    slot: &'a AtomicPtr<T>,
+    armed: bool,
+}
+
+impl<T> Drop for Unbuilt<'_, T> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.slot.store(unbuilt(), Ordering::Release);
+        }
     }
 }
 
@@ -691,6 +720,32 @@ mod tests {
         assert_eq!(alive.load(Ordering::SeqCst), 1);
         drop(h);
         assert_eq!(alive.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_panicking_build_gives_the_slot_back() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let h: Handoff<Probe> = Handoff::new();
+        for round in 0..SLOTS {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                h.take(|| {
+                    panic!("bundle build failed");
+                    #[allow(unreachable_code)]
+                    Probe::new(&alive)
+                })
+            }));
+            assert!(r.is_err(), "round {round}");
+        }
+        assert_eq!(alive.load(Ordering::SeqCst), 0);
+        // Every slot was cleared before its `make` ran. Without the guard
+        // they all stay null, and every later `take` reads null as "a search
+        // holds this slot": the engine loses them for good and every search
+        // takes the busy path.
+        assert!(
+            h.take(|| Probe::new(&alive)).is_some(),
+            "the slots were never given back"
+        );
+        assert_eq!(alive.load(Ordering::SeqCst), 1);
     }
 
     #[test]
