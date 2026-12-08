@@ -131,7 +131,16 @@ subclass paths different ahead of a window-bounded transcode.
 - The probe costs a new instance one pass over the units on its first
   call, about 25 us for 600K UCS-2 characters (838-863 -> 858-888 us) and
   35 us for UCS-4 (651-673 -> 686-707 us); UCS-1 pays nothing. A reused
-  instance pays it once.
+  instance that fills pays it once. An instance that holds a lone
+  surrogate never fills, so it pays the pass on every call (measured on
+  x86_64: 46 us for UCS-2, 65 us for UCS-4).
+- The fill runs CPython's encoder, which holds the GIL. ADR-0014
+  releases the GIL around a Rust transcode of 32 KiB or more, so a
+  large exact `str` lets other threads run during its encode, and a
+  large subclass instance does not, as before this ADR. A
+  detached transcode cannot fill the cache, so releasing the GIL above
+  the threshold would make each reuse of a large instance pay the full
+  transcode again (about 284 us against about 30 us from the cache).
 - The subclass used by the validation is built from the C-level `type`
   and `str` objects, not through `builtins`, so a program that rebinds
   `builtins.str` or `builtins.type` before the import does not disable
@@ -154,4 +163,8 @@ subclass paths different ahead of a window-bounded transcode.
   prefilter cannot rule out costs what it cost before this ADR, because
   CPython's encoder runs again; a no-match call is about 20 times faster
   for a new instance, because the prefilter skips the encode and the
-  cache fill. No x86_64 timing is recorded here.
+  cache fill. On arm64 the Rust transcode is scalar, so the fill costs
+  about what a transcode costs. On x86_64 a one-shot subclass call runs
+  CPython's encoder, not the AVX2 kernel, and is about 2.5 times an
+  exact `str` (2.3-2.5 times before this ADR); reuse is 5-7 times faster
+  than an exact `str`.

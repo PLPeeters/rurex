@@ -86,7 +86,9 @@ Tests 10-19 sweep the haystack's encoding regime rather than a size:
 the same document as compact ASCII, Latin-1, Cyrillic, Cyrillic plus an
 astral character (each `str` with CPython's UTF-8 cache cold and warm)
 and as UTF-8 `bytes`. A cold row is one rurex has not encoded, and the
-transcode path never writes that cache, so the object is reused; a warm
+transcode path never writes the cache of an exact `str` (every row uses
+one; a `str` subclass instance fills its own, ADR-0032), so the object
+is reused; a warm
 row is created
 with one `finditer` step, whose `extract::<&str>` fills the cache. The
 run aborts if a cold row warms up mid-measurement or if `re`'s cold and

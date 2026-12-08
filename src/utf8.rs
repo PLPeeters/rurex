@@ -582,13 +582,13 @@ pub(crate) fn utf8_of_filtered<'py>(
                 // holds one (it would fail after encoding up to it on every
                 // call) and the transcode below maps it when `stand_in` is
                 // set and raises `UnicodeEncodeError` otherwise. A compact
-                // `str` is never filled (ADR-0012).
+                // `str` is never filled (ADR-0012). With no surrogate, the
+                // encode can fail only on allocation, and that error is
+                // returned: a Rust transcode after it would abort.
                 let non_compact = !l.compact(read_u32(bound.as_ptr() as *const u8, l.state));
                 // SAFETY: as above, `data`/`len`/`kind` come from `inspect`.
-                if non_compact
-                    && !unsafe { has_surrogate(kind, len, data) }
-                    && bound.to_str().is_ok()
-                {
+                if non_compact && !unsafe { has_surrogate(kind, len, data) } {
+                    bound.to_str()?;
                     if let Stored::Utf8(s) = inspect(bound, l) {
                         return Ok(Utf8Buf::Borrowed(s, false));
                     }
