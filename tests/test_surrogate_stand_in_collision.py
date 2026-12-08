@@ -19,6 +19,12 @@ SURROGATE = chr(0xD800)
 BLOCK_LOW = chr(0xF0000)
 BLOCK_HIGH = chr(0xF07FF)
 
+
+class Sub(str):
+    """A `str` subclass reads through the same path as an exact `str`
+    (ADR-0032), so the collision check applies to it too."""
+
+
 # Characters between the two, chosen to cross the 8-unit SIMD chunk, the
 # 32-unit mark, and the 32 KiB GIL-release threshold (20000 UCS-4 units
 # are 80000 bytes).
@@ -47,9 +53,12 @@ def build(first, gap, second, lead):
 @pytest.mark.parametrize("gap", GAPS)
 @pytest.mark.parametrize("block", [BLOCK_LOW, BLOCK_HIGH])
 @pytest.mark.parametrize("surrogate_first", [True, False])
-def test_surrogate_and_block_character_raise(api, lead, gap, block, surrogate_first):
+@pytest.mark.parametrize("wrap", [str, Sub])
+def test_surrogate_and_block_character_raise(
+    api, lead, gap, block, surrogate_first, wrap
+):
     pair = (SURROGATE, block) if surrogate_first else (block, SURROGATE)
-    text = build(pair[0], gap, pair[1], lead)
+    text = wrap(build(pair[0], gap, pair[1], lead))
     with pytest.raises(UnicodeEncodeError):
         APIS[api](rurex, text)
 
@@ -82,8 +91,9 @@ def test_block_character_alone_matches_like_re(api, lead, gap):
 
 
 @pytest.mark.parametrize("surrogate_first", [True, False])
-def test_surrogate_alone_still_maps(surrogate_first):
-    text = "ab" + SURROGATE + "cd" if surrogate_first else "x" + SURROGATE
+@pytest.mark.parametrize("wrap", [str, Sub])
+def test_surrogate_alone_still_maps(surrogate_first, wrap):
+    text = wrap("ab" + SURROGATE + "cd" if surrogate_first else "x" + SURROGATE)
     assert rurex.findall(".", text) == stdre.findall(".", text)
     assert rurex.sub(".", "y", text) == stdre.sub(".", "y", text)
 

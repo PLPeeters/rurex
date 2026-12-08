@@ -35,13 +35,18 @@ TEXTS = [
 ]
 # Empty and one-character subclass instances: zero-length data, an ASCII
 # character and a UCS-1 character. These must answer like `re` too.
-SMALL = [Sub(""), Sub(), Sub("a"), Sub("é")]
+SMALL = {
+    "empty-from-empty-str": Sub(""),
+    "empty-no-argument": Sub(),
+    "ascii-char": Sub("a"),
+    "latin1-char": Sub("é"),
+}
 PATTERNS = ["c", "(c)", r"(?P<x>\w)c?", ".", r"[^a]", r"$", r"\w+", "c|"]
 
 
 def haystacks():
-    for text in SMALL:
-        yield pytest.param(text, id="small-" + ascii(text))
+    for name, text in SMALL.items():
+        yield pytest.param(text, id="small-" + name)
     for text in TEXTS:
         yield pytest.param(Sub(text), id="cold-" + ascii(text))
         # A string whose UTF-8 cache CPython filled is borrowed, not
@@ -69,6 +74,14 @@ def same_match(ours, theirs):
         assert ours.span(i) == theirs.span(i)
         assert ours.group(i) == theirs.group(i)
         assert type(ours.group(i)) is type(theirs.group(i))
+        assert ours[i] == theirs[i]
+        assert type(ours[i]) is type(theirs[i])
+    # `expand` fails on a lone surrogate in the expanded text for an exact
+    # `str` too (the template result is read back as UTF-8). The expected
+    # text is built by hand: on 3.10 `re` itself calls `__getitem__`
+    # on a subclass in `Match.expand`.
+    if not any("\ud800" <= ch <= "\udfff" for ch in theirs.group()):
+        assert ours.expand(r"[\g<0>]") == "[" + theirs.group() + "]"
 
 
 def same_value(ours, theirs):
@@ -154,6 +167,19 @@ class TestEveryMethodMatchesRe:
         )
 
 
+SET_PATTERNS = [["c", r"\w+", "@x"], [r"(c)", "^$"], []]
+
+
+@pytest.mark.parametrize("text", list(haystacks()))
+@pytest.mark.parametrize("patterns", SET_PATTERNS)
+def test_regex_set_matches_the_exact_str_answer(patterns, text):
+    """`re` has no set, so the reference is the same text as an exact `str`."""
+    pattern_set = rurex.compile_set(patterns)
+    exact = str(text)
+    assert pattern_set.is_match(text) is pattern_set.is_match(exact)
+    assert pattern_set.matches(text) == pattern_set.matches(exact)
+
+
 def test_the_reported_case():
     text = Sub("ab\ud800cd")
     match = rurex.compile("c").search(text)
@@ -166,6 +192,103 @@ def test_surrogate_group_text_is_restored():
     ours = rurex.compile(r"(.)b").search(text)
     assert ours.group(1) == "\ud800"
     assert rurex.sub(r"b", "-", text) == "a\ud800-"
+
+
+# A subclass instance fills CPython's UTF-8 cache on its first use, as it
+# did before ADR-0032, so a reused instance is encoded once. An exact
+# `str` is never filled (ADR-0012). `sys.getsizeof` counts the cache.
+COLD = ["héllo c wörld", "مرحبا c م", "\U0001f600 c \U0001f600"]
+ENTRIES = {
+    "search": lambda p, h: p.search(h),
+    "findall": lambda p, h: p.findall(h),
+    "finditer": lambda p, h: list(p.finditer(h)),
+    "scanner": lambda p, h: p.scanner(h).search(),
+    "split": lambda p, h: p.split(h),
+    "sub": lambda p, h: p.sub("-", h),
+    "is_match": lambda p, h: p.is_match(h),
+    "count": lambda p, h: p.count(h),
+    "set.is_match": lambda p, h: rurex.compile_set([p.pattern]).is_match(h),
+    "set.matches": lambda p, h: rurex.compile_set([p.pattern]).matches(h),
+    "module.search": lambda p, h: rurex.search(p.pattern, h),
+    "module.sub": lambda p, h: rurex.sub(p.pattern, "-", h),
+}
+# Prefilter-driven entries: a pattern whose required byte is absent
+# answers without reading the text at all.
+NO_MATCH_ENTRIES = ["search", "findall", "split", "sub", "is_match", "count"]
+
+
+def fresh_exact(text):
+    """An exact `str` with a cold cache that is not interned or shared."""
+    return "".join([text[:2], text[2:]])
+
+
+@pytest.mark.parametrize("text", COLD)
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_a_reused_cold_subclass_is_encoded_once(counted, entry, text):
+    hay = Sub(text)
+    pattern = rurex.compile("c")
+    cold_size = sys.getsizeof(hay)
+    call = lambda: ENTRIES[entry](pattern, hay)
+    first = counted(call)
+    assert sys.getsizeof(hay) > cold_size
+    assert first["transcoded"] == 0
+    assert counted(call)["transcoded"] == 0
+
+
+@pytest.mark.parametrize("text", COLD)
+@pytest.mark.parametrize("entry", NO_MATCH_ENTRIES)
+def test_a_prefiltered_no_match_does_not_fill_a_subclass(counted, entry, text):
+    hay = Sub(text)
+    pattern = rurex.compile("Q")
+    cold_size = sys.getsizeof(hay)
+    work = counted(lambda: ENTRIES[entry](pattern, hay))
+    assert sys.getsizeof(hay) == cold_size
+    assert work["transcoded"] == 0
+
+
+# An iterator step reads the haystack with CPython's own `str` extraction,
+# which fills the cache of an exact `str` too; that is older than ADR-0032.
+EXACT_ENTRIES = [name for name in ENTRIES if name not in ("finditer", "scanner")]
+
+
+@pytest.mark.parametrize("text", COLD)
+@pytest.mark.parametrize("entry", EXACT_ENTRIES)
+def test_an_exact_str_is_transcoded_every_call_and_never_filled(counted, entry, text):
+    hay = fresh_exact(text)
+    pattern = rurex.compile("c")
+    cold_size = sys.getsizeof(hay)
+    call = lambda: ENTRIES[entry](pattern, hay)
+    assert counted(call)["transcoded"] > 0
+    assert counted(call)["transcoded"] > 0
+    assert sys.getsizeof(hay) == cold_size
+
+
+# A surrogate in UCS-2 and UCS-4 storage, near the start and past several
+# 64-unit blocks of the probe that skips the fill.
+SURROGATE_TEXTS = [
+    "ab\ud800cd",
+    "a\ud800b\U0001f600c",
+    "é" * 300 + "c\udfff",
+    "\U0001f600" * 300 + "c\ud800",
+]
+
+
+@pytest.mark.parametrize("text", SURROGATE_TEXTS)
+def test_a_surrogate_subclass_matches_like_re_on_every_call(text):
+    hay = Sub(text)
+    cold_size = sys.getsizeof(hay)
+    for _ in range(3):
+        same_match(rurex.compile("c").search(hay), stdre.compile("c").search(hay))
+        same_value(rurex.findall(".", hay), stdre.findall(".", hay))
+    # The fill fails on the surrogate and leaves the cache cold.
+    assert sys.getsizeof(hay) == cold_size
+
+
+def test_a_stand_in_collision_in_a_reused_subclass_keeps_raising():
+    hay = Sub("a\ud800b\U000f0000c")
+    for _ in range(3):
+        with pytest.raises(UnicodeEncodeError):
+            rurex.compile("c").search(hay)
 
 
 # `re` reads the characters of a `str` subclass directly and calls none
@@ -207,6 +330,9 @@ def test_overridden_methods_are_not_called(cls, text):
         assert [m.span() for m in ours.finditer(hay)] == [
             m.span() for m in theirs.finditer(hay)
         ]
+    pattern_set = rurex.compile_set(SET_PATTERNS[0])
+    assert pattern_set.is_match(hay) is pattern_set.is_match(str(text))
+    assert pattern_set.matches(hay) == pattern_set.matches(str(text))
 
 
 # The layout detection builds its own `str` subclass. A program that

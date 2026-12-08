@@ -224,14 +224,15 @@ The `str` fast path reads PEP 393 fields through raw pointers, so it
 depends on an object layout that differs between interpreters (GIL vs
 free-threaded object headers, `wstr_length` before 3.12, the widened
 `state.interned` on free-threaded builds). That layout is **detected
-and validated once per process** when the module is imported; if validation fails,
-the module falls back to `PyUnicode_AsUTF8AndSize` and behaves exactly
-as if the fast path did not exist. Never hard-code those offsets. The
-validation also builds `str` subclass instances to prove the non-compact
-`data` pointer. The cell is a `PyOnceLock`, so a thread waiting on it is
-detached and cannot deadlock a free-threaded stop-the-world collection;
-detection runs at import, so a finalizer that calls rurex cannot re-enter
-it during a first call (ADR-0032, decisions 6 and 7).
+and validated once per process** when the module is imported; if
+validation fails, the module falls back to `PyUnicode_AsUTF8AndSize`
+and behaves exactly as if the fast path did not exist. Never hard-code
+those offsets. The validation also builds `str` subclass instances to
+prove the non-compact `data` pointer. The cell is a `PyOnceLock`, so a
+thread waiting on it is detached and cannot deadlock a free-threaded
+stop-the-world collection; detection runs at import, so a finalizer
+that calls rurex cannot re-enter it during a first call (ADR-0032,
+decisions 6 and 7).
 
 ## Text transcoding
 
@@ -279,8 +280,13 @@ fields. The validated layout covers that pointer too, so a subclass
 takes the same three routes as an exact `str` (lone surrogates and the
 prefilter included), and no overridden method is called, as in `re`;
 see [adr/0032-str-subclass-same-path.md](adr/0032-str-subclass-same-path.md).
-Only an object whose layout cannot be validated, or a pre-3.12 legacy
-string that was never readied, takes `PyUnicode_AsUTF8AndSize`.
+One difference: after the prefilter, a cold non-ASCII subclass instance
+fills its own UTF-8 cache with `PyUnicode_AsUTF8AndSize` and borrows it,
+so a reused instance is encoded once; an instance that holds a lone
+surrogate skips the fill and takes the Rust transcode. rurex never
+fills an exact `str`. Only an object whose layout cannot be validated,
+or a pre-3.12 legacy string that was never readied, takes
+`PyUnicode_AsUTF8AndSize` without trying the layout first.
 
 The prefilter is derived from `regex-syntax`'s prefix-literal
 extractor on the first cold transcode, not at compile time, and cached
@@ -292,7 +298,8 @@ unit-alignment checks for UCS-2/UCS-4). Its absence means no match can
 exist, so the query returns its no-match answer without transcoding;
 for `split`, `sub` and `subn` that answer is `re`'s own: the haystack
 itself (a plain `str` copy for a subclass instance) as the lone `split`
-element or the `sub` result, with a count of 0. The prefilter is only consulted on the cold path; see
+element or the `sub` result, with a count of 0. The prefilter is only
+consulted on the cold path; see
 [adr/0013-cold-str-required-prefix-prefilter.md](adr/0013-cold-str-required-prefix-prefilter.md).
 
 The detach is safe because `utf8_of_filtered` holds the

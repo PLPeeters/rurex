@@ -717,8 +717,9 @@ impl<'py> HayKeep<'py> {
     /// borrow (`crate::utf8`): ASCII strings and strings whose
     /// CPython UTF-8 cache is warm are borrowed zero-copy; cold
     /// non-ASCII strings are transcoded in Rust (several times
-    /// faster than CPython's encoder) into `owned`. CPython's cache
-    /// is never populated by us.
+    /// faster than CPython's encoder) into `owned`. We never populate
+    /// the cache of a compact `str`; a cold non-compact one (a `str`
+    /// subclass instance) is filled first (ADR-0032).
     pub(crate) fn hay(&mut self, stand_in: bool) -> PyResult<Hay<'_>> {
         Ok(self
             .hay_impl(None, stand_in)?

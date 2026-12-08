@@ -377,16 +377,25 @@ the Rust extension and never leaks (the rure-python lesson).
   (The engine rejects `\p{Cs}` at compile time.) A pattern that itself
   contains a surrogate is rejected at compile time (pattern-side parity
   is a separate task).
-  Strings without a surrogate are untouched, so the fast paths and
-  their cost are unchanged. A `str` subclass instance is matched the
-  same way, and none of its overridden methods is called. This holds
-  when the import-time layout detection validates. If detection fails,
-  every `str` falls back to CPython's encoder, and a lone
-  surrogate raises `UnicodeEncodeError`. `sub`/`subn`
-  restore only text taken from the haystack (the gaps and group copies);
-  a `str` `repl` or callable result is used as given, lone surrogates
-  and stand-in-block characters included. Adjacent lone surrogates in a
-  result stay two code points, as in `re` (see
+  An exact `str` without a surrogate is untouched, so its fast paths
+  and cost are unchanged. A `str` subclass instance is matched the
+  same way as an exact `str`, and none of its overridden methods is
+  called. A subclass instance fills its own UTF-8 cache with CPython's
+  encoder on first use, as before, so a reused instance is encoded
+  once; rurex never fills the cache of an exact `str`. A call that the
+  prefilter proves has no match does not fill the cache and is about 20
+  times faster for a new subclass instance. A subclass instance that
+  holds a lone surrogate cannot be encoded, so rurex transcodes it on
+  every call, as for an exact `str`, after one pass over its units to
+  find the surrogate (about 3% of a search at the end of a
+  600K-character haystack; ADR-0032). The import-time layout
+  detection must validate for this. If detection fails, every `str`
+  falls back to CPython's encoder, and a lone surrogate raises
+  `UnicodeEncodeError`. `sub`/`subn` restore only text taken from the
+  haystack (the gaps and group copies); a `str` `repl` or callable
+  result is used as given, lone surrogates and stand-in-block characters
+  included. Adjacent lone surrogates in a result stay two code points,
+  as in `re` (see
   [adr/0023-surrogate-pass-utf8-results.md](adr/0023-surrogate-pass-utf8-results.md)).
 - Capture groups inside an unbounded loop report the engine's last
   successful iteration; `re` can re-enter a loop body for a final
