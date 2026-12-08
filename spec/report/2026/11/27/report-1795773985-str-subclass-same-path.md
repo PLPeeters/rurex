@@ -30,15 +30,16 @@ validated.
 
 ### Done
 
-- `Layout::data_ptr` (`src/utf8.rs`) names the `void *data` that
-  `PyUnicodeObject` appends to the compact fields; it equals
-  `data_nonascii`. `inspect` reads the UCS data from it when `state.compact`
+- `Layout::data_nonascii` (`src/utf8.rs`) is also the offset of the
+  `void *data` that `PyUnicodeObject` appends to the compact fields (a
+  separate `data_ptr` field would hold the same value). `inspect` reads
+  the UCS data through it when `state.compact`
   is clear, then runs the compact logic unchanged (ASCII borrowed, warm
   cache borrowed, cold -> `Stored::Transcode`). A null `data` (a pre-3.12
   legacy string that was never readied) stays `Unknown`.
 - `validate_non_compact` extends the layout validation: it builds a subclass
   instance of ASCII, UCS-1, UCS-2 and UCS-4 text and checks state bits,
-  length, the units behind `data_ptr`, and the `utf8` cache after
+  length, the units behind the `data` pointer, and the `utf8` cache after
   `PyUnicode_AsUTF8AndSize`. A failure makes `layout` return `None`, the
   existing "slow, never wrong" fallback.
 - `is_ascii_obj` follows the `ascii` bit alone, so an ASCII subclass skips
@@ -103,13 +104,29 @@ validated.
 - [open] Ticket 07's window-bounded transcode now has one path for exact
   `str` and subclasses: `inspect` yields `Stored::Transcode(kind, len, data)`
   for both.
-- [open] No timing was taken. A cold non-ASCII subclass used to pay CPython's
-  encode (about 0.45 GB/s) on every call and now takes the Rust transcode or
-  the prefilter; the saving is expected, not measured.
-- [open] `tests/test_str_subclass.py` ran on 3.15 (full suite), and on 3.11 and
-  3.14t (that file and the neighbouring `str` tests). 3.10, the oldest
-  supported interpreter, was not installed, so the pre-3.12 layout was
-  checked on 3.11 only.
+- A cold non-ASCII subclass fills its own UTF-8 cache on first use
+  (`to_str` in `utf8_of_filtered`, after the prefilter), as `to_cow` did
+  before this change, so a reused instance is encoded once. An earlier
+  version never filled it and made a reused instance 10 to 15 times slower
+  for a late match; the review found that. An exact `str` is still never
+  filled. A UCS-2 or UCS-4 instance is first probed for a surrogate
+  (`has_surrogate`); a lone surrogate cannot be encoded, so such an
+  instance skips the fill and takes the Rust transcode. A first version
+  tried the fill and let it fail: with the surrogate at the end of 600K
+  characters that took 1054-1100 us (UCS-2) and 1912-1950 us (UCS-4); with
+  the probe it takes 735-765 and 1265-1283 us (exact `str`: 715-794 and
+  1218-1248). The probe costs a new instance about 25 us (UCS-2) or 35 us
+  (UCS-4) on its first call; UCS-1 pays nothing.
+  Measured on Apple Silicon (3.14.7 GIL, plain release, 600K characters,
+  UCS-1; UCS-2 is in ADR-0032), us `upstream/main` -> now: new instance,
+  match at end 356-380 -> 349-360, no match 340-357 -> 16-18 (about 20
+  times faster); reused instance, match at end 35-44 -> 26-36, no match
+  17-18 -> 8-9. Counter tests cover the fill, the no-match skip and the exact
+  `str`. A faster arm64 transcode is separate work.
+- `tests/test_str_subclass.py` ran locally on 3.15 (full suite), and on 3.11
+  and 3.14t (that file and the neighbouring `str` tests). The CI matrix
+  (3.10 to 3.15 and the free-threaded 3.14t and 3.15t) passed, and its abi3
+  job runs the file on 3.10.
 
 ### Tooling/process
 

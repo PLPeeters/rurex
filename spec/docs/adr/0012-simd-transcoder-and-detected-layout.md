@@ -1,7 +1,9 @@
 # SIMD UCS→UTF-8 transcoder and detected PEP 393 layout
 
 Date: 2026-10-17
-Status: accepted
+Status: accepted (layout detection revised by ADR-0032: it runs at
+import, not at first use, and validation adds the non-compact proof for
+`str` subclass instances)
 
 ## Context
 

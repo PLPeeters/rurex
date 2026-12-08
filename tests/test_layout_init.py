@@ -2,11 +2,14 @@
 
 Detection builds a class and `str` subclass instances, which allocate
 GC-tracked objects, so a collection can start inside it and run a
-finalizer. A finalizer that calls rurex then re-enters the detection that
-is still running, and the one-time initialisation cell hangs or panics.
-Detecting at import, before user code can call back into rurex, avoids it
-(ADR-0032). The test runs in a subprocess because the layout is detected
-once per process.
+finalizer. A finalizer that calls rurex then re-enters the detection
+that is still running. PyO3 leaves the behaviour of a re-entrant
+once-cell initialisation unspecified: it can hang or panic, or do
+neither. Without the import-time call this case hangs on 3.15. On 3.11
+and 3.14t it passes either way, so it discriminates on 3.15 only.
+Detecting at import, before user code can call back into rurex, avoids
+the re-entry (ADR-0032). The test runs in a subprocess because the
+layout is detected once per process.
 """
 
 import subprocess

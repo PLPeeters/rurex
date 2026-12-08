@@ -18,10 +18,12 @@
 //!    into an owned buffer. On x86_64 with AVX2+BMI2 this uses the
 //!    SIMD kernel in `utf8/simd.rs` (measured 2-4x the scalar
 //!    encoder); everything else runs the scalar loop below. Either
-//!    way CPython's cache is *not* populated: its buffer is
-//!    PyMem_Malloc-owned and only `PyUnicode_AsUTF8AndSize` may
-//!    write it under its own allocator rules. Re-scans of strings
-//!    warmed only by rurex re-transcode at Rust speed — cheap.
+//!    way CPython's cache of a compact `str` is *not* populated: its
+//!    buffer is PyMem_Malloc-owned and only `PyUnicode_AsUTF8AndSize`
+//!    may write it under its own allocator rules. Re-scans of strings
+//!    warmed only by rurex re-transcode at Rust speed — cheap. A
+//!    non-compact `str` (a subclass instance) is filled through
+//!    `PyUnicode_AsUTF8AndSize` first (see below, ADR-0032).
 //!
 //! ## Object layout is detected, not assumed
 //!
@@ -57,7 +59,8 @@
 //! field as a compact string's. The validation also builds subclass
 //! instances of every width and checks the `data` pointer and the cache
 //! against their text, so a subclass is read exactly like a compact
-//! string (ADR-0032).
+//! string. Unlike an exact `str`, a cold subclass instance is also
+//! filled through `PyUnicode_AsUTF8AndSize` (ADR-0032).
 //!
 //! If detection or validation fails, `layout` yields `None` and every
 //! str haystack takes `to_cow` — CPython's encoder, exactly the
@@ -118,12 +121,11 @@ pub(crate) struct Layout {
     pub utf8: usize,
     /// UCS data start for compact ASCII strings.
     pub data_ascii: usize,
-    /// UCS data start for compact non-ASCII strings.
+    /// UCS data start for compact non-ASCII strings. It is also where
+    /// a non-compact string (a `str` subclass instance) keeps its
+    /// `void *data`: `PyUnicodeObject` appends that field to
+    /// `PyCompactUnicodeObject` (ADR-0032).
     pub data_nonascii: usize,
-    /// `void *data` of a non-compact string (a `str` subclass
-    /// instance), the field `PyUnicodeObject` appends to
-    /// `PyCompactUnicodeObject`: where compact non-ASCII data begins.
-    pub data_ptr: usize,
     /// Extra bits before the `state` bitfields: 0 on a GIL build, 6
     /// on a free-threaded one (see `state_bits`).
     pub state_shift: u32,
@@ -166,7 +168,6 @@ impl Layout {
             utf8: length + 32 + extra,
             data_ascii: length + 24 + extra,
             data_nonascii: length + 40 + 2 * extra,
-            data_ptr: length + 40 + 2 * extra,
             state_shift,
         }
     }
@@ -291,8 +292,8 @@ fn str_subclass<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 }
 
 /// Prove the non-compact reads: a `str` subclass instance of every
-/// width keeps its units behind `data_ptr` and fills the same `utf8`
-/// cache as a compact string.
+/// width keeps its units behind the `data` pointer at `data_nonascii`
+/// and fills the same `utf8` cache as a compact string.
 fn validate_non_compact(py: Python<'_>, l: &Layout) -> bool {
     let Ok(cls) = str_subclass(py) else {
         return false;
@@ -312,7 +313,7 @@ fn validate_non_compact(py: Python<'_>, l: &Layout) -> bool {
         {
             return false;
         }
-        let data = read_ptr(p, l.data_ptr);
+        let data = read_ptr(p, l.data_nonascii);
         if data.is_null() {
             return false;
         }
@@ -481,10 +482,10 @@ fn inspect<'py>(bound: &Bound<'py, PyString>, l: &Layout) -> Stored {
     let ascii = l.ascii(state);
     // A compact string holds its UCS data inline. A non-compact one (a
     // `str` subclass instance, or a pre-3.12 legacy string) holds it
-    // behind a pointer, which a legacy string that was never readied
-    // leaves null.
+    // behind a pointer (the field at `data_nonascii`, ADR-0032), which a
+    // legacy string that was never readied leaves null.
     let data = if !l.compact(state) {
-        let data = read_ptr(p, l.data_ptr);
+        let data = read_ptr(p, l.data_nonascii);
         if data.is_null() {
             return Stored::Unknown;
         }
@@ -574,6 +575,24 @@ pub(crate) fn utf8_of_filtered<'py>(
                         return Ok(Utf8Buf::NoMatch);
                     }
                 }
+                // A non-compact string (a `str` subclass instance) fills
+                // CPython's UTF-8 cache, as `to_cow` did before ADR-0032,
+                // so a reused instance is encoded once. A lone surrogate
+                // cannot be encoded, so the fill is skipped when the data
+                // holds one (it would fail after encoding up to it on every
+                // call) and the transcode below maps it when `stand_in` is
+                // set and raises `UnicodeEncodeError` otherwise. A compact
+                // `str` is never filled (ADR-0012).
+                let non_compact = !l.compact(read_u32(bound.as_ptr() as *const u8, l.state));
+                // SAFETY: as above, `data`/`len`/`kind` come from `inspect`.
+                if non_compact
+                    && !unsafe { has_surrogate(kind, len, data) }
+                    && bound.to_str().is_ok()
+                {
+                    if let Stored::Utf8(s) = inspect(bound, l) {
+                        return Ok(Utf8Buf::Borrowed(s, false));
+                    }
+                }
                 return Ok(Utf8Buf::Owned(transcode_maybe_detached(
                     bound.py(),
                     kind,
@@ -624,6 +643,31 @@ thread_local! {
     // `Counter::Scanned` carries the same fact to Python under the
     // `counters` feature; this one works without that feature.
     pub(crate) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the UCS data holds a surrogate code unit (U+D800..U+DFFF).
+///
+/// UCS-1 storage cannot, so it answers without reading anything. The
+/// loop tests a block of units at a time and ORs the results, so the
+/// compiler can vectorise it where the target has SIMD.
+/// # Safety
+///
+/// `data` must point to `len` readable code units of `kind`, inside a
+/// `str` whose storage the validated layout describes.
+unsafe fn has_surrogate(kind: Kind, len: usize, data: *const u8) -> bool {
+    fn any<T: Copy + Into<u32>>(units: &[T]) -> bool {
+        units.chunks(64).any(|block| {
+            block
+                .iter()
+                .fold(false, |hit, &u| hit | (u.into() & 0xFFFF_F800 == 0xD800))
+        })
+    }
+    match kind {
+        Kind::Ucs1 => false,
+        // SAFETY: the caller passes `len` readable units of `kind`.
+        Kind::Ucs2 => any(unsafe { slice::from_raw_parts(data as *const u16, len) }),
+        Kind::Ucs4 => any(unsafe { slice::from_raw_parts(data as *const u32, len) }),
+    }
 }
 
 /// Whether the haystack holds a real character from the stand-in block.
@@ -1079,7 +1123,6 @@ mod tests {
             assert_eq!(l.utf8, l.length + 32 + extra);
             assert_eq!(l.data_ascii, l.length + 24 + extra);
             assert_eq!(l.data_nonascii, l.length + 40 + 2 * extra);
-            assert_eq!(l.data_ptr, l.data_nonascii);
             assert!(l.data_nonascii > l.utf8);
             assert!(matches!(l.state_shift, 0 | 6));
         });
@@ -1315,6 +1358,42 @@ mod tests {
         assert_eq!(stand_in_verdicts(&before, true), [None, None]);
     }
 
+    /// The surrogate probe sees one unit anywhere in a block, at the
+    /// range edges, and in the tail after the last whole block.
+    #[test]
+    fn has_surrogate_finds_one_unit_anywhere() {
+        let probe = |kind: Kind, units: &[u32]| {
+            let wide: Vec<u16>;
+            let data = match kind {
+                Kind::Ucs2 => {
+                    wide = units.iter().map(|&u| u as u16).collect();
+                    wide.as_ptr() as *const u8
+                }
+                _ => units.as_ptr() as *const u8,
+            };
+            unsafe { has_surrogate(kind, units.len(), data) }
+        };
+        for len in [1usize, 63, 64, 65, 200] {
+            for kind in [Kind::Ucs2, Kind::Ucs4] {
+                assert!(!probe(kind, &vec![b'a' as u32; len]));
+                for at in [0, len / 2, len - 1] {
+                    for unit in [0xD800u32, 0xDBFF, 0xDC00, 0xDFFF] {
+                        let mut units = vec![b'a' as u32; len];
+                        units[at] = unit;
+                        assert!(probe(kind, &units), "{kind:?} {len} {at} {unit:x}");
+                    }
+                    for unit in [0xD7FFu32, 0xE000] {
+                        let mut units = vec![b'a' as u32; len];
+                        units[at] = unit;
+                        assert!(!probe(kind, &units), "{kind:?} {len} {at} {unit:x}");
+                    }
+                }
+            }
+        }
+        assert!(!probe(Kind::Ucs4, &[0x1F600, 0xF0000, 0x10FFFF]));
+        assert!(!probe(Kind::Ucs1, &[0xFF; 70]));
+    }
+
     /// The cache peek must hit after any C-API consumer touched the
     /// string — validates the detected offsets at the running
     /// interpreter.
@@ -1389,11 +1468,11 @@ mod tests {
             let obj = sub(text);
             assert!(!is_ascii_obj(&obj));
             assert!(matches!(inspect(&obj, l), Stored::Transcode(..)));
+            // The first use fills CPython's cache and borrows it.
             match utf8_of(&obj, false).unwrap() {
-                Utf8Buf::Owned(s) => assert_eq!(s.as_str(), text),
-                _ => panic!("a cold non-ASCII subclass must transcode"),
+                Utf8Buf::Borrowed(got, _) => assert_eq!(got, text),
+                _ => panic!("a cold non-ASCII subclass must fill and borrow"),
             }
-            let _ = obj.to_str();
             assert!(matches!(inspect(&obj, l), Stored::Utf8(got) if got == text));
 
             let locals = PyDict::new(py);
@@ -1410,6 +1489,9 @@ mod tests {
                 }
                 _ => panic!("a lone surrogate subclass must transcode"),
             }
+            // The failed fill leaves the cache cold and no error set.
+            assert!(matches!(inspect(&lone, l), Stored::Transcode(..)));
+            assert!(PyErr::take(py).is_none());
         });
     }
 }
