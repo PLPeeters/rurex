@@ -47,11 +47,12 @@ by placeholder release 0.0.1.
     pyproject.toml       Python packaging via the maturin backend
     src/
       lib.rs             #[pymodule] registration, module-level functions
-      regex.rs           the `Regex` type wrapping regex::Regex / regex::bytes::Regex
+      regex.rs           the `Regex` type; owns its compiled engines
+      engine_cache.rs    the compiled `meta::Regex` and its per-pattern cache handoff
       regexset.rs        the `RegexSet` type for multi-pattern membership
       template.rs        re-style replacement-template parser/expander
       match_.rs          the `Match` type returned by search/prefixmatch/finditer
-      flags.rs           flag constants and translation to regex::RegexBuilder
+      flags.rs           flag constants and translation to the engine configuration
       error.rs           regex::Error -> rurex.error mapping
       counters.rs        test-only work counters (`counters` feature, ADR-0028)
     tests/               pytest suite (test_*.py)
