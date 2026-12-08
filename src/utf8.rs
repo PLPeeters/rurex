@@ -1047,6 +1047,7 @@ mod tests {
     /// The same facts through the real entry point, so the AVX2 chunk loop
     /// is the code under test where the host has it. The scalar-only test
     /// above cannot see a chunk loop that started scanning per chunk.
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_avx2_kernel_scans_once_and_only_with_a_surrogate() {
         // `transcode` falls back to the scalar encoder without AVX2, so
