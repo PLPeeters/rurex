@@ -90,3 +90,8 @@ subclass paths different ahead of a window-bounded transcode.
   called, as in `re`.
 - A subclass instance whose cache is cold is still transcoded on every
   call (CPython's cache is never written by rurex), as an exact `str` is.
+- The subclass used by the validation is built from the C-level `type`
+  and `str` objects, not through `builtins`, so a program that rebinds
+  `builtins.str` or `builtins.type` before the import does not disable
+  the fast path. If validation fails, every `str` (subclass or not) uses
+  CPython's encoder, and a lone surrogate raises `UnicodeEncodeError`.

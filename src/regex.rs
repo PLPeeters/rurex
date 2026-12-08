@@ -877,7 +877,14 @@ fn borrow_buffer(obj: &Bound<'_, PyAny>) -> PyResult<Option<(Export, bool)>> {
 /// The text `re` returns when the prefilter proves that nothing matched:
 /// an exact `str` itself, a plain copy of a subclass instance (it is
 /// copied, not converted, so no overridden method runs).
+///
+/// `PyUnicode_FromObject` raises `TypeError` on bytes. The callers pass
+/// only a `str`: the prefilter never fires for a bytes haystack. `hay_impl`
+/// returns `None` only from its `Text` arm (`NoMatch`, which needs a cold
+/// `str` and a `cold()` resolver), and its bytes and buffer arms always
+/// return a haystack.
 fn unmatched_text<'py>(py: Python<'py>, string: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    debug_assert!(string.is_instance_of::<PyString>());
     let ptr = unsafe { pyo3::ffi::PyUnicode_FromObject(string.as_ptr()) };
     if ptr.is_null() {
         return Err(PyErr::fetch(py));
