@@ -10,6 +10,8 @@ UTF-8 cache warm and cold.
 """
 
 import re as stdre
+import subprocess
+import sys
 
 import pytest
 
@@ -31,10 +33,15 @@ TEXTS = [
     "a\ud800b\U0001f600c",  # lone surrogate in UCS-4 storage
     "café \ud800 c",
 ]
+# Empty and one-character subclass instances: zero-length data, an ASCII
+# character and a UCS-1 character. These must answer like `re` too.
+SMALL = [Sub(""), Sub(), Sub("a"), Sub("é")]
 PATTERNS = ["c", "(c)", r"(?P<x>\w)c?", ".", r"[^a]", r"$", r"\w+", "c|"]
 
 
 def haystacks():
+    for text in SMALL:
+        yield pytest.param(text, id="small-" + ascii(text))
     for text in TEXTS:
         yield pytest.param(Sub(text), id="cold-" + ascii(text))
         # A string whose UTF-8 cache CPython filled is borrowed, not
@@ -200,3 +207,57 @@ def test_overridden_methods_are_not_called(cls, text):
         assert [m.span() for m in ours.finditer(hay)] == [
             m.span() for m in theirs.finditer(hay)
         ]
+
+
+# The layout detection builds its own `str` subclass. A program that
+# rebinds `builtins.str` and `builtins.type` before the import must not
+# change which classes it uses, or the fast path would be lost and a lone
+# surrogate in a subclass would raise `UnicodeEncodeError`. The import
+# machinery itself needs `str` and `type`, so the stand-ins forward every
+# use except the three-argument `type(...)` call that makes a class.
+REBOUND = """
+import builtins
+import enum  # the extension imports `enum` and `types`; load them
+import types  # with the real names, before the rebinding
+
+real_str, real_type = builtins.str, builtins.type
+
+
+class Standin(real_type):
+    def __instancecheck__(cls, obj):
+        return isinstance(obj, cls.real)
+
+    def __getattr__(cls, name):
+        return getattr(cls.real, name)
+
+    def __call__(cls, *args):
+        if len(args) == 3:
+            raise RuntimeError("the detection looked up a rebound name")
+        return cls.real(*args)
+
+
+builtins.str = Standin("str", (), {"real": real_str})
+builtins.type = Standin("type", (), {"real": real_type})
+try:
+    import rurex
+finally:
+    builtins.str, builtins.type = real_str, real_type
+
+
+class Sub(str):
+    pass
+
+
+text = Sub("ab\\ud800cd")
+assert rurex.compile("c").search(text).span() == (3, 4)
+assert rurex.compile("(.)c").search(text).group(1) == "\\ud800"
+print("ok")
+"""
+
+
+def test_rebinding_builtins_before_import_keeps_subclass_matching():
+    done = subprocess.run(
+        [sys.executable, "-c", REBOUND], capture_output=True, text=True, timeout=60
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip() == "ok"

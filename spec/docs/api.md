@@ -379,7 +379,10 @@ the Rust extension and never leaks (the rure-python lesson).
   is a separate task).
   Strings without a surrogate are untouched, so the fast paths and
   their cost are unchanged. A `str` subclass instance is matched the
-  same way, and none of its overridden methods is called. `sub`/`subn`
+  same way, and none of its overridden methods is called. This holds
+  when the import-time layout detection validates. If detection fails,
+  every `str` falls back to CPython's encoder, and a lone
+  surrogate raises `UnicodeEncodeError`. `sub`/`subn`
   restore only text taken from the haystack (the gaps and group copies);
   a `str` `repl` or callable result is used as given, lone surrogates
   and stand-in-block characters included. Adjacent lone surrogates in a

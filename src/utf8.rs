@@ -74,7 +74,7 @@
 use pyo3::exceptions::PyUnicodeEncodeError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyAny, PyString};
+use pyo3::types::{PyAny, PyDict, PyString, PyType};
 
 use crate::prefilter::Cold;
 use std::slice;
@@ -281,11 +281,20 @@ fn validate(py: Python<'_>, l: &Layout) -> bool {
     validate_non_compact(py, l)
 }
 
+/// A new `str` subclass, built by calling the metaclass on the C-level
+/// type objects. No builtin name is looked up and no source runs, so a program
+/// that rebinds `builtins.str` or `builtins.type` before the import
+/// cannot change which classes the validation uses.
+fn str_subclass<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+    py.get_type::<PyType>()
+        .call1(("_Sub", (py.get_type::<PyString>(),), PyDict::new(py)))
+}
+
 /// Prove the non-compact reads: a `str` subclass instance of every
 /// width keeps its units behind `data_ptr` and fills the same `utf8`
 /// cache as a compact string.
 fn validate_non_compact(py: Python<'_>, l: &Layout) -> bool {
-    let Ok(cls) = py.eval(c"type('_Sub', (str,), {})", None, None) else {
+    let Ok(cls) = str_subclass(py) else {
         return false;
     };
     // (text, kind): ASCII, UCS-1, UCS-2 and UCS-4 storage.
@@ -1364,9 +1373,7 @@ mod tests {
     fn str_subclass_is_read_like_a_compact_string() {
         Python::attach(|py| {
             let l = layout(py).expect("layout");
-            let cls = py
-                .eval(c"type('_Sub', (str,), {})", None, None)
-                .expect("subclass");
+            let cls = str_subclass(py).expect("subclass");
             let sub = |text: &str| {
                 cls.call1((text,))
                     .expect("instance")
@@ -1389,8 +1396,10 @@ mod tests {
             let _ = obj.to_str();
             assert!(matches!(inspect(&obj, l), Stored::Utf8(got) if got == text));
 
+            let locals = PyDict::new(py);
+            locals.set_item("Sub", &cls).unwrap();
             let lone = py
-                .eval(c"type('_Sub', (str,), {})('a\\ud800b')", None, None)
+                .eval(c"Sub('a\\ud800b')", None, Some(&locals))
                 .expect("lone surrogate subclass")
                 .cast_into::<PyString>()
                 .expect("str subclass");
