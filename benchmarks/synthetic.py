@@ -24,6 +24,10 @@ Two properties the driver relies on:
 - `check` — every point reports a checksum of its result, so `ab.py` can
   abort when the two sides did different work (a build that skips work
   would otherwise read as a speedup).
+- `rotating-32` and `bytes-like-match` time a rotation over many patterns
+  and a `match(buf, pos)` call on a mutable buffer, the two shapes the
+  engine-cache and buffer-borrowing changes are measured on.
+
 - `cold-ucs4` and `mapped-sub` build their documents fresh inside the
   timed loop, because CPython caches the UTF-8 form per `str` object;
   every other form is warmed once with `suite.warm_utf8_cache` before
@@ -50,23 +54,31 @@ MARKER = "@user"
 ROUNDS = 5
 TARGET_S = 0.25
 COLD_STRINGS = 36
+# Patterns one `rotating-32` round rotates through, and calls one
+# `bytes-like-match` round makes.
+ROTATE_PATTERNS = 32
+MATCH_STEPS = 32
 
 
 class Form(NamedTuple):
     """One named scenario.
 
     `storage` is what the document must be (`str` kinds by name, or
-    `bytes`); `chars` is the fixed character count the documents are
-    built at; `fresh` marks a form whose timed calls must each get a new
-    `str` object, so no UTF-8 cache can serve them.
+    `bytes`); `fresh` marks a form whose timed calls must each get a new
+    `str` object, so no UTF-8 cache can serve them; `patterns` marks a
+    round that rotates over several compiled patterns on one document;
+    `mutable` builds the document as a `bytearray`, which is what a
+    `match(buf, pos)` call borrows instead of copying.
     """
 
     storage: str
-    pattern: object
+    pattern: object = None
     repl: object = None
     op: str = "sub"
     token: object = MARKER
     fresh: bool = False
+    patterns: tuple = ()
+    mutable: bool = False
 
 
 FORMS = {
@@ -92,6 +104,25 @@ FORMS = {
     "cold-ucs4": Form(
         storage="ucs4", pattern=".", op="search", repl=None, fresh=True
     ),
+    # A rotation over more patterns than a small per-thread table holds
+    # (ADR-0030): on the old four-slot table every call missed and rebuilt
+    # a cold lazy DFA, and 32 also exceeds the 16-entry busy-path table, so
+    # LRU eviction is exercised too. The patterns are Unicode-class based
+    # so the lazy DFA is not trivial to rebuild.
+    "rotating-32": Form(
+        storage="ascii",
+        patterns=tuple(
+            rf"\w*{'the quick brown fox jumps'.split()[i % 5]}\w{{0,{i}}}"
+            for i in range(ROTATE_PATTERNS)
+        ),
+        op="search",
+    ),
+    # A `match(buf, pos)` call on a bytearray (ADR-0031): before the
+    # borrow, every call copied the whole buffer, so this is where a
+    # quadratic loop showed up as a per-call cost.
+    "bytes-like-match": Form(
+        storage="bytes", pattern=rb"\S+", op="match", mutable=True
+    ),
 }
 
 class Call(NamedTuple):
@@ -106,7 +137,8 @@ def make_document(form):
     point decides whether to reuse it, which is what makes the `fresh`
     forms cold."""
     if form.storage == "bytes":
-        return suite.regime_text("bytes", DOC_CHARS, token=form.token)
+        text = suite.regime_text("bytes", DOC_CHARS, token=form.token)
+        return bytearray(text) if form.mutable else text
     return suite.script_text(form.storage, DOC_CHARS, token=form.token)
 
 
@@ -131,6 +163,21 @@ def result_check(value):
     return {"kind": "match", "span": list(value.span())}
 
 
+def digest_many(values):
+    """A digest over several call results.
+
+    The forms that time more than one call per round report this instead
+    of a single result, so the driver can still tell two sides apart that
+    did different work."""
+    digests = [result_check(value) for value in values]
+    blob = json.dumps(digests, sort_keys=True).encode()
+    return {
+        "kind": "many",
+        "count": len(digests),
+        "sha1": hashlib.sha1(blob).hexdigest()[:16],
+    }
+
+
 def build(form):
     """Return `(builder, check)` for one form.
 
@@ -140,7 +187,32 @@ def build(form):
     """
     import rurex
 
+    if form.patterns:
+        # One round rotates over every compiled pattern on one document.
+        engines = [rurex.compile(pattern) for pattern in form.patterns]
+        doc = make_document(form)
+        if isinstance(doc, str):
+            suite.warm_utf8_cache(doc)
+
+        def builder():
+            return [Call(doc, lambda rx=rx, doc=doc: rx.search(doc))
+                    for rx in engines]
+
+        return builder, digest_many([rx.search(doc) for rx in engines])
+
     rx = rurex.compile(form.pattern)
+
+    if form.op == "match":
+        # One round calls `match` at every position of a mutable buffer.
+        doc = make_document(form)
+        step = max(1, len(doc) // MATCH_STEPS)
+        positions = [i * step for i in range(MATCH_STEPS)]
+
+        def builder():
+            return [Call(doc, lambda at=at: rx.match(doc, at))
+                    for at in positions]
+
+        return builder, digest_many([rx.match(doc, at) for at in positions])
 
     if form.op == "search":
         def one(doc):

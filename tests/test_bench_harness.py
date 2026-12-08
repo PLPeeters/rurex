@@ -196,6 +196,8 @@ SYNTHETIC_FORMS = (
     "zero-width",
     "mapped-sub",
     "cold-ucs4",
+    "rotating-32",
+    "bytes-like-match",
 )
 
 
@@ -221,10 +223,16 @@ def test_a_form_document_is_the_shape_it_declares(name):
     form = synthetic.FORMS[name]
     doc = synthetic.make_document(form)
     if form.storage == "bytes":
-        assert isinstance(doc, bytes)
-        assert doc == suite.regime_text(
+        expected = suite.regime_text(
             "bytes", synthetic.DOC_CHARS, token=form.token
         )
+        if form.mutable:
+            # A `match(buf, pos)` call borrows a writable buffer.
+            assert isinstance(doc, bytearray)
+            assert bytes(doc) == expected
+        else:
+            assert isinstance(doc, bytes)
+            assert doc == expected
         return
     assert isinstance(doc, str)
     assert len(doc) == synthetic.DOC_CHARS
@@ -250,7 +258,8 @@ def test_every_form_document_carries_the_same_marker_density():
     for name, form in synthetic.FORMS.items():
         doc = synthetic.make_document(form)
         token = form.token
-        counts[name] = doc.count(token.encode() if isinstance(doc, bytes) else token)
+        needle = token.encode() if isinstance(doc, (bytes, bytearray)) else token
+        counts[name] = doc.count(needle)
     values = list(counts.values())
     assert min(values) > 1000, counts
     assert max(values) / min(values) < 1.02, counts
@@ -289,9 +298,44 @@ def test_a_point_reports_the_same_checksum_for_the_same_result():
 
     for name, form in synthetic.FORMS.items():
         builder, check = synthetic.build(form)
-        again = synthetic.result_check(builder()[0].fn())
+        calls = builder()
+        if check["kind"] == "many":
+            # The multi-call forms (a rotation, a match loop) digest every
+            # result of the round, not the first one.
+            again = synthetic.digest_many([call.fn() for call in calls])
+        else:
+            again = synthetic.result_check(calls[0].fn())
         assert again == check, name
-        assert check["kind"] in ("str", "bytes", "match", "miss")
+        assert check["kind"] in ("str", "bytes", "match", "miss", "many")
+
+
+def test_a_rotation_round_runs_every_pattern_on_one_document():
+    import synthetic
+
+    form = synthetic.FORMS["rotating-32"]
+    assert len(form.patterns) == synthetic.ROTATE_PATTERNS
+    builder, check = synthetic.build(form)
+    first, second = builder(), builder()
+    assert len(first) == synthetic.ROTATE_PATTERNS
+    assert len({id(call.doc) for call in first}) == 1
+    assert first[0].doc is second[0].doc
+    # A rotation over 32 patterns cannot be described by one result.
+    assert check["kind"] == "many" and check["count"] == synthetic.ROTATE_PATTERNS
+
+
+def test_a_bytes_like_round_calls_match_at_every_position():
+    import synthetic
+
+    form = synthetic.FORMS["bytes-like-match"]
+    assert form.mutable and form.op == "match"
+    builder, check = synthetic.build(form)
+    first = builder()
+    assert len(first) == synthetic.MATCH_STEPS
+    assert isinstance(first[0].doc, bytearray)
+    assert len({id(call.doc) for call in first}) == 1
+    spans = [call.fn() for call in first]
+    assert any(span is not None for span in spans)
+    assert check["kind"] == "many" and check["count"] == synthetic.MATCH_STEPS
 
 
 def test_checksums_are_compared_only_when_both_sides_report_one():

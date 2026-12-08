@@ -176,7 +176,11 @@ cold UCS-to-UTF-8 transcode probe:
 `--forms` names one scenario per form (`synthetic.py` lists them; the
 registry is `FORMS`), and every document holds the same number of
 characters and marker tokens, so a row difference is a difference in the
-operation or in the storage kind. A point reports a `check` field — a
+operation or in the storage kind. Two of the forms measure shapes the
+corpus runs cannot: `rotating-32` rotates a round over 32 compiled
+patterns on one document (a per-thread cache table's cliff), and
+`bytes-like-match` calls `match(buf, pos)` at every position of a
+`bytearray` (a one-shot call that copies its input). A point reports a `check` field — a
 checksum of its result — and the driver aborts when the two sides
 disagree, because a build that produces the wrong result, or skips the
 work, would otherwise read as a speedup; points without a checksum (the
