@@ -2142,17 +2142,28 @@ fn anchored_spans(re: &Engine, hay: &[u8], at: usize) -> Option<Spans> {
     })
 }
 
-/// Group spans of the leftmost-first match at or after `start`, copied
-/// out of the capture scratch of one search.
-fn captures_spans_text(re: &Engine, hay: &str, start: usize) -> Option<Spans> {
+/// Group spans of the leftmost-first match at or after `start`, read into
+/// a bundle the caller already holds.
+///
+/// A scan loop calls this once per match, so it must not enter
+/// [`Engine::with`] again: that is an atomic take and put of a cache
+/// bundle per match (ADR-0030), and on a short match it is the bulk of the
+/// step. `substitute` holds one bundle around its whole loop; an iterator
+/// step (`finditer`, the scanners) takes one per step, which is once per
+/// call.
+fn spans_at_text(search: &Search<'_>, locs: &mut Locs, hay: &str, start: usize) -> Option<Spans> {
     if start > hay.len() {
         return None;
     }
     counters::add(Counter::Searched, 1);
-    re.with(|engine, locs| {
-        engine.captures_read_at(locs, hay, start)?;
-        Some(text_spans_of(locs))
-    })
+    search.captures_read_at(locs, hay, start)?;
+    Some(text_spans_of(locs))
+}
+
+/// Group spans of the leftmost-first match at or after `start`, taken with
+/// a bundle of its own.
+fn captures_spans_text(re: &Engine, hay: &str, start: usize) -> Option<Spans> {
+    re.with(|search, locs| spans_at_text(search, locs, hay, start))
 }
 
 fn text_spans_of(locs: &Locs) -> Spans {
@@ -2436,20 +2447,19 @@ fn findall_item_bytes<'py>(
     })
 }
 
-/// Byte-mode counterpart of `captures_spans_text`.
-fn captures_spans_bytes(re: &Engine, hay: &[u8], start: usize) -> Option<Spans> {
+/// Byte-mode counterpart of `spans_at_text`.
+fn spans_at_bytes(search: &Search<'_>, locs: &mut Locs, hay: &[u8], start: usize) -> Option<Spans> {
     if start > hay.len() {
         return None;
     }
     counters::add(Counter::Searched, 1);
-    re.with(|engine, locs| {
-        engine.captures_read_at(locs, hay, start)?;
-        let mut spans = Spans::with_capacity(locs.len());
-        for i in 0..locs.len() {
-            spans.push(locs.get(i));
-        }
-        Some(spans)
-    })
+    search.captures_read_at(locs, hay, start)?;
+    Some(text_spans_of(locs))
+}
+
+/// Byte-mode counterpart of `captures_spans_text`.
+fn captures_spans_bytes(re: &Engine, hay: &[u8], start: usize) -> Option<Spans> {
+    re.with(|search, locs| spans_at_bytes(search, locs, hay, start))
 }
 
 fn offset_spans(spans: Spans, off: usize) -> Spans {
@@ -2543,64 +2553,80 @@ pub(crate) fn substitute(
             let names = reg.names.clone();
             let retry = reg.retry_engine().map(Arc::as_ref);
             let endpos = text_endpos(string, None)?;
-            let mut out: Vec<u8> = Vec::new();
-            let mut prev = 0usize;
-            let mut chars_prev = 0usize;
-            let mut scan = 0usize;
-            let mut n = 0usize;
-            let mut pending: Option<usize> = None;
-            loop {
-                if count != 0 && n == count {
-                    break;
-                }
-                let Some(spans) = per_step(|| {
-                    cpython_step(
-                        s.as_bytes(),
-                        scan,
-                        &mut pending,
-                        |at| captures_spans_text(engine, s, at),
-                        retry,
-                        |p| next_boundary(s, p),
-                    )
-                }) else {
-                    break;
-                };
-                let (sb, se) = spans[0].expect("group 0 always matches");
-                push_gap(&mut out, &s.as_bytes()[prev..sb], mapped);
-                match &parsed {
-                    Repl::Template(bytes, tpl) => {
-                        template::expand(tpl, bytes, &spans, s.as_bytes(), true, mapped, &mut out);
+            // One cache bundle for the whole scan: `spans_at_*` reads into the
+            // bundle this scope holds, instead of taking one per match
+            // (ADR-0030). The loop keeps the GIL, so a callable `repl` can
+            // run inside it; the literal template path above, which is the
+            // one that scans without calling back, still detaches.
+            let (out, n) = engine.with(|search, locs| {
+                let mut out: Vec<u8> = Vec::new();
+                let mut prev = 0usize;
+                let mut chars_prev = 0usize;
+                let mut scan = 0usize;
+                let mut n = 0usize;
+                let mut pending: Option<usize> = None;
+                loop {
+                    if count != 0 && n == count {
+                        break;
                     }
-                    Repl::Callable(func) => {
-                        let mut py_spans = spans.clone();
-                        to_py_spans(s, ascii, (prev, chars_prev), &mut py_spans);
-                        let m = Match::new(
-                            this.clone_ref(py),
-                            string.clone().unbind(),
-                            0,
-                            endpos,
-                            py_spans,
-                            names.clone(),
-                            false,
-                        );
-                        let result = func.bind(py).call1((m,))?;
-                        let piece = result.cast::<PyString>().map_err(|_| {
-                            PyTypeError::new_err(format!(
-                                "expected str instance, {} found",
-                                result.get_type()
-                            ))
-                        })?;
-                        out.extend_from_slice(&str_surrogatepass(piece)?);
-                        if !ascii {
-                            chars_prev += count_chars(&s[prev..se]);
+                    let Some(spans) = per_step(|| {
+                        cpython_step(
+                            s.as_bytes(),
+                            scan,
+                            &mut pending,
+                            |at| spans_at_text(search, &mut *locs, s, at),
+                            retry,
+                            |p| next_boundary(s, p),
+                        )
+                    }) else {
+                        break;
+                    };
+                    let (sb, se) = spans[0].expect("group 0 always matches");
+                    push_gap(&mut out, &s.as_bytes()[prev..sb], mapped);
+                    match &parsed {
+                        Repl::Template(bytes, tpl) => {
+                            template::expand(
+                                tpl,
+                                bytes,
+                                &spans,
+                                s.as_bytes(),
+                                true,
+                                mapped,
+                                &mut out,
+                            );
+                        }
+                        Repl::Callable(func) => {
+                            let mut py_spans = spans.clone();
+                            to_py_spans(s, ascii, (prev, chars_prev), &mut py_spans);
+                            let m = Match::new(
+                                this.clone_ref(py),
+                                string.clone().unbind(),
+                                0,
+                                endpos,
+                                py_spans,
+                                names.clone(),
+                                false,
+                            );
+                            let result = func.bind(py).call1((m,))?;
+                            let piece = result.cast::<PyString>().map_err(|_| {
+                                PyTypeError::new_err(format!(
+                                    "expected str instance, {} found",
+                                    result.get_type()
+                                ))
+                            })?;
+                            out.extend_from_slice(&str_surrogatepass(piece)?);
+                            if !ascii {
+                                chars_prev += count_chars(&s[prev..se]);
+                            }
                         }
                     }
+                    prev = se;
+                    pending = advance_after(&spans, &mut scan).or(pending);
+                    n += 1;
                 }
-                prev = se;
-                pending = advance_after(&spans, &mut scan).or(pending);
-                n += 1;
-            }
-            push_gap(&mut out, &s.as_bytes()[prev..], mapped);
+                push_gap(&mut out, &s.as_bytes()[prev..], mapped);
+                Ok::<_, PyErr>((out, n))
+            })?;
             Ok((decode_surrogatepass(py, &out)?.into_any().unbind(), n))
         }
         (Hay::Bytes(b), Inner::Bytes(engine)) => {
@@ -2621,63 +2647,71 @@ pub(crate) fn substitute(
             let names = reg.names.clone();
             let retry = reg.retry_engine().map(Arc::as_ref);
             let endpos = b.len();
-            let mut out = Vec::new();
-            let mut prev = 0usize;
-            let mut scan = 0usize;
-            let mut n = 0usize;
-            let mut pending: Option<usize> = None;
-            loop {
-                if count != 0 && n == count {
-                    break;
-                }
-                let Some(spans) = per_step(|| {
-                    cpython_step(
-                        b,
-                        scan,
-                        &mut pending,
-                        |at| captures_spans_bytes(engine, b, at),
-                        retry,
-                        |p| p + 1,
-                    )
-                }) else {
-                    break;
-                };
-                let (sb, se) = spans[0].expect("group 0 always matches");
-                out.extend_from_slice(&b[prev..sb]);
-                match &parsed {
-                    Repl::Template(bytes, tpl) => {
-                        template::expand(tpl, bytes, &spans, b, false, false, &mut out);
+            // One cache bundle for the whole scan: `spans_at_*` reads into the
+            // bundle this scope holds, instead of taking one per match
+            // (ADR-0030). The loop keeps the GIL, so a callable `repl` can
+            // run inside it; the literal template path above, which is the
+            // one that scans without calling back, still detaches.
+            let (out, n) = engine.with(|search, locs| {
+                let mut out = Vec::new();
+                let mut prev = 0usize;
+                let mut scan = 0usize;
+                let mut n = 0usize;
+                let mut pending: Option<usize> = None;
+                loop {
+                    if count != 0 && n == count {
+                        break;
                     }
-                    Repl::Callable(func) => {
-                        let m = Match::new(
-                            this.clone_ref(py),
-                            string.clone().unbind(),
-                            0,
-                            endpos,
-                            spans.clone(),
-                            names.clone(),
-                            true,
-                        );
-                        let result = func.bind(py).call1((m,))?;
-                        // A bytes-like return (bytearray, ...) is
-                        // accepted and copied, like `re`.
-                        let piece_bound = result.cast::<PyBytes>().cloned().or_else(|_| {
-                            bytes_like(py, &result).map_err(|_| {
-                                PyTypeError::new_err(format!(
-                                    "expected bytes instance, {} found",
-                                    result.get_type()
-                                ))
-                            })
-                        })?;
-                        let piece: Vec<u8> = piece_bound.as_bytes().to_vec();
-                        out.extend_from_slice(&piece);
+                    let Some(spans) = per_step(|| {
+                        cpython_step(
+                            b,
+                            scan,
+                            &mut pending,
+                            |at| spans_at_bytes(search, &mut *locs, b, at),
+                            retry,
+                            |p| p + 1,
+                        )
+                    }) else {
+                        break;
+                    };
+                    let (sb, se) = spans[0].expect("group 0 always matches");
+                    out.extend_from_slice(&b[prev..sb]);
+                    match &parsed {
+                        Repl::Template(bytes, tpl) => {
+                            template::expand(tpl, bytes, &spans, b, false, false, &mut out);
+                        }
+                        Repl::Callable(func) => {
+                            let m = Match::new(
+                                this.clone_ref(py),
+                                string.clone().unbind(),
+                                0,
+                                endpos,
+                                spans.clone(),
+                                names.clone(),
+                                true,
+                            );
+                            let result = func.bind(py).call1((m,))?;
+                            // A bytes-like return (bytearray, ...) is
+                            // accepted and copied, like `re`.
+                            let piece_bound = result.cast::<PyBytes>().cloned().or_else(|_| {
+                                bytes_like(py, &result).map_err(|_| {
+                                    PyTypeError::new_err(format!(
+                                        "expected bytes instance, {} found",
+                                        result.get_type()
+                                    ))
+                                })
+                            })?;
+                            let piece: Vec<u8> = piece_bound.as_bytes().to_vec();
+                            out.extend_from_slice(&piece);
+                        }
                     }
+                    prev = se;
+                    pending = advance_after(&spans, &mut scan).or(pending);
+                    n += 1;
                 }
-                prev = se;
-                pending = advance_after(&spans, &mut scan).or(pending);
-                n += 1;
-            }
-            out.extend_from_slice(&b[prev..]);
+                out.extend_from_slice(&b[prev..]);
+                Ok::<_, PyErr>((out, n))
+            })?;
             Ok((PyBytes::new(py, &out).into_any().unbind(), n))
         }
         _ => unreachable!(),
