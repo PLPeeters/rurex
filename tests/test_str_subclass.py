@@ -222,8 +222,14 @@ def fresh_exact(text):
     return "".join([text[:2], text[2:]])
 
 
+# An iterator step reads the haystack with CPython's own `str` extraction
+# first, which fills the cache of any `str` (older than ADR-0032). Only the
+# other entries reach `utf8_of_filtered` and its explicit subclass fill.
+DIRECT_ENTRIES = [name for name in ENTRIES if name not in ("finditer", "scanner")]
+
+
 @pytest.mark.parametrize("text", COLD)
-@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize("entry", DIRECT_ENTRIES)
 def test_a_reused_cold_subclass_is_encoded_once(counted, entry, text):
     hay = Sub(text)
     pattern = rurex.compile("c")
@@ -246,13 +252,8 @@ def test_a_prefiltered_no_match_does_not_fill_a_subclass(counted, entry, text):
     assert work["transcoded"] == 0
 
 
-# An iterator step reads the haystack with CPython's own `str` extraction,
-# which fills the cache of an exact `str` too; that is older than ADR-0032.
-EXACT_ENTRIES = [name for name in ENTRIES if name not in ("finditer", "scanner")]
-
-
 @pytest.mark.parametrize("text", COLD)
-@pytest.mark.parametrize("entry", EXACT_ENTRIES)
+@pytest.mark.parametrize("entry", DIRECT_ENTRIES)
 def test_an_exact_str_is_transcoded_every_call_and_never_filled(counted, entry, text):
     hay = fresh_exact(text)
     pattern = rurex.compile("c")
