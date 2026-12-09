@@ -82,11 +82,11 @@ subclass paths different ahead of a window-bounded transcode.
    compact `str` (ADR-0012). A readied legacy non-compact `str` before
    3.12 is filled like a subclass instance. Every entry reaches this
    code through `utf8_of_filtered` or `utf8_of`: the `Pattern` methods,
-   the module functions and `RegexSet`. An iterator step first reads the
-   text with CPython's `str` extraction, which fills the cache of an
-   exact `str` too, and reaches `utf8_of` only for a surrogate. The
-   legacy `Scanner.scan` also reads with `extract::<&str>` and stays
-   outside this path (as before this ADR).
+   the module functions and `RegexSet`. An iterator or `Pattern.scanner`
+   step first reads the text with CPython's `str` extraction, which
+   fills the cache of an exact `str` too, and reaches `utf8_of` only
+   for a surrogate. The legacy `Scanner.scan` also reads with
+   `extract::<&str>` and stays outside this path (as before this ADR).
 
 ## Alternatives rejected
 
@@ -113,8 +113,9 @@ subclass paths different ahead of a window-bounded transcode.
 - A `str` subclass holding a lone surrogate is searchable by every
   `Pattern` method (`Pattern.scanner` included), module function and
   `RegexSet` method. The legacy `Scanner.scan` still raises `TypeError`
-  for a lone surrogate, for an exact `str` too (Decision 8). A cold non-ASCII subclass is prefiltered,
-  and one with a lone surrogate is transcoded in Rust.
+  for a lone surrogate, for an exact `str` too (Decision 8). A cold
+  non-ASCII subclass is prefiltered, and one with a lone surrogate is
+  transcoded in Rust.
 - No overridden method (`__len__`, `__str__`, `__getitem__`, ...) is
   called, as in `re`.
 - A reused cold subclass instance is encoded once by CPython, which

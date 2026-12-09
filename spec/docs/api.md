@@ -380,9 +380,10 @@ the Rust extension and never leaks (the rure-python lesson).
   An exact `str` without a surrogate is untouched, so its fast paths
   and cost are unchanged. A `str` subclass instance gives the same
   answers as an exact `str`, and none of its overridden methods is
-  called. Its cost differs, as described below. A subclass instance fills its own UTF-8 cache with CPython's
-  encoder on first use, as before, so a reused instance is encoded
-  once; rurex never fills the cache of an exact `str`. A call that the
+  called. Its cost differs, as described below. A subclass instance
+  fills its own UTF-8 cache with CPython's encoder on first use, as
+  before, so a reused instance is encoded once; rurex never fills the
+  cache of an exact `str`. A call that the
   prefilter proves has no match does not fill the cache and is about 20
   times faster for a new subclass instance. A subclass instance that
   holds a lone surrogate cannot be encoded, so rurex transcodes it on
