@@ -236,6 +236,8 @@ def test_a_reused_cold_subclass_is_encoded_once(counted, entry, text):
     cold_size = sys.getsizeof(hay)
     call = lambda: ENTRIES[entry](pattern, hay)
     first = counted(call)
+    # The fill keeps a separate UTF-8 buffer, which `__sizeof__` reports,
+    # so the object grows once it has been encoded.
     assert sys.getsizeof(hay) > cold_size
     assert first["transcoded"] == 0
     assert counted(call)["transcoded"] == 0

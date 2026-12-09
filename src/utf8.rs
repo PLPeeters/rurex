@@ -1490,7 +1490,8 @@ mod tests {
                 }
                 _ => panic!("a lone surrogate subclass must transcode"),
             }
-            // The failed fill leaves the cache cold and no error set.
+            // The fill is skipped for a surrogate: the cache stays cold
+            // and no error is set.
             assert!(matches!(inspect(&lone, l), Stored::Transcode(..)));
             assert!(PyErr::take(py).is_none());
         });
