@@ -40,7 +40,7 @@ def code_points(first, last):
 # (U+F0000-U+F07FF), and one text that holds the block: the two cannot share
 # a haystack. One scan per single-character pattern is equivalent to a
 # `fullmatch` per code point. Only the test of the main patterns scans them:
-# a debug build, which CI tests, takes about a second per dense pattern.
+# a debug build (`make build-debug`) takes about a second per dense pattern.
 EVERY_CODE_POINT = (
     code_points(0, 0xEFFFF) + code_points(0xF0800, sys.maxunicode),
     code_points(0xF0000, 0xF07FF),

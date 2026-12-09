@@ -75,8 +75,9 @@ skip becomes a failure. CI and `make test-all` set it. Do not add
 
 CI runs the same checks on every push and PR to `main`
 (`.github/workflows/ci.yml`): the `rust` job covers items 1–2, the
-`python` job builds the extension with `maturin develop --features
-counters`, runs `pytest` with `RUREX_REQUIRE_COUNTERS=1` (item 3), and
+`python` job builds the extension with `maturin develop --release
+--features counters` (as `make build-test` does), runs `pytest` with
+`RUREX_REQUIRE_COUNTERS=1` (item 3), and
 runs the conformance suites (below) on every matrix cell, Python
 3.10–3.15 plus the free-threaded builds (ADR-0021). The `docs` job runs
 `tools/check_docs.py` (item 4): the wrap rule, links, the ADR index and
