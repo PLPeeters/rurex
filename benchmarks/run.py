@@ -59,10 +59,11 @@ def time_per_call(op, quick=False):
 def time_per_call_checked(op, quick=False):
     """Per-call median plus the first-to-last repeat ratio.
 
-    A cold-row measurement must not warm CPython's UTF-8 cache while it
-    runs: rurex never writes the cache of an exact `str`, and every row
-    uses one, so a ratio far below 1 means something else did, and the
-    row no longer measures what it claims (ADR-0025).
+    A cold row must not speed up across its repeats. A cold `str` row must
+    also not warm CPython's UTF-8 cache while it runs: rurex never writes
+    the cache of an exact `str`, so a ratio far below 1 there means
+    something else did, and the row no longer measures what it claims
+    (ADR-0025).
     """
     timer = timeit.Timer(op)
     number, _ = timer.autorange()
