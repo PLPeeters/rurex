@@ -111,7 +111,9 @@ subclass paths different ahead of a window-bounded transcode.
 ## Consequences
 
 - A `str` subclass holding a lone surrogate is searchable by every
-  method and module function; a cold non-ASCII subclass is prefiltered,
+  `Pattern` method (`Pattern.scanner` included), module function and
+  `RegexSet` method. The legacy `Scanner.scan` still raises `TypeError`
+  for a lone surrogate, for an exact `str` too (Decision 8). A cold non-ASCII subclass is prefiltered,
   and one with a lone surrogate is transcoded in Rust.
 - No overridden method (`__len__`, `__str__`, `__getitem__`, ...) is
   called, as in `re`.
