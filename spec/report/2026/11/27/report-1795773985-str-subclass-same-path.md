@@ -23,7 +23,7 @@ validated.
 
 **Status:** done
 
-- [x] AC1: Every method that takes a haystack gives the same result as `re` for a `str` subclass that holds a lone surrogate, including `Match.string`, spans, `group()` values and `sub` output.
+- [x] AC1: Every `Pattern` method (`Pattern.scanner` included), module function and `RegexSet` method that takes a haystack gives the same result as `re` for a `str` subclass that holds a lone surrogate, including `Match.string`, spans, `group()` values and `sub` output. The legacy `Scanner.scan` is outside this path and still raises `TypeError` for a lone surrogate, for an exact `str` too.
 - [x] AC2: A cold non-ASCII `str` subclass goes through the prefilter: a no-match call does not transcode, as for an exact `str`. A test proves this the same way `tests/test_prefilter.py` does for exact `str`.
 - [x] AC3: `str` subclasses still do not call `__len__`, `__str__` or other overridden methods, as in `re`.
 - [x] AC4: The `str`-subclass skip in `tests/test_match_endpos.py` is removed, and the report item above is marked `[acted]`.
@@ -67,8 +67,8 @@ validated.
 - ADR-0032 records the decision; ADR-0013's status line and prefilter
   paragraph, `architecture.md` and `api.md` are updated; `index.md` lists the
   ADR.
-- Tests: `tests/test_str_subclass.py` (1,458 tests): every method and module
-  function (search, match, fullmatch, prefixmatch, is_match, findall,
+- Tests: `tests/test_str_subclass.py` (1,458 tests): the `Pattern` methods and module
+  functions (search, match, fullmatch, prefixmatch, is_match, findall,
   finditer, count, scanner search/match, split, sub, subn) against `re` for a
   subclass in ASCII, UCS-1, UCS-2 and UCS-4 storage, with and without lone
   surrogates, cold and (without surrogates) with CPython's cache warm,
