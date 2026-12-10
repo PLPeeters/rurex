@@ -393,17 +393,19 @@ where
 /// Run one step of a per-match loop with the GIL held, however large
 /// the haystack is.
 ///
-/// `FindIter`, the scanners, `split` and `sub` ask the engine for one
-/// match at a time, and so does the anchored `match`. A step's scan
-/// normally ends a few bytes past the previous match (for `match`, where
-/// the pattern stops matching at the start position), so the handoff
-/// cannot be paid back: an uncontended detach/attach costs tens of
-/// nanoseconds per step on a 160 KB document (measured), and under GIL
-/// contention a handoff convoys the lock for microseconds, which is why
-/// per-scan detaching is catastrophic there. Whole-window
-/// scans (`search`, `fullmatch`, `findall`) still pass through
-/// `maybe_detach` once, where the scan really does cover the window and
-/// the GIL can be released for its duration.
+/// `split`, `sub` and the anchored `match` (also the scanner's) ask the
+/// engine for one match at a time, and so does the first refill of
+/// `finditer` and of the scanner's `search`. A step's scan normally ends a
+/// few bytes past the previous match (for `match`, where the pattern stops
+/// matching at the start position), so the handoff cannot be paid back: an
+/// uncontended detach/attach costs tens of nanoseconds per step on a
+/// 160 KB document (measured), and under GIL contention a handoff convoys
+/// the lock for microseconds, which is why per-scan detaching is
+/// catastrophic there. `finditer` and the scanner's `search` scan a batch
+/// ahead and detach once for it. Whole-window scans (`search`,
+/// `fullmatch`, `findall`) pass through `maybe_detach` once, where the
+/// scan really does cover the window and the GIL can be released for its
+/// duration.
 fn per_step<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
@@ -1826,20 +1828,23 @@ impl Regex {
         // `Match.pos` is the clamped window start in Python units.
         let match_pos = if bytes_mode { scan } else { chars_seen };
         Ok(FindIter {
-            re: this.clone_ref(py),
-            string: string.clone().unbind(),
-            snapshot,
-            pos: match_pos,
-            endpos: effective_endpos,
-            scan,
-            pending: None,
-            end_b,
-            chars_seen,
-            bytes_seen: scan,
-            utf8,
-            names,
-            bytes_mode,
-            done,
+            cur: ScanCursor {
+                re: this.clone_ref(py),
+                string: string.clone().unbind(),
+                snapshot,
+                pos: match_pos,
+                endpos: effective_endpos,
+                scan,
+                pending: None,
+                end_b,
+                chars_seen,
+                bytes_seen: scan,
+                utf8,
+                names,
+                bytes_mode,
+                done,
+                ahead: Ahead::new(),
+            },
         })
     }
     pub(crate) fn split_from<'py>(
@@ -2312,20 +2317,8 @@ impl Regex {
             window_end(endpos.map(|e| e.0)),
         )?;
         Ok(SreScanner {
-            re: it.re,
-            string: it.string,
-            snapshot: it.snapshot,
-            pos: it.pos,
-            endpos: it.endpos,
-            scan: it.scan,
-            pending: it.pending,
-            end_b: it.end_b,
-            chars_seen: it.chars_seen,
-            bytes_seen: it.bytes_seen,
-            utf8: it.utf8,
-            names: it.names,
-            bytes_mode: it.bytes_mode,
-            done: it.done,
+            re: this,
+            cur: it.cur,
         })
     }
 
@@ -2605,10 +2598,9 @@ fn anchored_spans(re: &Engine, hay: &[u8], at: usize) -> Option<Spans> {
 ///
 /// A scan loop calls this once per match, so it must not enter
 /// [`Engine::with`] again: that is an atomic take and put of a cache
-/// bundle per match, and on a short match it is the bulk of the
-/// step. `substitute` holds one bundle around its whole loop; an iterator
-/// step (`finditer`, the scanners) takes one per step, which is once per
-/// call.
+/// bundle per match, and on a short match it is the bulk of the step.
+/// `substitute` holds one bundle around its whole loop, and a `finditer` or
+/// scanner refill around its batch.
 fn spans_at_text(search: &Search<'_>, locs: &mut Locs, hay: &str, start: usize) -> Option<Spans> {
     if start > hay.len() {
         return None;
@@ -3276,9 +3268,141 @@ fn template_error(
         .unwrap_or_else(|_| error::PatternError::new_err(e.msg))
 }
 
-/// Lazy iterator over matches, returned by `Regex.finditer`.
-#[pyclass(name = "FindIter", module = "rurex")]
-pub struct FindIter {
+/// Matches found ahead of the caller by one scan: the buffer and the state
+/// that sizes the next refill.
+///
+/// A step that finds its match keeps going and keeps the next ones, so a
+/// long scan releases the GIL once for a whole batch. The buffer holds
+/// matches after the cursor and the cursor's own state does not move until
+/// a match is taken, so dropping the buffer puts the scan back where the
+/// caller is.
+struct Ahead {
+    /// The buffered matches, already in Python units (the refill converts
+    /// them, inside the released-GIL section when it has one), each with
+    /// the byte offset where its group 0 ends, which the cursor moves to
+    /// when the match is taken. A taken slot is left holding an empty
+    /// `Spans` until the next refill clears the buffer, which keeps its
+    /// capacity.
+    buf: Vec<Taken>,
+    /// Matches taken from `buf` so far.
+    read: usize,
+    /// A refill is under way or panicked: the first match it found is held
+    /// by the refill alone, so the buffer is not the matches after the
+    /// cursor. The next pull drops it (there is no lock to be poisoned).
+    refilling: bool,
+    /// The scan found its end, so no refill can find more.
+    exhausted: bool,
+    /// Matches the next refill may take: 1, doubling to
+    /// [`AHEAD_MAX_MATCHES`], so a caller that stops after a few matches
+    /// has paid for about twice what it took.
+    ramp: usize,
+    /// Haystack bytes the last refill covered; a refill releases the GIL
+    /// only after one that covered [`GIL_RELEASE_MIN_HAY`].
+    last_scanned: usize,
+}
+
+/// The most matches a refill takes.
+const AHEAD_MAX_MATCHES: usize = 1024;
+
+/// A refill stops asking for more matches once its scan is this many bytes
+/// past the end of the first match it found. This bounds how many matches
+/// are buffered past the first, not the scan: the search in progress when
+/// the cap is reached still runs to its match or to the end of the window,
+/// because truncating its input would change what `$`, `\b` and greedy
+/// ends match.
+const AHEAD_MAX_BYTES: usize = 64 * 1024;
+
+/// A match found ahead: where group 0 ends in the engine's bytes, and the
+/// groups in Python units.
+type Taken = (usize, Spans);
+
+impl Ahead {
+    fn new() -> Self {
+        Ahead {
+            buf: Vec::new(),
+            read: 0,
+            refilling: false,
+            exhausted: false,
+            ramp: 1,
+            last_scanned: 0,
+        }
+    }
+
+    /// Forget what was scanned ahead and start the next refill small again.
+    /// The buffer keeps its capacity.
+    fn discard(&mut self) {
+        self.empty();
+        self.refilling = false;
+        self.exhausted = false;
+        self.ramp = 1;
+        self.last_scanned = 0;
+    }
+
+    /// Drop the buffered matches.
+    fn empty(&mut self) {
+        self.buf.clear();
+        self.read = 0;
+    }
+
+    /// The next buffered match.
+    fn pop(&mut self) -> Option<Taken> {
+        let slot = self.buf.get_mut(self.read)?;
+        self.read += 1;
+        Some(std::mem::replace(slot, (0, Spans::new())))
+    }
+}
+
+/// Search from `scan` until `batch` matches are found, the scan position is
+/// [`AHEAD_MAX_BYTES`] past the first match's end (checked before each
+/// search, so the last search may run further), or no match is left. Each
+/// match goes to `emit` as the engine found it, in byte offsets. Returns
+/// whether the end was reached and where the scan stopped. The caller's
+/// position is not touched.
+#[allow(clippy::too_many_arguments)]
+fn scan_ahead(
+    hay: &[u8],
+    mut scan: usize,
+    mut pending: Option<usize>,
+    batch: usize,
+    retry: Option<&RetryEngine>,
+    mut search: impl FnMut(usize) -> Option<Spans>,
+    mut advance: impl FnMut(usize) -> usize,
+    mut emit: impl FnMut(Spans),
+) -> (bool, usize) {
+    let mut first_end: Option<usize> = None;
+    for _ in 0..batch {
+        if first_end.is_some_and(|end| scan > end.saturating_add(AHEAD_MAX_BYTES)) {
+            break;
+        }
+        let Some(spans) = cpython_step(hay, scan, &mut pending, &mut search, retry, &mut advance)
+        else {
+            return (true, scan);
+        };
+        let (_, end) = spans[0].expect("group 0 always matches");
+        pending = advance_after(&spans, &mut scan);
+        first_end.get_or_insert(end);
+        emit(spans);
+    }
+    (false, scan)
+}
+
+/// Rewrite a match the engine found in `hay` to Python units, and return the
+/// byte offset where group 0 ends. `walk` is the (byte, character) position
+/// the conversion counts from, the end of the previous match, and moves to
+/// this one's end. A `bytes` haystack, or an ASCII `str` one, needs no
+/// conversion and no walk.
+fn to_py_units(hay: Option<&str>, walk: &mut (usize, usize), spans: &mut Spans) -> usize {
+    let (_, end) = spans[0].expect("group 0 always matches");
+    if let Some(hay) = hay {
+        to_py_spans(hay, false, *walk, spans);
+        *walk = (end, spans[0].expect("group 0 always matches").1);
+    }
+    end
+}
+
+/// The scan state behind `finditer` and the scanners: a cursor over one
+/// haystack, with the matches found ahead of it.
+struct ScanCursor {
     re: Py<Regex>,
     string: Py<PyAny>,
     /// Snapshot of a bytes-like input (bytearray, ...); `string`
@@ -3293,9 +3417,9 @@ pub struct FindIter {
     pending: Option<usize>,
     /// Byte end bound.
     end_b: usize,
-    /// Characters before `bytes_seen` in the text view: the per-step
-    /// offset conversion counts from here instead of re-walking the
-    /// haystack from its start (text mode only).
+    /// Characters before `bytes_seen` in the text view: the offset
+    /// conversion of a refill or of a scanner `match` counts from here
+    /// instead of re-walking the haystack from its start (text mode only).
     chars_seen: usize,
     bytes_seen: usize,
     /// The view `utf8_of_filtered` transcoded at creation, kept for the
@@ -3303,85 +3427,96 @@ pub struct FindIter {
     /// and `end_b` are byte offsets into it), or the window of the
     /// code-point read when the layout was not validated. Borrowed
     /// haystacks (ASCII, a warm cache, or one `fill_on_reuse` filled)
-    /// leave this empty and are re-borrowed per step.
+    /// leave this empty and are re-borrowed per refill and per scanner `match`.
     utf8: Option<crate::utf8::Utf8Scratch>,
     names: Option<Arc<Vec<Option<String>>>>,
     bytes_mode: bool,
     done: bool,
+    ahead: Ahead,
 }
 
-#[pymethods]
-impl FindIter {
-    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
-        slf
-    }
-
-    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
-        self.step(py)
-    }
-}
-
-impl FindIter {
-    /// Produce the next match.
-    ///
-    /// Each step scans with the GIL held (`per_step`): a step normally
-    /// ends just past the previous match, so the handoff could not be
-    /// paid back (see `per_step`'s rationale). Whole-window scans still
-    /// release it through `maybe_detach`.
-    pub(crate) fn step(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
-        if self.done || self.scan > self.end_b {
-            self.done = true;
-            return Ok(None);
+impl ScanCursor {
+    /// The next match of the unanchored search, taken from the matches
+    /// found ahead; an empty buffer is refilled first.
+    fn search(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
+        if self.ahead.refilling {
+            self.ahead.discard();
         }
+        let found = match self.ahead.pop() {
+            Some(found) => found,
+            None => {
+                if self.done || self.scan > self.end_b || self.ahead.exhausted {
+                    self.done = true;
+                    return Ok(None);
+                }
+                match self.refill(py)? {
+                    Some(found) => found,
+                    None => {
+                        self.done = true;
+                        return Ok(None);
+                    }
+                }
+            }
+        };
+        Ok(Some(self.take(py, found)))
+    }
+
+    /// Find the next matches from the cursor: the first is returned, the
+    /// rest are buffered. The GIL is released for the scan when the last
+    /// refill covered at least the 4 KiB gate; the haystack cannot
+    /// change under it (a bytes-like input is a snapshot, a `str` is
+    /// immutable).
+    fn refill(&mut self, py: Python<'_>) -> PyResult<Option<Taken>> {
+        self.ahead.refilling = true;
+        let found = self.fill(py);
+        self.ahead.refilling = false;
+        found
+    }
+
+    fn fill(&mut self, py: Python<'_>) -> PyResult<Option<Taken>> {
+        let batch = self.ahead.ramp.min(AHEAD_MAX_MATCHES);
+        self.ahead.ramp = self.ahead.ramp.saturating_mul(2);
+        let detach = self.ahead.last_scanned >= GIL_RELEASE_MIN_HAY;
+        let (start, pending, end_b) = (self.scan, self.pending, self.end_b);
         let re_ref = self.re.bind(py).get();
-        match (&re_ref.inner, self.bytes_mode) {
+        let retry = re_ref.retry_engine().map(Arc::as_ref);
+        // The buffer is empty here, so the last match taken is the one the
+        // conversion walks on from.
+        let mut walk = (self.bytes_seen, self.chars_seen);
+        let mut first: Option<Taken> = None;
+        let ahead = &mut self.ahead;
+        ahead.empty();
+        ahead.buf.reserve(batch.saturating_sub(1));
+        let (exhausted, stopped) = match (&re_ref.inner, self.bytes_mode) {
             (Inner::Text(engine), false) => {
                 let bound = self.string.bind(py);
-                // A cold string was transcoded at creation and the
-                // iterator kept that view. Otherwise the creation view
-                // was a borrow (ASCII data or CPython's UTF-8 cache,
-                // which is never freed), so extracting again is the
-                // same cheap borrow.
                 let s: &str = match &self.utf8 {
                     Some(scratch) => scratch.as_str(),
                     None => bound.extract::<&str>()?,
                 };
-                let hay = &s[..self.end_b];
-                let scan = self.scan;
-                let retry = re_ref.retry_engine().map(Arc::as_ref);
-                let mut pending = self.pending;
-                let spans = per_step(|| {
-                    cpython_step(
-                        hay.as_bytes(),
-                        scan,
-                        &mut pending,
-                        |at| captures_spans_text(engine, hay, at),
-                        retry,
-                        |p| next_boundary(s, p),
-                    )
-                });
-                let Some(spans) = spans else {
-                    self.pending = pending;
-                    self.done = true;
-                    return Ok(None);
+                let hay = &s[..end_b];
+                let convert = (!crate::utf8::is_ascii_obj(bound)).then_some(hay);
+                let run = || {
+                    engine.with(|search, locs| {
+                        scan_ahead(
+                            hay.as_bytes(),
+                            start,
+                            pending,
+                            batch,
+                            retry,
+                            |at| spans_at_text(search, locs, hay, at),
+                            |p| next_boundary(s, p),
+                            |mut spans| {
+                                let end = to_py_units(convert, &mut walk, &mut spans);
+                                match first {
+                                    None => first = Some((end, spans)),
+                                    Some(_) => ahead.buf.push((end, spans)),
+                                }
+                            },
+                        )
+                    })
                 };
-                let (_, se) = spans[0].expect("group 0 always matches");
-                let advance = advance_after(&spans, &mut self.scan);
-                let ascii = crate::utf8::is_ascii_obj(self.string.bind(py));
-                let mut spans = spans;
-                to_py_spans(hay, ascii, (self.bytes_seen, self.chars_seen), &mut spans);
-                self.chars_seen += count_chars(&s[self.bytes_seen..se]);
-                self.bytes_seen = se;
-                self.pending = advance.or(pending);
-                Ok(Some(Match::new(
-                    self.re.clone_ref(py),
-                    self.string.clone_ref(py),
-                    self.pos,
-                    self.endpos,
-                    spans,
-                    self.names.clone(),
-                    false,
-                )))
+                maybe_detach(py, detach, end_b - start.min(end_b), run)
             }
             (Inner::Bytes(engine), true) => {
                 let snapshot_bound;
@@ -3396,218 +3531,220 @@ impl FindIter {
                         string_bound.as_bytes()
                     }
                 };
-                let hay = &b[..self.end_b];
-                let scan = self.scan;
-                let retry = re_ref.retry_engine().map(Arc::as_ref);
-                let mut pending = self.pending;
-                let spans = per_step(|| {
-                    cpython_step(
-                        hay,
-                        scan,
-                        &mut pending,
-                        |at| captures_spans_bytes(engine, hay, at),
-                        retry,
-                        |p| p + 1,
-                    )
-                });
-                let Some(spans) = spans else {
-                    self.pending = pending;
-                    self.done = true;
-                    return Ok(None);
+                let hay = &b[..end_b];
+                let run = || {
+                    engine.with(|search, locs| {
+                        scan_ahead(
+                            hay,
+                            start,
+                            pending,
+                            batch,
+                            retry,
+                            |at| spans_at_bytes(search, locs, hay, at),
+                            |p| p + 1,
+                            |mut spans| {
+                                let end = to_py_units(None, &mut walk, &mut spans);
+                                match first {
+                                    None => first = Some((end, spans)),
+                                    Some(_) => ahead.buf.push((end, spans)),
+                                }
+                            },
+                        )
+                    })
                 };
-                self.pending = advance_after(&spans, &mut self.scan).or(pending);
-                Ok(Some(Match::new(
-                    self.re.clone_ref(py),
-                    self.string.clone_ref(py),
-                    self.pos,
-                    self.endpos,
-                    spans.clone(),
-                    self.names.clone(),
-                    true,
-                )))
+                maybe_detach(py, detach, end_b - start.min(end_b), run)
             }
-            _ => {
-                self.done = true;
-                Ok(None)
-            }
+            _ => (true, start),
+        };
+        self.ahead.exhausted = exhausted;
+        self.ahead.last_scanned = stopped.saturating_sub(start);
+        Ok(first)
+    }
+
+    /// The next match starting exactly at the cursor (`SRE_Scanner.match`).
+    /// It breaks the search sequence, so the matches found ahead are
+    /// dropped: they were searched for from this cursor, and the match
+    /// that follows one is not a search's. A miss ends the scan.
+    fn match_here(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
+        self.ahead.discard();
+        if self.done || self.scan > self.end_b {
+            self.done = true;
+            return Ok(None);
         }
+        let re_ref = self.re.bind(py).get();
+        let retry = re_ref.retry_engine().map(Arc::as_ref);
+        let start_engine = re_ref.start_anchored()?;
+        let (scan, mut pending) = (self.scan, self.pending);
+        let mut walk = (self.bytes_seen, self.chars_seen);
+        let found = match (&re_ref.inner, self.bytes_mode) {
+            (Inner::Text(_), false) => {
+                let bound = self.string.bind(py);
+                let s: &str = match &self.utf8 {
+                    Some(scratch) => scratch.as_str(),
+                    None => bound.extract::<&str>()?,
+                };
+                let hay = &s[..self.end_b];
+                let convert = (!crate::utf8::is_ascii_obj(bound)).then_some(hay);
+                per_step(|| {
+                    anchored_step(hay.as_bytes(), scan, &mut pending, retry, |at| {
+                        anchored_spans(start_engine, hay.as_bytes(), at)
+                    })
+                })
+                .map(|mut spans| (to_py_units(convert, &mut walk, &mut spans), spans))
+            }
+            (Inner::Bytes(_), true) => {
+                let snapshot_bound;
+                let string_bound;
+                let b: &[u8] = match &self.snapshot {
+                    Some(snap) => {
+                        snapshot_bound = snap.bind(py);
+                        snapshot_bound.as_bytes()
+                    }
+                    None => {
+                        string_bound = self.string.bind(py).cast::<PyBytes>()?;
+                        string_bound.as_bytes()
+                    }
+                };
+                let hay = &b[..self.end_b];
+                per_step(|| {
+                    anchored_step(hay, scan, &mut pending, retry, |at| {
+                        anchored_spans(start_engine, hay, at)
+                    })
+                })
+                .map(|mut spans| (to_py_units(None, &mut walk, &mut spans), spans))
+            }
+            _ => None,
+        };
+        let Some(found) = found else {
+            self.pending = pending;
+            self.done = true;
+            return Ok(None);
+        };
+        Ok(Some(self.take(py, found)))
+    }
+
+    /// Move the cursor past a match and build it: the retry is armed after
+    /// an empty match.
+    fn take(&mut self, py: Python<'_>, (byte_end, spans): Taken) -> Match {
+        let (start, end) = spans[0].expect("group 0 always matches");
+        if start == end {
+            self.pending = Some(byte_end);
+        } else {
+            self.scan = byte_end;
+            self.pending = None;
+        }
+        self.bytes_seen = byte_end;
+        self.chars_seen = end;
+        Match::new(
+            self.re.clone_ref(py),
+            self.string.clone_ref(py),
+            self.pos,
+            self.endpos,
+            spans,
+            self.names.clone(),
+            self.bytes_mode,
+        )
+    }
+}
+
+/// Borrow a scan object for one pull. A refill can release the GIL, so a
+/// second thread can find the object borrowed. `re` marks its scanner as
+/// executing and raises `ValueError: regular expression scanner already
+/// executing` when a second caller arrives, but its scan holds the GIL, so
+/// that happens between threads only when there is no GIL. Here the same:
+/// without a GIL the second caller raises; with one it waits, detached, for
+/// the first to finish, as it would wait for the GIL in `re`. A shared
+/// borrow is not another scan but a thread reading `pattern`, which
+/// is a plain attribute in `re`: that is waited for on every build.
+fn borrow_scan<'py, T>(slf: &Bound<'py, T>) -> PyResult<PyRefMut<'py, T>>
+where
+    T: pyo3::PyClass<Frozen = pyo3::pyclass::boolean_struct::False>,
+{
+    loop {
+        if let Ok(guard) = slf.try_borrow_mut() {
+            return Ok(guard);
+        }
+        let py = slf.py();
+        if slf.try_borrow().is_err() && !gil_enabled(py) {
+            return Err(PyValueError::new_err(
+                "regular expression scanner already executing",
+            ));
+        }
+        counters::add(Counter::Waited, 1);
+        py.detach(std::thread::yield_now);
+    }
+}
+
+/// Whether this interpreter runs with the GIL: false only on a free-threaded
+/// build that did not turn it back on (`PYTHON_GIL=1`). Asked of `sys` on
+/// every contended spin, because importing an extension module can turn the
+/// GIL back on at run time. Builds before 3.13 have no such function and
+/// always have the GIL.
+fn gil_enabled(py: Python<'_>) -> bool {
+    py.import("sys")
+        .and_then(|sys| sys.getattr("_is_gil_enabled"))
+        .and_then(|f| f.call0())
+        .and_then(|v| v.extract())
+        .unwrap_or(true)
+}
+
+/// Lazy iterator over matches, returned by `Regex.finditer`.
+///
+/// Not frozen: a pull borrows the object mutably (`borrow_scan`), so threads
+/// pulling from one iterator take turns or raise as `re` does.
+#[pyclass(name = "FindIter", module = "rurex")]
+pub struct FindIter {
+    cur: ScanCursor,
+}
+
+#[pymethods]
+impl FindIter {
+    fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
+        slf
+    }
+
+    fn __next__(slf: &Bound<'_, Self>) -> PyResult<Option<Match>> {
+        borrow_scan(slf)?.cur.search(slf.py())
     }
 }
 
 /// Successive `match`/`search` over one text, like `re.Pattern`'s
-/// `scanner` (`_sre.SRE_Scanner`). Owns its scan state (same shape as
-/// `FindIter`); `match` accepts only a match starting exactly at the
-/// cursor, and — matching CPython — a failed `match` ends the scanner.
+/// `scanner` (`_sre.SRE_Scanner`). `search` is a `finditer` step;
+/// `match` accepts only a match starting exactly at the cursor, and —
+/// matching CPython — a failed `match` ends the scanner.
+/// Borrowed for each call like `FindIter`.
 #[pyclass(name = "SRE_Scanner", module = "rurex")]
 pub struct SreScanner {
     re: Py<Regex>,
-    string: Py<PyAny>,
-    snapshot: Option<Py<PyBytes>>,
-    pos: usize,
-    endpos: usize,
-    scan: usize,
-    /// Must-advance retry position (CPython >=3.7 zero-width rule).
-    pending: Option<usize>,
-    end_b: usize,
-    chars_seen: usize,
-    bytes_seen: usize,
-    /// The view kept from creation (see `FindIter::utf8`).
-    utf8: Option<crate::utf8::Utf8Scratch>,
-    names: Option<Arc<Vec<Option<String>>>>,
-    bytes_mode: bool,
-    done: bool,
-}
-
-impl SreScanner {
-    /// Produce the next match; `anchored` requires it to start exactly
-    /// at the cursor (byte offset `self.scan`). A failed call of either
-    /// kind ends the scanner, as in `SRE_Scanner`.
-    fn next(&mut self, py: Python<'_>, anchored: bool) -> PyResult<Option<Match>> {
-        if self.done || self.scan > self.end_b {
-            self.done = true;
-            return Ok(None);
-        }
-        let re_ref = self.re.bind(py).get();
-        match (&re_ref.inner, self.bytes_mode) {
-            (Inner::Text(engine), false) => {
-                let bound = self.string.bind(py);
-                // A cold string was transcoded at creation and the
-                // iterator kept that view. Otherwise the creation view
-                // was a borrow (ASCII data or CPython's UTF-8 cache,
-                // which is never freed), so extracting again is the
-                // same cheap borrow.
-                let s: &str = match &self.utf8 {
-                    Some(scratch) => scratch.as_str(),
-                    None => bound.extract::<&str>()?,
-                };
-                let hay = &s[..self.end_b];
-                let scan = self.scan;
-                let retry = re_ref.retry_engine().map(Arc::as_ref);
-                let mut pending = self.pending;
-                let start_engine = if anchored {
-                    Some(re_ref.start_anchored()?)
-                } else {
-                    None
-                };
-                let spans = per_step(|| {
-                    if let Some(start_engine) = start_engine {
-                        anchored_step(hay.as_bytes(), scan, &mut pending, retry, |at| {
-                            anchored_spans(start_engine, hay.as_bytes(), at)
-                        })
-                    } else {
-                        cpython_step(
-                            hay.as_bytes(),
-                            scan,
-                            &mut pending,
-                            |at| captures_spans_text(engine, hay, at),
-                            retry,
-                            |p| next_boundary(s, p),
-                        )
-                    }
-                });
-                let Some(spans) = spans else {
-                    self.pending = pending;
-                    self.done = true;
-                    return Ok(None);
-                };
-                let (_sb, se) = spans[0].expect("group 0 always matches");
-                let ascii = crate::utf8::is_ascii_obj(self.string.bind(py));
-                let advance = advance_after(&spans, &mut self.scan);
-                let mut spans = spans;
-                to_py_spans(hay, ascii, (self.bytes_seen, self.chars_seen), &mut spans);
-                self.chars_seen += count_chars(&s[self.bytes_seen..se]);
-                self.bytes_seen = se;
-                self.pending = advance.or(pending);
-                Ok(Some(Match::new(
-                    self.re.clone_ref(py),
-                    self.string.clone_ref(py),
-                    self.pos,
-                    self.endpos,
-                    spans,
-                    self.names.clone(),
-                    false,
-                )))
-            }
-            (Inner::Bytes(engine), true) => {
-                let snapshot_bound;
-                let string_bound;
-                let b: &[u8] = match &self.snapshot {
-                    Some(snap) => {
-                        snapshot_bound = snap.bind(py);
-                        snapshot_bound.as_bytes()
-                    }
-                    None => {
-                        string_bound = self.string.bind(py).cast::<PyBytes>()?;
-                        string_bound.as_bytes()
-                    }
-                };
-                let hay = &b[..self.end_b];
-                let scan = self.scan;
-                let retry = re_ref.retry_engine().map(Arc::as_ref);
-                let mut pending = self.pending;
-                let start_engine = if anchored {
-                    Some(re_ref.start_anchored()?)
-                } else {
-                    None
-                };
-                let spans = per_step(|| {
-                    if let Some(start_engine) = start_engine {
-                        anchored_step(hay, scan, &mut pending, retry, |at| {
-                            anchored_spans(start_engine, hay, at)
-                        })
-                    } else {
-                        cpython_step(
-                            hay,
-                            scan,
-                            &mut pending,
-                            |at| captures_spans_bytes(engine, hay, at),
-                            retry,
-                            |p| p + 1,
-                        )
-                    }
-                });
-                let Some(spans) = spans else {
-                    self.pending = pending;
-                    self.done = true;
-                    return Ok(None);
-                };
-                self.pending = advance_after(&spans, &mut self.scan).or(pending);
-                Ok(Some(Match::new(
-                    self.re.clone_ref(py),
-                    self.string.clone_ref(py),
-                    self.pos,
-                    self.endpos,
-                    spans,
-                    self.names.clone(),
-                    true,
-                )))
-            }
-            _ => {
-                self.done = true;
-                Ok(None)
-            }
-        }
-    }
+    cur: ScanCursor,
 }
 
 #[pymethods]
 impl SreScanner {
-    /// The pattern this scanner was created from.
+    /// The pattern this scanner was created from. It waits for a scan in
+    /// progress on another thread, which holds the borrow, and never raises:
+    /// `re`'s scanner exposes it as a plain attribute.
     #[getter]
-    fn pattern<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
-        self.re.clone_ref(py).into_bound(py).into_any()
+    fn pattern<'py>(slf: &Bound<'py, Self>) -> Bound<'py, PyAny> {
+        let py = slf.py();
+        loop {
+            if let Ok(guard) = slf.try_borrow() {
+                return guard.re.clone_ref(py).into_bound(py).into_any();
+            }
+            py.detach(std::thread::yield_now);
+        }
     }
 
     /// Next match from the cursor (unanchored).
-    fn search(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
-        self.next(py, false)
+    fn search(slf: &Bound<'_, Self>) -> PyResult<Option<Match>> {
+        borrow_scan(slf)?.cur.search(slf.py())
     }
 
     /// Next match anchored at the cursor. Like `SRE_Scanner.match`,
     /// a miss ends the scanner: every later call returns `None`.
     #[pyo3(name = "match")]
-    fn match_(&mut self, py: Python<'_>) -> PyResult<Option<Match>> {
-        self.next(py, true)
+    fn match_(slf: &Bound<'_, Self>) -> PyResult<Option<Match>> {
+        borrow_scan(slf)?.cur.match_here(slf.py())
     }
 }
 
@@ -3745,7 +3882,7 @@ impl Scanner {
         let last_match_cell = slf.last_match.clone();
         let re_handle = slf.scanner.clone_ref(py);
         let self_obj: Bound<'py, Scanner> = slf.into_pyobject(py)?;
-        let mut state = SreScanner {
+        let mut state = ScanCursor {
             re: re_handle,
             snapshot: None,
             string: string.clone().unbind(),
@@ -3760,6 +3897,7 @@ impl Scanner {
             names: None,
             bytes_mode: false,
             done: false,
+            ahead: Ahead::new(),
         };
         let mut result: Vec<Bound<'py, PyAny>> = Vec::new();
         let mut i_char = 0usize;
@@ -3768,7 +3906,7 @@ impl Scanner {
         let mut i_byte = 0usize;
         loop {
             let byte_start = state.bytes_seen;
-            let m = state.next(py, true)?;
+            let m = state.match_here(py)?;
             let Some(m) = m else { break };
             let j_char = state.chars_seen;
             if i_char == j_char {
