@@ -51,6 +51,10 @@ Smoke check:
 
     make check
 
+Stage the files first (`git add`): `tools/check_docs.py` reads
+`git ls-files`, so markdown that is not yet tracked is invisible to it and
+a passing local run can still fail the docs job.
+
 `make check` runs `cargo fmt --check`, `cargo clippy --all-targets --
 -D warnings` (with and without the `counters` feature), `cargo test`,
 `make test-all`, and `tools/check_docs.py` (the wrap rule, links, the ADR
@@ -65,6 +69,20 @@ the installed artifact stays benchmark-ready and the configuration users
 install is the one that was tested. The pytest suite and each
 conformance suite run in their own process, because the CPython harness
 replaces `re` process-wide (see `spec/docs/testing.md`).
+
+## Agent loop: issue to PR
+
+`.pi/skills/issue-to-pr/SKILL.md` holds the protocol for taking a GitHub
+issue to a reviewed pull request: an author subagent plans, implements and
+opens the PR, a fresh reviewer subagent decides that plan before any code
+exists and reviews each round, and the session drives the rounds. The skill
+does not load on its own (`disable-model-invocation`); the only entry point
+is `/issue-to-pr <number>` (`.pi/prompts/issue-to-pr.md`). The author
+otherwise follows `spec/skills/work.md` (report, docs sync, `make check`,
+`make docs-report`), except that the plan reviewer replaces the owner's plan
+approval, and it reports `ALREADY DONE` instead of opening a PR when
+`origin/main` already satisfies the issue. Nothing in the loop merges; the
+owner merges. `.pi/` resources load only after the project-trust decision.
 
 ## Benchmarks
 
