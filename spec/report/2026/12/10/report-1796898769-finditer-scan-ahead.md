@@ -42,15 +42,28 @@ Resolution: AC1 and AC2 as written. AC3: ADR-0044 records the decision (scan ahe
   refill covered the 4 KB gate. The scanner's `match` drops the buffer and
   runs from the cursor, which moves only when a match is taken.
   `re.Scanner.scan` uses the same cursor.
-- Review fix: `FindIter` and `SreScanner` are frozen pyclasses with the
-  cursor in a `Mutex` taken through `lock_py_attached`. Two threads sharing
-  one iterator got `RuntimeError: Already borrowed` once a refill released
-  the GIL (`&mut self` methods); they now take turns, on GIL and
-  free-threaded builds (`re` raises ValueError "regular expression scanner
-  already executing" on the latter). `test_threads_sharing_one_iterator_get_each_match_once` (four
-  threads, `finditer` and scanner, `str` and `bytes`) failed with that
-  error before the change.
-- `tests/test_scan_ahead.py` (193 tests): `finditer` and the scanner equal
+- Review fix, then redone (2026-12-15): two threads sharing one iterator
+  got `RuntimeError: Already borrowed` once a refill released the GIL
+  (`&mut self` methods). The first fix put the cursor behind a `Mutex`
+  (frozen pyclasses) so the threads took turns on every build; it cost
+  about 107 instructions a pull on macOS and let a program that `re` rejects
+  on a free-threaded build run. Now `FindIter` and `SreScanner` borrow
+  themselves mutably per pull (`borrow_scan`): with a GIL a second caller
+  waits (detached, yielding), and without one it raises `re`'s
+  `ValueError: regular expression scanner already executing`, the rule read
+  in CPython's `Modules/_sre/sre.c` (3.13.5, 3.14.2) and checked on 3.14.7
+  and 3.14.2t. `test_threads_sharing_one_iterator_get_each_match_once` (four
+  threads, `finditer` and scanner, `str` and `bytes`) checks the exactly-once
+  delivery on both builds and, without a GIL, that the error is raised;
+  that last assertion fails on 785ca1f (3.14.2t), where the mutex never
+  raised. `test_a_free_threaded_build_with_the_gil_enabled_serializes` runs
+  it with `PYTHON_GIL=1`, where nothing may raise. On a GIL build, with the
+  `counters` feature, the same test asserts the `waited` counter is above
+  zero, so a waiting pull is shown rather than assumed.
+  `test_reading_pattern_never_makes_a_scan_raise` (a thread reads
+  `sc.pattern` while another scans) failed on 3.14.2t with `already
+  executing` before `borrow_scan` waited for a reader; it passes now.
+- `tests/test_scan_ahead.py` (195 tests): `finditer` and the scanner equal
   `re` on 12 patterns (zero-width included) in `str` and `bytes`, on
   windows, on `bytes`/`bytearray`/`memoryview`, on partly drained
   iterators, on random interleaved `search`/`match` runs and on a snapshot
@@ -73,7 +86,9 @@ ADR-0044.
 
 Measured on an M2 Pro with release builds, Python 3.14.7 (GIL) and 3.14.2
 (free-threaded), median of 7, base commit -> this change (the full tables
-are in ADR-0044; they come from a local script, not tracked):
+are in ADR-0044; they come from a local script, and `benchmarks/synthetic.py`
+carries the same loops as the forms `finditer-words`, `finditer-markers`,
+`finditer-first` and `scanner-words`, on its own documents):
 
 | workload (GIL 3.14.7) | 1 thread, ms | 4 threads, ms | 4-thread speedup |
 |---|---:|---:|---:|
@@ -95,11 +110,14 @@ most of the growth. A follow-up (2026-12-15, ADR-0044 "Amendment: the cost
 of a pull") moved the offset conversion into the refill and replaced the
 `VecDeque` and `first` slot with a `Vec` read by index: instructions
 retired on dense `str` went from +8.5% over the base to -0.1%, short `str`
-from +9.7% to +2.0%, dense `bytes` stayed at +8.2% (+8.5% before), and
-dense `str` at 4 threads went from 24.2 to 21.4 ms (base 31.0), the
-conversion now running with the GIL released. The `bytes` rows are held up
-by the per-pull lock: about 107 of the 167 extra instructions per match on
-macOS, where `std::sync::Mutex` is a `pthread_mutex_t`. The first prototype
+from +9.7% to +2.0%, and dense `bytes` stayed at +8.2% (+8.5% before). The
+`bytes` rows were held up by the per-pull lock, about 107 of the 167 extra
+instructions per match on macOS, where `std::sync::Mutex` is a
+`pthread_mutex_t`; with the mutex dropped (below) the final tree is +4.1%
+on dense `bytes`, -3.6% on dense `str`, +5.6% on `next(finditer)` (+12% wall,
+210 -> 235 ns a call; 280 ns with the mutex), and dense `str` at 4 threads
+is 20.6 ms (base 32.3, first version 22.1), the conversion running with the
+GIL released. The first prototype
 used ahocorasick-rs's 128 matches / 4 KiB with no ramp: `next(finditer)`
 x 2000 took 15.5 ms instead of 0.5 ms, and the first-refill detach made it
 13.6 ms instead of 2.0 ms at 4 threads, which is why the ramp and the
@@ -129,10 +147,14 @@ mismatch on 3.14.7 and on 3.14.2t.
   input. Narrowed to one-shot scans; checked against `extract_snapshot_hay`
   use in `finditer_from` and
   `test_a_long_loop_releases_the_gil_once_per_batch`. The same document
-  (`api.md:267`) now says threads may share one iterator and take turns,
-  from `test_threads_sharing_one_iterator_get_each_match_once` and a
-  4-thread run of `re` on 3.14.7 and 3.14.2t (no error; `ValueError:
-  regular expression scanner already executing`).
+  (`api.md:271`) now says threads may share one iterator, that the calls run
+  one at a time with a GIL and that a second caller raises `re`'s
+  `ValueError` without one: `borrow_scan`, `gil_enabled`;
+  `test_threads_sharing_one_iterator_get_each_match_once`; the `re` side
+  from `scanner_begin` in `Modules/_sre/sre.c` (3.13.5 plain flag, 3.14.2
+  atomic exchange under `Py_GIL_DISABLED`; neither releases the GIL inside
+  the search) and a 4-thread run of `re` on 3.14.7 (waits) and 3.14.2t
+  (`ValueError`).
 - `spec/docs/architecture.md:105` — which loops hold the GIL per step —
   enumerated `per_step` call sites: `split_from`, the general `substitute`
   path, `match_from` and `ScanCursor::match_here`; `finditer` and
@@ -154,12 +176,12 @@ mismatch on 3.14.7 and on 3.14.2t.
   in the refill", "a `Vec` of (byte end, `Spans`) read by index", "the first
   match is not buffered": `ScanCursor::refill`, `to_py_units`,
   `Ahead::pop`; the instruction counts come from `/usr/bin/time -l` on a
-  300-job loop of `finditer` over the dense documents (GIL 3.14.7 and
-  free-threaded 3.14.2, same builds for the three commits); the lock cost
-  from a throwaway build with the mutex replaced by an unchecked cell. The
-  wall-time table is `benchmarks/ab.py --bench synthetic --threads 1,4,8
-  --samples 3` on each pair of builds. The lock-cost and Linux sentences
-  are limited to what was measured (macOS only).
+  loop of `finditer` over the dense documents (GIL 3.14.7 and free-threaded
+  3.14.2, the four builds 18d374d, 66ad484, 785ca1f and the working tree);
+  the lock cost from a throwaway build with the mutex replaced by an
+  unchecked cell. The wall-time tables are 10 interleaved rounds of 11 runs
+  of the same loops (`fi.py`, a local script), one and four threads. The
+  lock-cost sentences are limited to what was measured (macOS only).
 - `spec/docs/adr/0044-scan-ahead-in-finditer.md` — decisions 1 to 7 against
   the code: 1, `ScanCursor` and `Ahead` shared by `FindIter` and
   `SreScanner` (`test_finditer_equals_re`, `test_scanner_search_equals_re`);
@@ -170,11 +192,20 @@ mismatch on 3.14.7 and on 3.14.2t.
   `test_a_long_loop_releases_the_gil_once_per_batch`); 4,
   `ScanCursor::match_here` and `Ahead::discard`
   (`test_a_match_call_discards_what_was_scanned_ahead`); 5, the snapshot
-  (`test_snapshot_is_not_disturbed_by_a_scan_that_ran_ahead`); 6, the
-  `Mutex` and `lock_cursor`
-  (`test_threads_sharing_one_iterator_get_each_match_once`); 7, the
-  `per_step` call sites listed above. The measurement tables come from a
-  local script, not tracked, so they are not re-run by a command here.
+  (`test_snapshot_is_not_disturbed_by_a_scan_that_ran_ahead`); 6,
+  `borrow_scan`, `gil_enabled`, `Ahead::refilling`
+  (`test_threads_sharing_one_iterator_get_each_match_once`,
+  `test_a_free_threaded_build_with_the_gil_enabled_serializes`); 7, the
+  `per_step` call sites listed above. The measurement paragraph names the
+  forms `finditer-words`, `finditer-markers`, `finditer-first` and
+  `scanner-words`: checked against `benchmarks/synthetic.py:FORMS` (the four
+  names, ops `finditer`, `first` and `scanner`). The tables come from a
+  local script on other documents, so no command here reproduces them.
+- `spec/docs/dev.md:232` — the four new `synthetic.py` forms — read
+  `benchmarks/synthetic.py:FORMS` and ran `synthetic.build` on each
+  (checksums `count` 50,656 / 1,267, `match`); `pytest
+  tests/test_bench_harness.py` (89 passed) pins the registry and the
+  driver defaults.
 - ADR-0014 `Status:` line — annotated with ADR-0044, checked by
   `tools/check_docs.py`.
 - `src/regex.rs` `per_step` and `spans_at_text` doc comments — said
@@ -199,14 +230,12 @@ mismatch on 3.14.7 and on 3.14.2t.
   loops. Done 2026-12-15: conversion in the refill and a `Vec` buffer
   recovered all of it on `str` and left `bytes` at +8.2% instructions
   (from +8.5%) (ADR-0044 amendment). A flat buffer of offsets was tried and was worse.
-- [needs-decision] What is left on `bytes` (+8% instructions over the base;
-  about +6% to +8% wall time on `finditer-words` and `scanner-words`) is
-  mostly the per-pull `Mutex`: about 107 instructions a pull on macOS, 50
-  ns on a `next(finditer(...))` call. ADR-0044 decision 6 keeps it. Options
-  that keep "threads take turns, a waiter is detached": `pyo3::sync::PyMutex`
-  on CPython 3.13+ (not abi3, needs a build-time cfg), or a small atomic
-  flag with a mutex and condvar slow path. Neither was written; the cost on
-  Linux, where the lock is a futex word, was not measured.
+- [acted] What was left on `bytes` after the first trim was mostly the
+  per-pull `Mutex` (about 107 instructions a pull and 50 ns a
+  `next(finditer(...))` call on macOS). Done 2026-12-15: the mutex is gone;
+  `FindIter` and `SreScanner` borrow themselves per pull and behave as `re`
+  does on each build (ADR-0044 decision 6 and its amendment). The cost of
+  the borrow on Linux was not measured.
 - [open] Free-threaded builds do not scale dense `finditer` loops (0.6x at
   4 threads with or without the change): the cost is per-`Match`
   allocation, not the scan. Belongs to ticket 18.
@@ -216,6 +245,14 @@ mismatch on 3.14.7 and on 3.14.2t.
 - [open] The ticket text named ADR-0029 for the engine cache handoff; it is
   ADR-0030 (0029 is the A/B checksums). The tickets directory
   `.scratch/issues/` carries the old number.
+- The four `finditer`/scanner forms in `benchmarks/synthetic.py` are new
+  (op `finditer`, `first`, `scanner`; the `count` check kind). The harness
+  refuses a counters build. It was not used for the ADR tables, which come
+  from a local script of the same loops on other documents; one point of
+  the plain release build ran end to end (`synthetic.py --point rurex 4
+  finditer-markers`: 970 us/call, efficiency 3.72 of 4). An A/B run of the
+  forms on the benchmark host would measure the same loops on the synthetic
+  documents.
 - zsh does not word-split `set -- $cfg`; the first counter run used the
   default knobs for every configuration because of it. Shell loops that
   split a string run under `sh`.
