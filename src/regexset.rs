@@ -7,7 +7,9 @@ use pyo3::types::{PyAny, PyBytes, PyList, PyString};
 use crate::engine_cache::Engine;
 use crate::error;
 use crate::flags;
-use crate::regex::{Hay, extract_hay, maybe_detach, scan_repeats, validate_pattern};
+use crate::regex::{
+    Hay, extract_hay, maybe_detach, scan_repeats, validate_pattern, warn_possessive,
+};
 
 enum SetInner {
     Text(Box<regex::RegexSet>),
@@ -88,16 +90,27 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
     let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
 
     // The same scan as `Regex::build` runs: a stacked quantifier is
-    // `multiple repeat`. A set does not rewrite leading inline flags, so
-    // the scan reads each pattern as written and its positions need no
-    // mapping. The error is held back with its pattern's index, because an
+    // `multiple repeat`, and each possessive modifier warns once the set
+    // compiled. A set does not rewrite leading inline flags, so the scan
+    // reads each pattern as written and its positions need no mapping. A
+    // stacked quantifier is held back with its pattern's index, because an
     // earlier pattern that the engine rejects is the first invalid one
     // (`rejected`).
+    let mut possessive = Vec::new();
     let mut stacked: Option<(usize, PyErr)> = None;
     for (n, (item, text)) in items.iter().zip(&texts).enumerate() {
-        if let Err(e) = scan_repeats(py, item, text, flags & flags::VERBOSE != 0) {
-            stacked = Some((n, e));
-            break;
+        match scan_repeats(
+            py,
+            item,
+            (text, text),
+            (flags & flags::VERBOSE != 0, bytes_mode),
+            &flags::Shifts::default(),
+        ) {
+            Ok(found) => possessive.push((n, found)),
+            Err(e) => {
+                stacked = Some((n, e));
+                break;
+            }
         }
     }
 
@@ -183,6 +196,9 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
         && texts
             .iter()
             .all(|text| crate::utf8::pattern_allows_stand_in(text));
+    for (index, found) in &possessive {
+        warn_possessive(py, found, Some(*index))?;
+    }
     Ok(RegexSet {
         inner,
         bytes_mode,
