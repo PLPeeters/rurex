@@ -179,11 +179,12 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   islands with ASCII-only folding, so they compile and match like `re`;
   the validator no longer reports invalid UTF-8.
 - [adr/0040-stacked-quantifier-scan.md](adr/0040-stacked-quantifier-scan.md) —
-  the `multiple repeat` scan of `compile` reads the `VERBOSE` flag and
-  scoped `(?x:` groups, braced escapes, counted quantifiers (`{,3}`, and
-  a `{` without its `}` as text) and group openers the way `re` does, so a
-  modifier separated from its quantifier by verbose space is a second
-  repeat; the divergences that remain are listed.
+  the `multiple repeat` scan of `compile` and `compile_set` reads the
+  `VERBOSE` flag and scoped `(?x:` groups, braced escapes, counted
+  quantifiers (`{,3}`, and a `{` without its `}` as text) and group
+  openers the way `re` does, so a modifier separated from its quantifier
+  by verbose space is a second repeat; a set reports its earliest invalid
+  pattern; the divergences that remain are listed.
 
 Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

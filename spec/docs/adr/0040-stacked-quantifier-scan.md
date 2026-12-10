@@ -26,9 +26,8 @@ reader and gave answers that differ from `re`:
 ## Decision
 
 `compile`, `Pattern`, `Scanner` and the module functions run the scan
-once per compile (`Regex::build`). `compile_set` does not run it yet; it
-reads each of its patterns as written, so `compile_set(["a**"])` still
-compiles. Verbose mode reaches the scan as `re` reads it:
+once per compile (`Regex::build`); `compile_set` runs it on each pattern
+(see the amendment below). Verbose mode reaches the scan as `re` reads it:
 
 - The `VERBOSE` flag counts: `Regex::build` passes
   `(flags | extra) & VERBOSE`, where `extra` holds a leading inline
@@ -116,6 +115,41 @@ the pattern compile like `re` in these cases:
   `DeprecationWarning`. rurex rejects them, as `re` does from 3.11, and
   compiled them before this change.
 
+## Amendment 2026-12-10: `compile_set` runs the scan
+
+`compile_set` runs the same scan on each of its patterns
+(`regex::scan_repeats`, shared with `Regex::build`). `compile_set(["a**"])`
+used to compile as nested repetition and now raises `multiple repeat`, as
+`compile` does.
+
+- A set does not run `inline_adjust` (the engine reads its patterns as
+  written), so the scan reads each pattern as written and its position is
+  in that text: `compile_set(["(?i)a**"])` says position 6, as `re` does,
+  where `compile("(?i)a**")` says 2 (see above); a `bytes` pattern gets a
+  character index, as in `compile`. A leading inline `(?x)`
+  reaches the scan through `open_group`, so `compile_set(["(?x)a* *"])`
+  raises.
+- A self-closed flag group is no atom in a set either:
+  `compile_set(["(?i)**"])` says `nothing to repeat at position 4`, as
+  `re` does. Group openers and braces are read as `compile` reads them.
+- The divergences above hold for a set too, except the position, which a
+  set reports in the text as written: `compile_set(["(?x)a* +"])` says 7,
+  as `re` does, and `compile_set(["?[a]{2,3}{2}"])` says `multiple repeat`
+  at position 9 where `re` says `nothing to repeat`.
+- A rejected set reports the error of its earliest invalid pattern,
+  whether the scan or the engine finds it, as `RegexSet` has done for the
+  engine since ADR-0038 and ADR-0039. The scan holds back its first
+  `multiple repeat` with the pattern's index and stops there. When the
+  engine rejects the set, the explanation loop in `src/regexset.rs:build`
+  returns the held error on reaching that index, and a pattern before it
+  that the engine cannot compile alone (for a reason other than size)
+  gives its own error first. When the engine accepts the set, the held
+  error is raised. So `compile_set(["(", "a**"])` says `missing ),
+  unterminated subpattern` for `(`, as before the scan existed, and
+  `["a**", "("]` says `multiple repeat`. The price is one engine build on
+  an error path: a set whose only fault is a stacked quantifier is built
+  before the error is raised.
+
 ## Alternatives rejected
 
 - **Reject stacked quantifiers from the engine's parse tree.** The engine
@@ -129,3 +163,6 @@ the pattern compile like `re` in these cases:
 - **Read `a* +` under `VERBOSE` as a possessive `*+`.** `re` reads the
   modifier only as the character right after its quantifier and raises
   `multiple repeat` for `a* +`; rurex would accept what `re` rejects.
+- **Raise a stacked quantifier in a set before the engine builds it.** It
+  is one pass and needs no held error, but `compile_set(["(", "a**"])`
+  then explains the second pattern while the first is the invalid one.
