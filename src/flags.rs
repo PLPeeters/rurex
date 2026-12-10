@@ -109,7 +109,7 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
 
     while i < b.len() {
         let c = b[i];
-        if leading && verbose_now(extra) && (c.is_ascii_whitespace() || c == b'#') {
+        if leading && verbose_now(extra) && (is_verbose_space(c) || c == b'#') {
             if c == b'#' {
                 while i < b.len() && b[i] != b'\n' {
                     i += 1;
@@ -207,6 +207,12 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
         String::from_utf8(out).unwrap_or_else(|_| text.to_string()),
         extra,
     ))
+}
+
+/// Whether `c` is whitespace under `VERBOSE`: the ASCII set `re` ignores,
+/// including the vertical tab that `u8::is_ascii_whitespace` leaves out.
+fn is_verbose_space(c: u8) -> bool {
+    c.is_ascii_whitespace() || c == 0x0B
 }
 
 /// The engine's `\s` is Unicode `White_Space`. In a Unicode `str`
@@ -354,36 +360,7 @@ pub fn engine_text(text: &str, cfg: &Config) -> Option<String> {
                 i = class.end;
             }
             b'(' => {
-                stack.push(cur);
-                let mut j = i + 1;
-                if b.get(j) == Some(&b'?') {
-                    j += 1;
-                    let flags_start = j;
-                    while j < b.len() && b"aimsxuULR-".contains(&b[j]) {
-                        j += 1;
-                    }
-                    if j > flags_start && matches!(b.get(j), Some(b':' | b')')) {
-                        let mut on = true;
-                        for &f in &b[flags_start..j] {
-                            match f {
-                                b'-' => on = false,
-                                b'u' => cur.unicode = on,
-                                b'a' => cur.unicode = false,
-                                b'x' => cur.verbose = on,
-                                b'i' => cur.icase = on,
-                                _ => {}
-                            }
-                        }
-                        if b[j] == b')' {
-                            // `(?flags)` opens no group: its flags last
-                            // to the end of the enclosing one.
-                            stack.pop();
-                        }
-                        j += 1;
-                    } else {
-                        j = flags_start;
-                    }
-                }
+                let j = open_group(b, i, &mut cur, &mut stack);
                 out.extend_from_slice(&b[i..j]);
                 i = j;
             }
@@ -403,6 +380,42 @@ pub fn engine_text(text: &str, cfg: &Config) -> Option<String> {
     // Only ASCII bytes were inserted, and the copied slices keep their
     // order, so the output is valid UTF-8.
     rewrote.then(|| String::from_utf8(out).expect("ASCII edits keep UTF-8"))
+}
+
+/// Read the group opener at `at` (a `(`): save the mode on `stack`, apply
+/// the flags of `(?flags:` or `(?flags)` to `cur`, and return the offset
+/// after the opener. A `(?flags)` opens no group, so its flags last to the
+/// end of the enclosing one. Any other `(?` is returned after the `?`.
+fn open_group(b: &[u8], at: usize, cur: &mut Mode, stack: &mut Vec<Mode>) -> usize {
+    stack.push(*cur);
+    let mut j = at + 1;
+    if b.get(j) == Some(&b'?') {
+        j += 1;
+        let flags_start = j;
+        while j < b.len() && b"aimsxuULR-".contains(&b[j]) {
+            j += 1;
+        }
+        if j > flags_start && matches!(b.get(j), Some(b':' | b')')) {
+            let mut on = true;
+            for &f in &b[flags_start..j] {
+                match f {
+                    b'-' => on = false,
+                    b'u' => cur.unicode = on,
+                    b'a' => cur.unicode = false,
+                    b'x' => cur.verbose = on,
+                    b'i' => cur.icase = on,
+                    _ => {}
+                }
+            }
+            if b[j] == b')' {
+                stack.pop();
+            }
+            j += 1;
+        } else {
+            j = flags_start;
+        }
+    }
+    j
 }
 
 /// What replaces an escape outside a class, and how many bytes of the
@@ -751,20 +764,32 @@ fn push_separator_class(out: &mut Vec<u8>, negated: bool) {
 
 /// Reject stacked quantifiers the way CPython does (`a**`, `a*{1,2}`
 /// → `multiple repeat`), which the engine would silently accept as
-/// nested repetition. Returns the byte offset of the offending second
-/// operator. One `?` (lazy) or `+` (possessive) modifier after a
-/// quantifier is legal; `verbose` skips whitespace and `#` comments.
+/// nested repetition; the error is the byte offset of the offending
+/// second operator. One `?` (lazy) or `+` (possessive) modifier right
+/// after a quantifier is legal. `verbose` skips whitespace and `#` comments
+/// between tokens, so a modifier they separate from its quantifier is a
+/// second repeat, as in `re`. A scoped `(?x:` or `(?-x:` group turns that
+/// skipping on or off.
 pub fn multiple_repeat(pattern: &str, verbose: bool) -> Option<usize> {
     let b = pattern.as_bytes();
+    // Byte range of the quantifier just consumed, without its modifier.
+    let mut quantifier = 0..0;
     let mut i = 0usize;
     // quantified: a quantifier (and its optional single modifier) was
     // just consumed; atom: a literal/escape/class/group was consumed.
     let mut quantified = false;
     let mut modifier_used = false;
     let mut atom_seen = false;
+    // Only `verbose` of the mode is read here.
+    let mut cur = Mode {
+        unicode: true,
+        verbose,
+        icase: false,
+    };
+    let mut stack: Vec<Mode> = Vec::new();
     while i < b.len() {
         let c = b[i];
-        if verbose && (c == b'#' || c.is_ascii_whitespace()) {
+        if cur.verbose && (c == b'#' || is_verbose_space(c)) {
             if c == b'#' {
                 while i < b.len() && b[i] != b'\n' {
                     i += 1;
@@ -775,13 +800,21 @@ pub fn multiple_repeat(pattern: &str, verbose: bool) -> Option<usize> {
             continue;
         }
         if c == b'\\' {
-            i += 2;
+            // `\x{41}`, `\u{2603}` and `\U{1F600}` are one atom, braces
+            // included.
+            i = if matches!(b.get(i + 1), Some(b'x' | b'u' | b'U')) && b.get(i + 2) == Some(&b'{') {
+                b[i..]
+                    .iter()
+                    .position(|&c| c == b'}')
+                    .map_or(b.len(), |n| i + n + 1)
+            } else {
+                i + 2
+            };
             (quantified, modifier_used) = (false, false);
             atom_seen = true;
             continue;
         }
         if c == b'[' {
-            let start = i;
             i += 1;
             if i < b.len() && b[i] == b'^' {
                 i += 1;
@@ -796,14 +829,16 @@ pub fn multiple_repeat(pattern: &str, verbose: bool) -> Option<usize> {
                 i += 1;
             }
             i = (i + 1).min(b.len());
-            let _ = start;
             (quantified, modifier_used) = (false, false);
             atom_seen = true;
             continue;
         }
         let is_counted = c == b'{' && b.get(i + 1).is_some_and(u8::is_ascii_digit);
         if c == b'*' || c == b'+' || c == b'?' || is_counted {
-            if quantified && (!matches!(c, b'?' | b'+') || modifier_used) {
+            // `re` reads the modifier only as the character right after the
+            // quantifier: verbose space or a comment between them leaves
+            // a second repeat.
+            if quantified && (!matches!(c, b'?' | b'+') || modifier_used || i != quantifier.end) {
                 return Some(i);
             }
             if quantified && matches!(c, b'?' | b'+') {
@@ -818,21 +853,39 @@ pub fn multiple_repeat(pattern: &str, verbose: bool) -> Option<usize> {
             }
             // else: a leading operator — the engine's own
             // `nothing to repeat` reports it; not a stacking error.
+            let start = i;
             if is_counted {
                 i += 1;
-                while i < b.len() && (b[i].is_ascii_digit() || matches!(b[i], b',' | b'}')) {
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b',') {
+                    i += 1;
+                }
+                if b.get(i) == Some(&b'}') {
                     i += 1;
                 }
             } else {
                 i += 1;
             }
+            quantifier = start..i;
             continue;
         }
         // A literal or group character: `)` and `|` leave an atom
         // boundary, everything else is (part of) an atom.
         (quantified, modifier_used) = (false, false);
         atom_seen = c != b'(' && c != b'|';
-        i += 1;
+        if c == b'(' {
+            i = open_group(b, i, &mut cur, &mut stack);
+            // A scoped flag opener, `(?i:`, counts as an atom, as it always
+            // has. A self-closed `(?i)` is not one: it holds nothing, so an
+            // operator after it has nothing to repeat, as in `re`.
+            atom_seen = b[i - 1] == b':';
+        } else {
+            if c == b')'
+                && let Some(outer) = stack.pop()
+            {
+                cur = outer;
+            }
+            i += 1;
+        }
     }
     None
 }
