@@ -412,6 +412,10 @@ fn rurex(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let pattern_error = error::pattern_error_type(m.py())?;
     m.add("error", &pattern_error)?;
     m.add("PatternError", &pattern_error)?;
+    m.add(
+        "PossessiveQuantifierWarning",
+        m.py().get_type::<error::PossessiveQuantifierWarning>(),
+    )?;
 
     // Flags as a `RegexFlag` IntFlag, mirroring `re` (Python 3.11+):
     // same members, same values, short names as aliases, and the same

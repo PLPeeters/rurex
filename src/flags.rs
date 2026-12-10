@@ -88,14 +88,16 @@ pub fn translate(flags: u32, bytes_mode: bool) -> Result<Config, String> {
 /// - rewrite scoped `(?a:...)` groups to the engine's `(?-u:...)`
 ///   (same shape, non-capturing, ASCII semantics inside).
 ///
-/// The text changes length. Every leading global group is removed, and
-/// each `(?a:` grows by one byte (`(?-u:`). A position in the result is
-/// therefore not a position in the input: the validator reads the result,
+/// Offsets move where this strips text (leading global groups, and
+/// verbose whitespace and comments while no atom has started) and where
+/// `(?a:` becomes the longer `(?-u:`. The third value records those
+/// moves for [`original_offset`]. The validator still reads the result,
 /// so an error after either change reports a wrong position (a known
-/// defect, `architecture.md`).
-pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usize> {
+/// defect, `architecture.md`); only the possessive warning maps back.
+pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32, Shifts), usize> {
     let b = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut shifts = Shifts::new();
     let mut extra: u32 = 0;
     let mut leading = true;
     let mut i = 0usize;
@@ -110,12 +112,14 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
     while i < b.len() {
         let c = b[i];
         if leading && verbose_now(extra) && (is_verbose_space(c) || c == b'#') {
+            let start = i;
             if c == b'#' {
                 while i < b.len() && b[i] != b'\n' {
                     i += 1;
                 }
             }
             i += 1;
+            shifts.add(out.len(), (i.min(b.len()) - start) as isize);
             continue;
         }
         if c == b'\\' {
@@ -182,12 +186,14 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
                             _ => 0,
                         };
                     }
+                    shifts.add(out.len(), (j + 1 - i) as isize);
                     i = j + 1;
                     continue;
                 }
                 if scoped && flags.len() == 1 && flags[0] == b'a' {
                     // `(?a:` -> `(?-u:`: one byte longer.
                     out.extend_from_slice(b"(?-u:");
+                    shifts.add(out.len(), -1);
                     i = j + 1;
                     continue;
                 }
@@ -206,7 +212,41 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
     Ok((
         String::from_utf8(out).unwrap_or_else(|_| text.to_string()),
         extra,
+        shifts,
     ))
+}
+
+/// How `inline_adjust` moved offsets: at each recorded offset of its
+/// output, the text before it was shorter (or longer) than the original
+/// by the recorded amount.
+#[derive(Default)]
+pub struct Shifts(Vec<(usize, isize)>);
+
+impl Shifts {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record that the output at `at` lacks `delta` bytes of the original
+    /// (a negative `delta`: has one too many).
+    fn add(&mut self, at: usize, delta: isize) {
+        match self.0.last_mut() {
+            Some((last, total)) if *last == at => *total += delta,
+            _ => self.0.push((at, delta)),
+        }
+    }
+}
+
+/// The offset in the original pattern of the byte at `at` in the output
+/// of `inline_adjust`.
+pub fn original_offset(shifts: &Shifts, at: usize) -> usize {
+    let moved: isize = shifts
+        .0
+        .iter()
+        .take_while(|&&(from, _)| from <= at)
+        .map(|&(_, delta)| delta)
+        .sum();
+    at.wrapping_add_signed(moved)
 }
 
 /// Whether `c` is whitespace under `VERBOSE`: the ASCII set `re` ignores,
@@ -762,6 +802,15 @@ fn push_separator_class(out: &mut Vec<u8>, negated: bool) {
     out.push(b']');
 }
 
+/// A possessive quantifier (`*+`, `++`, `?+`, `{m,n}+`): `re` never
+/// gives characters back, the engine reads it as nested repetition.
+pub struct Possessive {
+    /// Byte offset of the quantifier, before its `+` modifier.
+    pub at: usize,
+    /// The operator without whitespace or comments, e.g. `{2,3}+`.
+    pub operator: String,
+}
+
 /// Reject stacked quantifiers the way CPython does (`a**`, `a*{1,2}`
 /// → `multiple repeat`), which the engine would silently accept as
 /// nested repetition; the error is the byte offset of the offending
@@ -769,9 +818,11 @@ fn push_separator_class(out: &mut Vec<u8>, negated: bool) {
 /// after a quantifier is legal. `verbose` skips whitespace and `#` comments
 /// between tokens, so a modifier they separate from its quantifier is a
 /// second repeat, as in `re`. A scoped `(?x:` or `(?-x:` group turns that
-/// skipping on or off.
-pub fn multiple_repeat(pattern: &str, verbose: bool) -> Option<usize> {
+/// skipping on or off. The `Ok` value lists the possessive quantifiers in
+/// pattern order.
+pub fn check_repeats(pattern: &str, verbose: bool) -> Result<Vec<Possessive>, usize> {
     let b = pattern.as_bytes();
+    let mut possessive = Vec::new();
     // Byte range of the quantifier just consumed, without its modifier.
     let mut quantifier = 0..0;
     let mut i = 0usize;
@@ -839,11 +890,17 @@ pub fn multiple_repeat(pattern: &str, verbose: bool) -> Option<usize> {
             // quantifier: verbose space or a comment between them leaves
             // a second repeat.
             if quantified && (!matches!(c, b'?' | b'+') || modifier_used || i != quantifier.end) {
-                return Some(i);
+                return Err(i);
             }
             if quantified && matches!(c, b'?' | b'+') {
                 // The single lazy/possessive modifier.
                 modifier_used = true;
+                if c == b'+' {
+                    possessive.push(Possessive {
+                        at: quantifier.start,
+                        operator: format!("{}+", &pattern[quantifier.clone()]),
+                    });
+                }
                 i += 1;
                 continue;
             }
@@ -887,7 +944,7 @@ pub fn multiple_repeat(pattern: &str, verbose: bool) -> Option<usize> {
             i += 1;
         }
     }
-    None
+    Ok(possessive)
 }
 
 /// Validate `(?P<name>` group names the way CPython does: the engine
