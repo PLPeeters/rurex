@@ -4,6 +4,7 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes, PyList, PyString};
 
+use crate::engine_cache::Engine;
 use crate::error;
 use crate::flags;
 use crate::regex::{Hay, extract_hay, maybe_detach, validate_pattern};
@@ -29,6 +30,7 @@ pub struct RegexSet {
 pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> PyResult<RegexSet> {
     // Collect patterns from any iterable, enforcing one mode (the
     // first item's type decides).
+    let mut items: Vec<Bound<'_, PyAny>> = Vec::new();
     let mut texts: Vec<String> = Vec::new();
     let mut mode: Option<bool> = None;
     let iter = patterns
@@ -79,24 +81,50 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
                 .to_string()
         };
         texts.push(text);
+        items.push(item);
     }
     let bytes_mode = mode.unwrap_or(false);
 
     let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
 
-    // Per-pattern pre-parse for structured error positions; the error's
-    // `pattern` attribute is the individual failing pattern.
-    for (item, text) in patterns
-        .try_iter()
-        .map_err(|_| PyTypeError::new_err("patterns must be an iterable of str or bytes"))?
-        .zip(&texts)
-    {
-        validate_pattern(py, &item?, text, &cfg, bytes_mode)?;
-    }
-
-    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    // The engine sees the patterns as `str` patterns are rewritten for it
+    // (ADR-0038, ADR-0039). A rejected set is explained from the text as
+    // written, which keeps positions (`rejected`).
+    let rewritten: Vec<Option<String>> = texts
+        .iter()
+        .map(|text| {
+            if bytes_mode {
+                None
+            } else {
+                flags::engine_text(text, &cfg)
+            }
+        })
+        .collect();
+    let refs: Vec<&str> = texts
+        .iter()
+        .zip(&rewritten)
+        .map(|(text, engine)| engine.as_deref().unwrap_or(text))
+        .collect();
+    // The error for a set the engine rejected. The first pattern that the
+    // engine cannot compile on its own for a reason other than size gets
+    // the positional error `re` would give it, from its text as written
+    // (`validate_pattern`); a pattern that is too big alone is passed
+    // over, so a later syntax error is not hidden behind it. Otherwise,
+    // when every failure is size, or each pattern compiles alone, the
+    // error carries the engine's message.
+    let rejected = |why: &regex::Error| -> PyResult<PyErr> {
+        for ((item, text), engine_text) in items.iter().zip(&texts).zip(&refs) {
+            if let Err(e) = Engine::new(engine_text, &cfg, bytes_mode) {
+                if !e.size_limit {
+                    validate_pattern(py, item, text, &cfg, bytes_mode)?;
+                    break;
+                }
+            }
+        }
+        error::make_error(py, &why.to_string(), patterns, None, None, None)
+    };
     let inner = if bytes_mode {
-        let built = regex::bytes::RegexSetBuilder::new(refs)
+        let built = regex::bytes::RegexSetBuilder::new(&refs)
             .case_insensitive(cfg.case_insensitive)
             .multi_line(cfg.multi_line)
             .dot_matches_new_line(cfg.dot_matches_new_line)
@@ -106,19 +134,12 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
         let set = match built {
             Ok(set) => set,
             Err(e) => {
-                return Err(error::make_error(
-                    py,
-                    &e.to_string(),
-                    patterns,
-                    None,
-                    None,
-                    None,
-                )?);
+                return Err(rejected(&e)?);
             }
         };
         SetInner::Bytes(Box::new(set))
     } else {
-        let built = regex::RegexSetBuilder::new(refs)
+        let built = regex::RegexSetBuilder::new(&refs)
             .case_insensitive(cfg.case_insensitive)
             .multi_line(cfg.multi_line)
             .dot_matches_new_line(cfg.dot_matches_new_line)
@@ -128,14 +149,7 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
         let set = match built {
             Ok(set) => set,
             Err(e) => {
-                return Err(error::make_error(
-                    py,
-                    &e.to_string(),
-                    patterns,
-                    None,
-                    None,
-                    None,
-                )?);
+                return Err(rejected(&e)?);
             }
         };
         SetInner::Text(Box::new(set))

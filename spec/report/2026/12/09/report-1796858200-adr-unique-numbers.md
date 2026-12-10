@@ -45,10 +45,11 @@
 
 ### Future-task notes
 
-- PR#27 must renumber its records to ADR-0038 and ADR-0039 before merging
-  onto current `main`, where ADR-0037 is already taken by the macOS
-  workflow record. Rename both files, update `spec/docs/index.md`, and
-  rewrite every `ADR-0037`/`ADR-0038` reference in that PR.
+- [acted] PR#27 renumbered its records to ADR-0038 (information
+  separators) and ADR-0039 (ASCII islands) in the merge of `main` into
+  `fix/re-character-class-parity`: both files were renamed, the catalog
+  entries and every `ADR-0037`/`ADR-0038` reference were rewritten, and
+  `python3 tools/check_docs.py` passes on the merged tree.
 - The checker detects duplicates but does not renumber anything; the merge
   agent still has to decide which parallel record keeps the number.
 

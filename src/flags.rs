@@ -88,8 +88,11 @@ pub fn translate(flags: u32, bytes_mode: bool) -> Result<Config, String> {
 /// - rewrite scoped `(?a:...)` groups to the engine's `(?-u:...)`
 ///   (same shape, non-capturing, ASCII semantics inside).
 ///
-/// Byte-for-byte, positions are preserved except for stripped global
-/// `(?a)` groups.
+/// The text changes length. Every leading global group is removed, and
+/// each `(?a:` grows by one byte (`(?-u:`). A position in the result is
+/// therefore not a position in the input: the validator reads the result,
+/// so an error after either change reports a wrong position (a known
+/// defect, `architecture.md`).
 pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usize> {
     let b = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
@@ -183,7 +186,7 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
                     continue;
                 }
                 if scoped && flags.len() == 1 && flags[0] == b'a' {
-                    // `(?a:` -> `(?-u:` (same length).
+                    // `(?a:` -> `(?-u:`: one byte longer.
                     out.extend_from_slice(b"(?-u:");
                     i = j + 1;
                     continue;
@@ -204,6 +207,546 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
         String::from_utf8(out).unwrap_or_else(|_| text.to_string()),
         extra,
     ))
+}
+
+/// The engine's `\s` is Unicode `White_Space`. In a Unicode `str`
+/// pattern `re` defines `\s` as `str.isspace()`, which adds the
+/// information separators U+001C-U+001F (ADR-0038).
+const SEPARATORS: &str = "\\x1C-\\x1F";
+
+/// The engine's non-Unicode mode, which `ASCII` selects, reads a class
+/// as bytes and refuses a pattern that could match invalid UTF-8. In
+/// `re`, `ASCII` limits only `\w`, `\d`, `\s`, `\b` and case folding;
+/// every other construct keeps its Unicode meaning. These are the
+/// ASCII classes that the rewrite spells out where a negation or a
+/// non-ASCII member needs Unicode matching (ADR-0039).
+const ASCII_WORD: &str = "0-9A-Z_a-z";
+const ASCII_DIGIT: &str = "0-9";
+const ASCII_SPACE: &str = "\\x09-\\x0D\\x20";
+/// An island of Unicode matching inside a non-Unicode region: Unicode on,
+/// and case folding off because the rewrite folds ASCII letters itself.
+const ISLAND: &str = "(?u-i:";
+
+/// The settings that vary through a pattern: Unicode matching, verbose
+/// mode and case folding. A scoped flag group overrides them until its
+/// closing parenthesis.
+#[derive(Clone, Copy)]
+struct Mode {
+    unicode: bool,
+    verbose: bool,
+    icase: bool,
+}
+
+/// Rewrite a validated `str` pattern into the text the engine compiles.
+///
+/// - Where Unicode matching is on, `\s` and `\S` include and exclude
+///   U+001C-U+001F as `re` does: `\s` becomes `[\s\x1C-\x1F]` and `\S`
+///   becomes `[^\s\x1C-\x1F]`. Both are one class item, so the same text
+///   is right outside a class and as an item inside one (the engine
+///   nests classes). See ADR-0038.
+/// - Where it is off (the `ASCII` flag, `(?a:`), the construct the engine
+///   would refuse as able to match invalid UTF-8 becomes a Unicode
+///   island, `(?u-i:...)`: `\S`, `\W`, `\D`, `.`, and every class that is
+///   negated, holds `\S`, `\W`, `\D`, or has a member above U+007F. The
+///   island spells `\w`, `\d` and `\s` as ASCII sets and, under
+///   `IGNORECASE`, adds the other case of every ASCII letter in the
+///   class, so folding stays ASCII-only. `\xHH` above 0x7F outside a class
+///   becomes `\u00HH`, a character rather than a byte. Everything else
+///   stays in the non-Unicode mode. See ADR-0039.
+///
+/// `cfg` carries the pattern-wide settings; scoped flag groups (`(?u:`,
+/// `(?-u:`, `(?x:`, `(?i:`) override them until their closing
+/// parenthesis. `inline_adjust` writes a `(?-u:` for each `(?a:`, and the
+/// scan cannot tell it from one the user wrote. Escapes, class
+/// bodies and verbose comments are skipped as in `inline_adjust`. A
+/// class that `re` would reject, because a class escape is a range
+/// endpoint (`[\s-a]`) or because it holds an escape this pass does not
+/// know (`[\p{L}]`), is left alone: the rewritten form could compile
+/// where the original must fail. So is a class that the engine reads
+/// differently from `re` (it nests `[` and reads `&&`, `--`, `~~` as set
+/// operators), together with everything the engine reads inside it.
+/// Returns `None` when nothing was rewritten.
+///
+/// The result is for the engine only. Error positions come from the
+/// text before the rewrite, because the rewrite moves offsets.
+pub fn engine_text(text: &str, cfg: &Config) -> Option<String> {
+    let b = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len() + 16);
+    let mut rewrote = false;
+    // The mode in effect, and the enclosing groups' modes.
+    let mut cur = Mode {
+        unicode: cfg.unicode,
+        verbose: cfg.ignore_whitespace,
+        icase: cfg.case_insensitive,
+    };
+    let mut stack: Vec<Mode> = Vec::new();
+    let mut i = 0usize;
+
+    while i < b.len() {
+        match b[i] {
+            b'\\' => {
+                if cur.unicode {
+                    if let Some(&s @ (b's' | b'S')) = b.get(i + 1) {
+                        push_separator_class(&mut out, s == b'S');
+                        rewrote = true;
+                        i += 2;
+                        continue;
+                    }
+                } else if let Some(rewrite) = ascii_escape(text, i) {
+                    out.extend_from_slice(rewrite.text.as_bytes());
+                    rewrote = true;
+                    i += rewrite.len;
+                    continue;
+                }
+                let end = (i + 2).min(b.len());
+                out.extend_from_slice(&b[i..end]);
+                i = end;
+            }
+            b'.' if !cur.unicode => {
+                out.extend_from_slice(b"(?u:.)");
+                rewrote = true;
+                i += 1;
+            }
+            b'#' if cur.verbose => {
+                let end = b[i..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .map_or(b.len(), |n| i + n);
+                out.extend_from_slice(&b[i..end]);
+                i = end;
+            }
+            b'[' => {
+                let class = parse_class(text, i, cur.verbose);
+                if !cur.unicode && class.engine_differs {
+                    // Leave the class as written, with whatever the engine
+                    // reads inside it: it may be an error, as before.
+                    let end = engine_class_end(text, i, cur.verbose);
+                    out.extend_from_slice(&b[i..end]);
+                    i = end;
+                    continue;
+                }
+                if !cur.unicode
+                    && let Some(island) = ascii_island(text, &class, cur.icase)
+                {
+                    out.extend_from_slice(island.as_bytes());
+                    rewrote = true;
+                    i = class.end;
+                    continue;
+                }
+                out.push(b'[');
+                if class.negated {
+                    out.push(b'^');
+                }
+                for item in &class.items {
+                    out.extend_from_slice(&b[item.gap..item.lo.0]);
+                    let end = item.hi.map_or(item.lo.1, |hi| hi.1);
+                    if item.hi.is_none()
+                        && cur.unicode
+                        && matches!(&b[item.lo.0..end], b"\\s" | b"\\S")
+                    {
+                        push_separator_class(&mut out, b[item.lo.0 + 1] == b'S');
+                        rewrote = true;
+                    } else {
+                        out.extend_from_slice(&b[item.lo.0..end]);
+                    }
+                }
+                out.extend_from_slice(&b[class.tail..class.end]);
+                i = class.end;
+            }
+            b'(' => {
+                stack.push(cur);
+                let mut j = i + 1;
+                if b.get(j) == Some(&b'?') {
+                    j += 1;
+                    let flags_start = j;
+                    while j < b.len() && b"aimsxuULR-".contains(&b[j]) {
+                        j += 1;
+                    }
+                    if j > flags_start && matches!(b.get(j), Some(b':' | b')')) {
+                        let mut on = true;
+                        for &f in &b[flags_start..j] {
+                            match f {
+                                b'-' => on = false,
+                                b'u' => cur.unicode = on,
+                                b'a' => cur.unicode = false,
+                                b'x' => cur.verbose = on,
+                                b'i' => cur.icase = on,
+                                _ => {}
+                            }
+                        }
+                        if b[j] == b')' {
+                            // `(?flags)` opens no group: its flags last
+                            // to the end of the enclosing one.
+                            stack.pop();
+                        }
+                        j += 1;
+                    } else {
+                        j = flags_start;
+                    }
+                }
+                out.extend_from_slice(&b[i..j]);
+                i = j;
+            }
+            b')' => {
+                if let Some(outer) = stack.pop() {
+                    cur = outer;
+                }
+                out.push(b')');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    // Only ASCII bytes were inserted, and the copied slices keep their
+    // order, so the output is valid UTF-8.
+    rewrote.then(|| String::from_utf8(out).expect("ASCII edits keep UTF-8"))
+}
+
+/// What replaces an escape outside a class, and how many bytes of the
+/// pattern it covers.
+struct EscapeRewrite {
+    text: String,
+    len: usize,
+}
+
+/// The rewrite of the escape at `at` (a backslash) in a non-Unicode
+/// region, if it has one: a negated class escape becomes an island, and
+/// `\xHH` above 0x7F, which the engine reads there as a byte, becomes the
+/// character `\u00HH`.
+fn ascii_escape(text: &str, at: usize) -> Option<EscapeRewrite> {
+    let set = match text.as_bytes().get(at + 1)? {
+        b'S' => ASCII_SPACE,
+        b'W' => ASCII_WORD,
+        b'D' => ASCII_DIGIT,
+        b'x' => {
+            let (value, len) = hex_escape(text, at).filter(|&(v, _)| v >= 0x80)?;
+            return Some(EscapeRewrite {
+                text: format!("\\u{value:04X}"),
+                len,
+            });
+        }
+        _ => return None,
+    };
+    Some(EscapeRewrite {
+        text: format!("{ISLAND}[^{set}])"),
+        len: 2,
+    })
+}
+
+/// The value and byte length of the `\xHH`, `\uHHHH` or `\UHHHHHHHH`
+/// escape at `at`, if it is one.
+fn hex_escape(text: &str, at: usize) -> Option<(u32, usize)> {
+    let b = text.as_bytes();
+    let digits = match b.get(at + 1)? {
+        b'x' => 2,
+        b'u' => 4,
+        b'U' => 8,
+        _ => return None,
+    };
+    let hex = text.get(at + 2..at + 2 + digits)?;
+    if !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some((u32::from_str_radix(hex, 16).ok()?, 2 + digits))
+}
+
+/// One item of a class: the gap (verbose-mode whitespace and comments)
+/// before it, and the byte spans of the item itself, or of the two ends
+/// of a range.
+struct ClassItem {
+    gap: usize,
+    lo: (usize, usize),
+    hi: Option<(usize, usize)>,
+}
+
+/// A class scanned the way `re` reads one (and the engine, except where
+/// `engine_reads_differently`).
+struct Class {
+    negated: bool,
+    items: Vec<ClassItem>,
+    /// Where the text after the last item starts: the gap before the
+    /// closing `]`.
+    tail: usize,
+    /// Whether a closing `]` was found.
+    closed: bool,
+    /// The offset after the class: after its `]`, or the end of the text.
+    end: usize,
+    /// Whether the engine reads the class differently from `re`, so this
+    /// scan does not model it (`engine_reads_differently`).
+    engine_differs: bool,
+}
+
+/// Scan the class that opens at `start` (a `[`) as `re` reads it.
+///
+/// Under `verbose` the engine skips whitespace and comments between
+/// items, around a range `-` and after the `[` or `^`. `X-Y` is a range
+/// unless the `-` closes the class, and a `]` that comes first is a
+/// member.
+fn parse_class(text: &str, start: usize, verbose: bool) -> Class {
+    let b = text.as_bytes();
+    let mut at = start + 1;
+    let negated = b.get(at) == Some(&b'^');
+    if negated {
+        at += 1;
+    }
+    let mut items = Vec::new();
+    loop {
+        let gap = at;
+        let lo_start = skip_verbose_space(text, at, verbose);
+        if lo_start >= b.len() || (b[lo_start] == b']' && !items.is_empty()) {
+            let end = (lo_start + 1).min(b.len());
+            return Class {
+                negated,
+                items,
+                tail: gap,
+                closed: lo_start < b.len(),
+                end,
+                engine_differs: engine_reads_differently(text, start, end, verbose),
+            };
+        }
+        let lo = (lo_start, lo_start + item_len(text, lo_start));
+        let dash = skip_verbose_space(text, lo.1, verbose);
+        let hi = (b.get(dash) == Some(&b'-'))
+            .then(|| skip_verbose_space(text, dash + 1, verbose))
+            .filter(|&hi_start| hi_start < b.len() && b[hi_start] != b']')
+            .map(|hi_start| (hi_start, hi_start + item_len(text, hi_start)));
+        at = hi.map_or(lo.1, |hi| hi.1);
+        items.push(ClassItem { gap, lo, hi });
+    }
+}
+
+/// Whether the engine reads the class `text[start..end]` (it opens with a
+/// `[`) differently from `re`. The engine nests classes (`[a[b]]`), reads
+/// `&&`, `--` and `~~` as set operators, and under `verbose` skips
+/// whitespace before the `^`; `re` reads `[` and the doubled characters as
+/// members and the whitespace as a member too. A rewrite of such a class
+/// would give it the meaning `re` has, which the engine does not give the
+/// unrewritten text, and could misplace the rewrite around it.
+fn engine_reads_differently(text: &str, start: usize, end: usize, verbose: bool) -> bool {
+    let b = text.as_bytes();
+    let first = start + 1;
+    if verbose {
+        let at = skip_verbose_space(text, first, true);
+        if at != first && b.get(at) == Some(&b'^') {
+            return true;
+        }
+    }
+    let mut at = first;
+    while at < end {
+        match b[at] {
+            b'\\' => at += 2,
+            b'[' => return true,
+            c @ (b'&' | b'-' | b'~') if b.get(at + 1) == Some(&c) => return true,
+            _ => at += 1,
+        }
+    }
+    false
+}
+
+/// The offset after the class that the engine reads from `start` (a `[`):
+/// it nests classes, so the class ends at the `]` that closes the first
+/// `[`.
+fn engine_class_end(text: &str, start: usize, verbose: bool) -> usize {
+    let b = text.as_bytes();
+    let mut depth = 0usize;
+    let mut at = start;
+    while at < b.len() {
+        match b[at] {
+            b'\\' => at += item_len(text, at),
+            b'[' => {
+                // Inside a class, `[:alpha:]` is one item.
+                let posix = text[at + 1..]
+                    .strip_prefix(':')
+                    .and_then(|rest| rest.split_once(":]"))
+                    .filter(|(name, _)| name.chars().all(|c| c == '^' || c.is_ascii_alphabetic()))
+                    .filter(|_| depth > 0);
+                if let Some((name, _)) = posix {
+                    at += name.len() + 4;
+                    continue;
+                }
+                depth += 1;
+                at = skip_verbose_space(text, at + 1, verbose);
+                if b.get(at) == Some(&b'^') {
+                    at = skip_verbose_space(text, at + 1, verbose);
+                }
+                // A `]` that comes first is a member.
+                if b.get(at) == Some(&b']') {
+                    at += 1;
+                }
+            }
+            b']' => {
+                depth -= 1;
+                at += 1;
+                if depth == 0 {
+                    return at;
+                }
+            }
+            b'#' if verbose => at = skip_verbose_space(text, at, true),
+            _ => at += text[at..].chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    b.len()
+}
+
+/// A class item as `re` reads it.
+enum Atom {
+    /// `\w`, `\d`, `\s` or their negations, by letter.
+    Class(u8),
+    /// One code point, written literally or as an escape.
+    Value(u32),
+}
+
+/// Read the class item at `span`. `None` for an escape that this pass
+/// does not know (`\p{L}`, `\b`, an octal escape). As in `re`, a
+/// backslash before an ASCII character that is not a letter or a digit
+/// is that character.
+fn atom(text: &str, span: (usize, usize)) -> Option<Atom> {
+    let item = &text[span.0..span.1];
+    let Some(escaped) = item.strip_prefix('\\') else {
+        return item.chars().next().map(|c| Atom::Value(c as u32));
+    };
+    if let Some((value, _)) = hex_escape(text, span.0) {
+        return Some(Atom::Value(value));
+    }
+    Some(match escaped.chars().next()? {
+        c @ ('w' | 'd' | 's' | 'W' | 'D' | 'S') => Atom::Class(c as u8),
+        'a' => Atom::Value(0x07),
+        't' => Atom::Value(0x09),
+        'n' => Atom::Value(0x0A),
+        'v' => Atom::Value(0x0B),
+        'f' => Atom::Value(0x0C),
+        'r' => Atom::Value(0x0D),
+        c if c.is_ascii() && !c.is_ascii_alphanumeric() => Atom::Value(c as u32),
+        _ => return None,
+    })
+}
+
+/// Append the class member `value` (written as `item`) to an island's
+/// body. Characters above U+007F keep their text; ASCII ones are written
+/// as a letter, a digit or a hex escape, so that none of them can read as
+/// class syntax next to its neighbours.
+fn push_member(body: &mut String, item: &str, value: u32) {
+    match char::from_u32(value) {
+        Some(c) if value < 0x80 && c.is_ascii_alphanumeric() => body.push(c),
+        _ if value < 0x80 => body.push_str(&format!("\\x{value:02X}")),
+        _ => body.push_str(item),
+    }
+}
+
+/// The class members that add the other case of the ASCII letters in
+/// `lo..=hi`, as hex ranges.
+fn push_other_case(body: &mut String, lo: u32, hi: u32) {
+    for (from, to, swap) in [(0x61, 0x7A, -0x20_i32), (0x41, 0x5A, 0x20)] {
+        let (a, b) = (lo.max(from), hi.min(to));
+        if a <= b {
+            let shift = |v: u32| v.checked_add_signed(swap).expect("a letter");
+            body.push_str(&format!("\\x{:02X}-\\x{:02X}", shift(a), shift(b)));
+        }
+    }
+}
+
+/// The Unicode island that replaces `class` in a non-Unicode region, or
+/// `None` when the class can stay as it is: it is not negated, holds no
+/// `\S`, `\W` or `\D` and no member above U+007F, or it holds something
+/// that `re` rejects (a class escape as a range endpoint) or that this
+/// pass does not know.
+///
+/// Each member is spelled out: `\w`, `\d`, `\s` as ASCII sets, their
+/// negations as nested negated classes, and, when `icase` is on, the other
+/// case of each ASCII letter or range, because the island turns the
+/// engine's Unicode case folding off. That folding would also fold the
+/// non-ASCII letters, which `re` does not do under `ASCII`.
+fn ascii_island(text: &str, class: &Class, icase: bool) -> Option<String> {
+    if !class.closed {
+        return None;
+    }
+    let mut needed = class.negated;
+    let mut body = String::new();
+    for item in &class.items {
+        let lo = atom(text, item.lo)?;
+        let lo_text = &text[item.lo.0..item.lo.1];
+        match (lo, item.hi) {
+            (Atom::Class(c), None) => {
+                needed |= c.is_ascii_uppercase();
+                let set = match c.to_ascii_lowercase() {
+                    b'w' => ASCII_WORD,
+                    b'd' => ASCII_DIGIT,
+                    _ => ASCII_SPACE,
+                };
+                if c.is_ascii_uppercase() {
+                    body.push_str(&format!("[^{set}]"));
+                } else {
+                    body.push_str(set);
+                }
+            }
+            (Atom::Value(v), None) => {
+                needed |= v >= 0x80;
+                push_member(&mut body, lo_text, v);
+                if icase && char::from_u32(v).is_some_and(|c| c.is_ascii_alphabetic()) {
+                    push_other_case(&mut body, v, v);
+                }
+            }
+            (Atom::Value(lo), Some(hi_span)) => {
+                let Atom::Value(hi) = atom(text, hi_span)? else {
+                    return None;
+                };
+                needed |= lo >= 0x80 || hi >= 0x80;
+                push_member(&mut body, lo_text, lo);
+                body.push('-');
+                push_member(&mut body, &text[hi_span.0..hi_span.1], hi);
+                if icase {
+                    push_other_case(&mut body, lo, hi);
+                }
+            }
+            (Atom::Class(_), Some(_)) => return None,
+        }
+    }
+    let negation = if class.negated { "^" } else { "" };
+    needed.then(|| format!("{ISLAND}[{negation}{body}])"))
+}
+
+/// The length in bytes of the class item at `at`: one character, a
+/// backslash and the character it escapes, or a whole hex escape
+/// (`\xHH`, `\uHHHH`, `\UHHHHHHHH`). `at` is on a character
+/// boundary and before the end of `text`.
+fn item_len(text: &str, at: usize) -> usize {
+    let char_len = |from: usize| text[from..].chars().next().map_or(0, char::len_utf8);
+    let first = char_len(at);
+    if text.as_bytes()[at] != b'\\' {
+        first
+    } else if let Some((_, len)) = hex_escape(text, at) {
+        len
+    } else {
+        first + char_len(at + first)
+    }
+}
+
+/// The offset of the first byte at or after `at` that the engine's
+/// parser reads as pattern text rather than as whitespace or a `#`
+/// comment (`regex-syntax`'s `bump_space`). `at` itself when `verbose`
+/// is off.
+fn skip_verbose_space(text: &str, mut at: usize, verbose: bool) -> usize {
+    while verbose && at < text.len() {
+        let c = text[at..].chars().next().expect("on a character boundary");
+        if c.is_whitespace() {
+            at += c.len_utf8();
+        } else if c == '#' {
+            at = text[at..].find('\n').map_or(text.len(), |n| at + n + 1);
+        } else {
+            break;
+        }
+    }
+    at
+}
+
+/// Append the class that replaces `\s` (or `\S` when `negated`).
+fn push_separator_class(out: &mut Vec<u8>, negated: bool) {
+    out.extend_from_slice(if negated { b"[^\\s" } else { b"[\\s" });
+    out.extend_from_slice(SEPARATORS.as_bytes());
+    out.push(b']');
 }
 
 /// Reject stacked quantifiers the way CPython does (`a**`, `a*{1,2}`
@@ -551,6 +1094,15 @@ fn is_python_identifier(name: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn rewrite(text: &str, unicode: bool, verbose: bool) -> Option<String> {
+        let cfg = Config {
+            unicode,
+            ignore_whitespace: verbose,
+            ..Config::default()
+        };
+        engine_text(text, &cfg)
+    }
+
     #[test]
     fn str_defaults_to_unicode() {
         let cfg = translate(0, false).unwrap();
@@ -702,6 +1254,272 @@ mod tests {
         assert_eq!(
             translate(1 << 12, false).err().unwrap(),
             "unknown flag bits: 0x1000"
+        );
+    }
+
+    #[test]
+    fn separators_rewrite_outside_and_inside_classes() {
+        let sep = |t: &str| rewrite(t, true, false);
+        assert_eq!(sep(r"a\s+").unwrap(), r"a[\s\x1C-\x1F]+");
+        assert_eq!(sep(r"\S").unwrap(), r"[^\s\x1C-\x1F]");
+        assert_eq!(sep(r"[\s]").unwrap(), r"[[\s\x1C-\x1F]]");
+        assert_eq!(sep(r"[^a\S]").unwrap(), r"[^a[^\s\x1C-\x1F]]");
+        assert_eq!(sep(r"[]\s-]").unwrap(), r"[][\s\x1C-\x1F]-]");
+        assert_eq!(sep("\u{e9}\\s").unwrap(), "\u{e9}[\\s\\x1C-\\x1F]");
+    }
+
+    #[test]
+    fn separators_leave_other_text_alone() {
+        let sep = |t: &str, unicode| rewrite(t, unicode, false);
+        // Nothing to do, or Unicode matching is off.
+        assert_eq!(sep(r"abc", true), None);
+        assert_eq!(sep(r"\s[a\s]", false), None);
+        // An escaped backslash is not an escape of `s`.
+        assert_eq!(sep(r"\\s", true), None);
+        assert_eq!(sep(r"[\\s]", true), None);
+        // A class escape as a range endpoint stays an error for the engine.
+        assert_eq!(sep(r"[\s-a]", true), None);
+        assert_eq!(sep(r"[a-\s]", true), None);
+        // A `(` in a class or after `\` opens no group.
+        assert_eq!(sep(r"[(?-u:]\s", true).unwrap(), r"[(?-u:][\s\x1C-\x1F]");
+        assert_eq!(sep(r"\((?-u:\s)", true), None);
+    }
+
+    #[test]
+    fn separators_follow_scoped_flags() {
+        let sep = |t: &str, unicode| rewrite(t, unicode, false);
+        assert_eq!(sep(r"(?-u:\s)\s", true).unwrap(), r"(?-u:\s)[\s\x1C-\x1F]");
+        assert_eq!(sep(r"(?u:\s)\s", false).unwrap(), r"(?u:[\s\x1C-\x1F])\s");
+        assert_eq!(
+            sep(r"(?-u:(?u:\s)\s)", true).unwrap(),
+            r"(?-u:(?u:[\s\x1C-\x1F])\s)"
+        );
+        assert_eq!(sep(r"(?i-u:\s)", true), None);
+        // `(?u)` opens no group, so it lasts to the end of the enclosing one.
+        assert_eq!(
+            sep(r"(?:(?u)\s)\s", false).unwrap(),
+            r"(?:(?u)[\s\x1C-\x1F])\s"
+        );
+    }
+
+    #[test]
+    fn verbose_classes_skip_space_and_comments_before_a_range_dash() {
+        // The engine reads these as ranges with a class escape for an
+        // endpoint, so they must stay as they are.
+        for t in [
+            "[\\s -a]",
+            "[A - \\s]",
+            "[\\S -a]",
+            "[\\s #c\n -a]",
+            "[A -#c\n \\s]",
+            "[\\s\n-\na]",
+        ] {
+            assert_eq!(rewrite(t, true, true), None, "{t:?}");
+        }
+        // Without verbose mode the space is a literal, and not a range.
+        assert!(rewrite("[\\s -a]", true, false).is_some());
+        // A `-` that closes the class is a literal, with or without space.
+        assert_eq!(
+            rewrite("[a \\s #c\n -]", true, true).unwrap(),
+            "[a [\\s\\x1C-\\x1F] #c\n -]"
+        );
+        // A `]` inside a comment does not close the class.
+        assert_eq!(
+            rewrite("[a #]\n \\s]", true, true).unwrap(),
+            "[a #]\n [\\s\\x1C-\\x1F]]"
+        );
+        // Unicode whitespace counts, as in the engine.
+        assert_eq!(rewrite("[A\u{a0}-\u{a0}\\s]", true, true), None);
+    }
+
+    #[test]
+    fn separators_skip_verbose_comments() {
+        assert_eq!(
+            rewrite("a # \\s ( [\n\\s", true, true).unwrap(),
+            "a # \\s ( [\n[\\s\\x1C-\\x1F]"
+        );
+        assert_eq!(
+            rewrite("(?x:a # [\n)\\s", true, false).unwrap(),
+            "(?x:a # [\n)[\\s\\x1C-\\x1F]"
+        );
+        // `#` is a literal outside verbose mode. Inside a verbose class
+        // the engine reads it as a comment, as the scan does.
+        assert!(rewrite("# \\s", true, false).is_some());
+        assert!(rewrite("[#]\\s", true, false).is_some());
+        assert_eq!(rewrite("[#]\\s", true, true), None);
+    }
+
+    /// `text` rewritten for a pattern under `ASCII` (`icase` for
+    /// `IGNORECASE`).
+    fn ascii(text: &str, icase: bool) -> Option<String> {
+        let cfg = Config {
+            unicode: false,
+            case_insensitive: icase,
+            ..Config::default()
+        };
+        engine_text(text, &cfg)
+    }
+
+    #[test]
+    fn ascii_negations_become_unicode_islands() {
+        let island = |t: &str| ascii(t, false).unwrap();
+        assert_eq!(island(r"\S"), r"(?u-i:[^\x09-\x0D\x20])");
+        assert_eq!(island(r"a\Wb"), r"a(?u-i:[^0-9A-Z_a-z])b");
+        assert_eq!(island(r"\D+"), r"(?u-i:[^0-9])+");
+        assert_eq!(island("."), "(?u:.)");
+        assert_eq!(island(r"[^a-z]"), r"(?u-i:[^a-z])");
+        assert_eq!(island(r"[^\s]"), r"(?u-i:[^\x09-\x0D\x20])");
+        assert_eq!(island(r"[a\W]"), r"(?u-i:[a[^0-9A-Z_a-z]])");
+        assert_eq!(island(r"[\w\D\xe9]"), r"(?u-i:[0-9A-Z_a-z[^0-9]\xe9])");
+        assert_eq!(island(r"\xe9"), r"\u00E9");
+        assert_eq!(island(r"\x41\xff"), r"\x41\u00FF");
+        // Members are spelled so that no neighbour can read as syntax.
+        assert_eq!(island(r"[^]a-]"), r"(?u-i:[^\x5Da\x2D])");
+        assert_eq!(island(r"[^+-\-]"), r"(?u-i:[^\x2B-\x2D])");
+    }
+
+    #[test]
+    fn ascii_leaves_what_the_engine_accepts() {
+        for t in [
+            r"abc",
+            r"\w+\d\s\b\B",
+            r"[a-z\w\d\s]",
+            r"\\S",
+            r"\x41",
+            r"\x4",
+            r"[\x41]",
+            "\u{e9}",
+            // Rejected by `re`, or unknown to this pass: kept as written.
+            r"[\w-a]",
+            r"[^\W-a]",
+            r"[^\p{L}]",
+            r"[^\b]",
+            r"[^a",
+            r"\p{L}",
+            // The engine reads these classes differently from `re` (it nests
+            // `[`, and `&&`, `--` and `~~` are operators): kept as written.
+            r"[[a]\S]",
+            r"[a[^b]]",
+            r"[[a].]",
+            r"[^a--b]",
+            r"[^a&&b]",
+            r"[^a~~b]",
+            r"[[:alpha:]\S]",
+            r"[a[b[c]]\S]",
+            r"(?x)[ ^]\S]",
+        ] {
+            assert_eq!(ascii(t, false), None, "{t:?}");
+        }
+        // The rewrite resumes where the engine's class ends.
+        assert_eq!(
+            ascii(r"[a[b[c]]\S]\S.", false).unwrap(),
+            r"[a[b[c]]\S](?u-i:[^\x09-\x0D\x20])(?u:.)"
+        );
+        assert_eq!(
+            ascii(r"[[:alpha:]\S]\S", false).unwrap(),
+            r"[[:alpha:]\S](?u-i:[^\x09-\x0D\x20])"
+        );
+    }
+
+    #[test]
+    fn the_engine_class_end_follows_the_engine() {
+        for (text, verbose, end) in [
+            ("[a]b]", false, 3),
+            ("[a[b]]c]", false, 6),
+            ("[a[:alpha:]]c", false, 12),
+            ("[a[^]b]]]", false, 8),
+            ("[]a]b]", false, 4),
+            // At the top level `[:a:]` is a class of three characters.
+            ("[:a:]x]", false, 5),
+            // Verbose mode skips whitespace before the `^` and the member `]`.
+            ("[ ^]a]b]", true, 6),
+            ("[ ^ ]a]b]", true, 7),
+            ("[ # c ]\n a]b]", true, 11),
+            ("[a", false, 2),
+        ] {
+            assert_eq!(engine_class_end(text, 0, verbose), end, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn ascii_reads_escaped_non_alphanumerics_as_themselves() {
+        assert_eq!(ascii(r"[^\ ]", false).unwrap(), r"(?u-i:[^\x20])");
+        assert_eq!(ascii("[^\\\t\\\n]", false).unwrap(), r"(?u-i:[^\x09\x0A])");
+        assert_eq!(
+            ascii(r"[\ \S]", false).unwrap(),
+            r"(?u-i:[\x20[^\x09-\x0D\x20]])"
+        );
+    }
+
+    #[test]
+    fn ascii_folding_adds_the_other_case_in_islands_only() {
+        let island = |t: &str| ascii(t, true).unwrap();
+        assert_eq!(island(r"[^k]"), r"(?u-i:[^k\x4B-\x4B])");
+        assert_eq!(island(r"[^K]"), r"(?u-i:[^K\x6B-\x6B])");
+        assert_eq!(island(r"[^a-z]"), r"(?u-i:[^a-z\x41-\x5A])");
+        assert_eq!(island(r"[^Z-b]"), r"(?u-i:[^Z-b\x41-\x42\x7A-\x7A])");
+        assert_eq!(island(r"[^\x6b]"), r"(?u-i:[^k\x4B-\x4B])");
+        assert_eq!(island("[^\u{e9}]"), "(?u-i:[^\u{e9}])");
+        assert_eq!(island(r"[^0-9]"), r"(?u-i:[^0-9])");
+        // A class that stays a byte class keeps the engine's own folding.
+        assert_eq!(ascii(r"[a-z\w]", true), None);
+    }
+
+    #[test]
+    fn ascii_rewrite_follows_scoped_flags() {
+        let both = |t: &str, unicode, icase| {
+            let cfg = Config {
+                unicode,
+                case_insensitive: icase,
+                ..Config::default()
+            };
+            engine_text(t, &cfg)
+        };
+        // `(?-u:` (what `(?a:` became) switches the island rewrite on in a
+        // Unicode pattern, `(?u:` switches it off in an ASCII one.
+        assert_eq!(
+            both(r"[^a](?-u:[^a])", true, false).unwrap(),
+            r"[^a](?-u:(?u-i:[^a]))"
+        );
+        assert_eq!(
+            both(r"(?u:[^a])\S", false, false).unwrap(),
+            r"(?u:[^a])(?u-i:[^\x09-\x0D\x20])"
+        );
+        assert_eq!(
+            both(r"(?u:\s)", false, false).unwrap(),
+            r"(?u:[\s\x1C-\x1F])"
+        );
+        // Case folding follows `(?i:` and `(?-i:`.
+        assert_eq!(
+            both(r"(?-u:[^k])", true, true).unwrap(),
+            r"(?-u:(?u-i:[^k\x4B-\x4B]))"
+        );
+        assert_eq!(
+            both(r"(?-u:(?-i:[^k]))", true, true).unwrap(),
+            r"(?-u:(?-i:(?u-i:[^k])))"
+        );
+        assert_eq!(
+            both(r"(?i:(?-u:[^k]))", true, false).unwrap(),
+            r"(?i:(?-u:(?u-i:[^k\x4B-\x4B])))"
+        );
+        assert_eq!(
+            both(r"(?-u:(?i:[^k]))", true, false).unwrap(),
+            r"(?-u:(?i:(?u-i:[^k\x4B-\x4B])))"
+        );
+        // The group's setting ends at its parenthesis.
+        assert_eq!(both(r"(?-u:a)[^k]", true, false), None);
+    }
+
+    #[test]
+    fn hex_escapes_are_one_class_item() {
+        // `[\x41-\s]` is a range with a class escape for an endpoint: an
+        // error for the engine, so the class must stay as it is.
+        assert_eq!(rewrite(r"[\x41-\s]", true, false), None);
+        assert!(rewrite(r"[\x41\s]", true, false).is_some());
+        assert_eq!(ascii(r"[^\x41-\w]", false), None);
+        assert_eq!(
+            ascii(r"[^\u0041-\U0000005A]", false).unwrap(),
+            r"(?u-i:[^A-Z])"
         );
     }
 }

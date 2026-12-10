@@ -169,6 +169,15 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   release tag, or on dispatch, and a run whose jobs were cancelled before
   starting is re-run automatically, because an in-PR macOS cell would be
   red at random; the wheel matrix stays manylinux.
+- [adr/0038-information-separators-in-whitespace.md](adr/0038-information-separators-in-whitespace.md) —
+  a compile-time rewrite of `\s`/`\S` in `str` patterns adds the
+  information separators U+001C-U+001F to match `re`, validating the
+  unrewritten text so error positions do not move.
+- [adr/0039-ascii-str-patterns-use-unicode-islands.md](adr/0039-ascii-str-patterns-use-unicode-islands.md) —
+  in an `ASCII` `str` pattern (or `(?a:`) the same rewrite turns negated
+  classes, `\S` `\W` `\D`, `.` and non-ASCII members into Unicode
+  islands with ASCII-only folding, so they compile and match like `re`;
+  the validator no longer reports invalid UTF-8.
 
 Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.
