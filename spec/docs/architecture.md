@@ -58,14 +58,14 @@ that differs from `re`'s. This is a known defect.
 One text rewrite follows those passes. In a `str` pattern, `\s` and `\S`
 become `[\s\x1C-\x1F]` and `[^\s\x1C-\x1F]` wherever Unicode matching is
 on (the engine's `\s` lacks the information separators that `re`'s has;
-[adr/0037-information-separators-in-whitespace.md](adr/0037-information-separators-in-whitespace.md)).
+[adr/0038-information-separators-in-whitespace.md](adr/0038-information-separators-in-whitespace.md)).
 Where it is off (the `ASCII` flag, or a `(?-u:` group, which `(?a:`
 becomes and which a pattern may also hold as written) the
 engine refuses every construct that could match invalid UTF-8, so the
 rewrite turns each one into a Unicode island, `(?u-i:…)`: negated
 classes, `\S` `\W` `\D`, `.` and classes with a member above U+007F,
 with ASCII-only case folding spelled out in the island
-([adr/0038-ascii-str-patterns-use-unicode-islands.md](adr/0038-ascii-str-patterns-use-unicode-islands.md)).
+([adr/0039-ascii-str-patterns-use-unicode-islands.md](adr/0039-ascii-str-patterns-use-unicode-islands.md)).
 The scan follows scoped flag groups and verbose mode. The engine and
 everything derived from the pattern text (prefilter, empty-match test,
 retry engine) read the rewritten text, while the validator and the

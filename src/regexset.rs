@@ -88,7 +88,7 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
     let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
 
     // The engine sees the patterns as `str` patterns are rewritten for it
-    // (ADR-0037, ADR-0038). A rejected set is explained from the text as
+    // (ADR-0038, ADR-0039). A rejected set is explained from the text as
     // written, which keeps positions (`rejected`).
     let rewritten: Vec<Option<String>> = texts
         .iter()

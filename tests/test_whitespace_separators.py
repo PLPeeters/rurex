@@ -1,4 +1,4 @@
-"""`\\s` and `\\S` agree with `re` on U+001C-U+001F (ADR-0037).
+"""`\\s` and `\\S` agree with `re` on U+001C-U+001F (ADR-0038).
 
 In a Unicode `str` pattern `re` defines `\\s` as `str.isspace()`, which
 includes the four information separators; the engine's `\\s` is the
@@ -339,7 +339,7 @@ def test_error_message_and_position_unchanged(pattern):
 # Under VERBOSE the engine skips whitespace and `#` comments inside a
 # class, so it reads `[\s -a]` and `[A - \s]` as ranges with a class
 # escape for an endpoint, an error. The rewrite must not make them
-# compile (ADR-0037).
+# compile (ADR-0038).
 VERBOSE_RANGES = [
     "[\\s -a]",
     "[A - \\s]",

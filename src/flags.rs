@@ -211,7 +211,7 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
 
 /// The engine's `\s` is Unicode `White_Space`. In a Unicode `str`
 /// pattern `re` defines `\s` as `str.isspace()`, which adds the
-/// information separators U+001C-U+001F (ADR-0037).
+/// information separators U+001C-U+001F (ADR-0038).
 const SEPARATORS: &str = "\\x1C-\\x1F";
 
 /// The engine's non-Unicode mode, which `ASCII` selects, reads a class
@@ -219,7 +219,7 @@ const SEPARATORS: &str = "\\x1C-\\x1F";
 /// `re`, `ASCII` limits only `\w`, `\d`, `\s`, `\b` and case folding;
 /// every other construct keeps its Unicode meaning. These are the
 /// ASCII classes that the rewrite spells out where a negation or a
-/// non-ASCII member needs Unicode matching (ADR-0038).
+/// non-ASCII member needs Unicode matching (ADR-0039).
 const ASCII_WORD: &str = "0-9A-Z_a-z";
 const ASCII_DIGIT: &str = "0-9";
 const ASCII_SPACE: &str = "\\x09-\\x0D\\x20";
@@ -243,7 +243,7 @@ struct Mode {
 ///   U+001C-U+001F as `re` does: `\s` becomes `[\s\x1C-\x1F]` and `\S`
 ///   becomes `[^\s\x1C-\x1F]`. Both are one class item, so the same text
 ///   is right outside a class and as an item inside one (the engine
-///   nests classes). See ADR-0037.
+///   nests classes). See ADR-0038.
 /// - Where it is off (the `ASCII` flag, `(?a:`), the construct the engine
 ///   would refuse as able to match invalid UTF-8 becomes a Unicode
 ///   island, `(?u-i:...)`: `\S`, `\W`, `\D`, `.`, and every class that is
@@ -252,7 +252,7 @@ struct Mode {
 ///   `IGNORECASE`, adds the other case of every ASCII letter in the
 ///   class, so folding stays ASCII-only. `\xHH` above 0x7F outside a class
 ///   becomes `\u00HH`, a character rather than a byte. Everything else
-///   stays in the non-Unicode mode. See ADR-0038.
+///   stays in the non-Unicode mode. See ADR-0039.
 ///
 /// `cfg` carries the pattern-wide settings; scoped flag groups (`(?u:`,
 /// `(?-u:`, `(?x:`, `(?i:`) override them until their closing

@@ -36,12 +36,12 @@
 - `tests/test_whitespace_separators.py` (233 tests, `re` as oracle). On 3.10
   `\s*+*` and `\s(?x) a` are compared with their `\w` twin, because `re` 3.10
   reads them differently from 3.11 and later and from rurex.
-- Docs: ADR-0037, `index.md`, `architecture.md`, `api.md`.
+- Docs: ADR-0038, `index.md`, `architecture.md`, `api.md`.
 - Review follow-up (comments and prose only): the doc comment of
   `inline_adjust` and the comment at its `(?a:` rewrite said that positions
   are preserved and that `(?a:` keeps its length; they now say that every
   leading global group is removed and that `(?a:` grows by one byte, so an
-  error position after either is wrong. ADR-0037 and the doc comment of
+  error position after either is wrong. ADR-0038 and the doc comment of
   `information_separators` say that the scan reads any `(?-u:` group as
   non-Unicode, because it cannot tell one that `inline_adjust` wrote for
   `(?a:` from one the user wrote. The ADR gives Unicode 16.0 as the version
@@ -87,7 +87,7 @@ its tests were run on a `--features counters` build of it
 tests/test_check_docs.py`: 273 passed; `cargo test --lib`: 91 passed).
 Interpreter: free-threaded 3.14.2. Line numbers are those of e6e8940.
 
-- `spec/docs/adr/0037-information-separators-in-whitespace.md:6` (Context)
+- `spec/docs/adr/0038-information-separators-in-whitespace.md:6` (Context)
   — in a Unicode `str` pattern `re`'s `\s` is `str.isspace()`, U+001C-U+001F
   are the only code points the engine's `\s` lacks, `[\s]`, `\S` and
   `[^\s]` disagreed in the same way, and `bytes` patterns and `ASCII`
@@ -98,7 +98,7 @@ Interpreter: free-threaded 3.14.2. Line numbers are those of e6e8940.
   patterns over a sample); `test_bytes_patterns_unchanged` (256 bytes)
   and `test_ascii_flag_keeps_separators_out_of_whitespace`. "the same call
   returned `None`" was not re-run on the base.
-- `spec/docs/adr/0037-information-separators-in-whitespace.md:18` (Context,
+- `spec/docs/adr/0038-information-separators-in-whitespace.md:18` (Context,
   last sentence) — was NOT TRUE as written, now corrected. "folding leading global flags and
   renaming `(?a:` to `(?-u:`, both of which keep every offset": the leading
   group is removed and `(?a:` (4 bytes) becomes `(?-u:` (5 bytes), so
@@ -109,7 +109,7 @@ Interpreter: free-threaded 3.14.2. Line numbers are those of e6e8940.
   this commit. It came from `200105b`, which strips the leading group, and
   `729da30`, which reports validator positions in the stripped text. The
   ADR now says that both passes move offsets and that the defect is older.
-- `spec/docs/adr/0037-information-separators-in-whitespace.md:24` (decision
+- `spec/docs/adr/0038-information-separators-in-whitespace.md:24` (decision
   1) — `\s` becomes `[\s\x1C-\x1F]` and `\S` becomes `[^\s\x1C-\x1F]`, one
   class item that is right outside a class, inside one and under
   `IGNORECASE`; no per-match cost — `src/flags.rs:push_separator_class` and
@@ -121,7 +121,7 @@ Interpreter: free-threaded 3.14.2. Line numbers are those of e6e8940.
   7.08 ms for `[\s\x1c-\x1f]+` (best of 5 x 3 runs, an ad hoc script in the
   session scratch directory, not committed). That the engine's optimizations
   "see a class with one more range" was not inspected.
-- `spec/docs/adr/0037-information-separators-in-whitespace.md:32` (decision
+- `spec/docs/adr/0038-information-separators-in-whitespace.md:32` (decision
   2) — the rewrite is on only where Unicode matching is on, follows scoped
   groups, and `bytes` patterns are not scanned — `src/flags.rs:
   information_separators` (the `unicode` flag and its stack);
@@ -130,7 +130,7 @@ Interpreter: free-threaded 3.14.2. Line numbers are those of e6e8940.
   `test_scoped_flag_groups_agree`, `test_bytes_patterns_unchanged`,
   `test_ascii_flag_keeps_separators_out_of_whitespace`. The verbose-comment
   skipping is covered by `separators_skip_verbose_comments`.
-- `spec/docs/adr/0037-information-separators-in-whitespace.md:39` (decision
+- `spec/docs/adr/0038-information-separators-in-whitespace.md:39` (decision
   3) — the rewrite runs after every check, the validator reads the text from
   before it, `Regex.src` holds the rewritten text, `Pattern.pattern` is the
   original, `RegexSet` rewrites too — `src/regex.rs:Regex::build` (`text`
@@ -141,7 +141,7 @@ Interpreter: free-threaded 3.14.2. Line numbers are those of e6e8940.
   `test_pattern_attribute_is_the_original`, `test_set_agrees_with_re`. "no
   reported position moves" holds for the rewrite itself only; see the
   `:18` line for the pre-existing shift from `inline_adjust`.
-- `spec/docs/adr/0037-information-separators-in-whitespace.md:48` (decision
+- `spec/docs/adr/0038-information-separators-in-whitespace.md:48` (decision
   4) — `[\s-a]` and `[a-\s]` stay errors; the nested form
   `[[\s\x1C-\x1F]-a]` compiles; in verbose mode the scan skips whitespace and
   `#` comments like the engine's parser — run on this commit: `compile` of
@@ -151,7 +151,7 @@ Interpreter: free-threaded 3.14.2. Line numbers are those of e6e8940.
   `test_verbose_classes_still_get_the_separators`; Rust test
   `verbose_classes_skip_space_and_comments_before_a_range_dash`. That the
   engine itself (not rurex's scan) accepts the nested form was not isolated.
-- `spec/docs/adr/0037-information-separators-in-whitespace.md:60`
+- `spec/docs/adr/0038-information-separators-in-whitespace.md:60`
   (alternatives rejected) — arguments, not measurements: the position map,
   the leading `]` or `-` merge, the whole-pattern rewrite, the per-match
   post-filter and the "document it" option were reasoned from the code and
@@ -171,7 +171,7 @@ Interpreter: free-threaded 3.14.2. Line numbers are those of e6e8940.
   the prefilter, the empty-match test and the retry engine read the rewritten
   text; the validator and `Pattern.pattern` use the text from before it;
   `RegexSet` rewrites too) is the decision 3 line above and holds.
-- `spec/docs/adr/0037-information-separators-in-whitespace.md:10` — as of
+- `spec/docs/adr/0038-information-separators-in-whitespace.md:10` — as of
   Unicode 16.0, U+001C-U+001F are the only difference between
   `str.isspace()` and the engine's `\s` — a script compared the code points
   that `isspace()` accepts with the `White_Space` list (U+0009-U+000D,
@@ -179,19 +179,19 @@ Interpreter: free-threaded 3.14.2. Line numbers are those of e6e8940.
   U+205F, U+3000) on 3.14.7 (Unicode 16.0) and 3.10 (13.0): the extra
   code points are U+001C-U+001F, and none is missing. The engine side is
   `test_every_code_point_agrees`.
-- `spec/docs/adr/0037-information-separators-in-whitespace.md:37-40` — the scan
+- `spec/docs/adr/0038-information-separators-in-whitespace.md:37-40` — the scan
   turns Unicode matching off for any `(?-u:` group, one `inline_adjust`
   wrote for `(?a:` or one the user wrote — `flags::information_separators`
   reads the group's text only, and the unit test `sep(r"(?-u:\s)\s")`
   leaves the group's `\s` alone.
-- `spec/docs/index.md:167` — the ADR-0037 catalog entry matches the ADR's
+- `spec/docs/index.md:172` — the ADR-0038 catalog entry matches the ADR's
   decisions (rewrite of `\s`/`\S`, U+001C-U+001F, validation of the
   unrewritten text) — read against the ADR; `python3 tools/check_docs.py`
   reports no `adr` or `links` finding for it.
 
 ### Spec/ADR amendments
 
-- [acted] New `spec/docs/adr/0037-information-separators-in-whitespace.md`,
+- [acted] New `spec/docs/adr/0038-information-separators-in-whitespace.md`,
   cataloged in `index.md`; `architecture.md` and `api.md` describe the
   rewrite.
 
@@ -200,7 +200,7 @@ Interpreter: free-threaded 3.14.2. Line numbers are those of e6e8940.
 - [acted] `\S` and `[^\s]` in an `ASCII` (or `(?a:`) `str` pattern fail to
   compile ("pattern can match invalid UTF-8") although `re` accepts them.
   That predates this task and is not covered here.
-  Fixed by ticket 15 (ADR-0038, report-1795793290-ascii-negated-classes.md).
+  Fixed by ticket 15 (ADR-0039, report-1795793290-ascii-negated-classes.md).
 - [open] Under `re.ASCII`, `re` itself answers `(?u:\s)` differently for
   `fullmatch` (matches U+001C) and `finditer` (does not), so the tests
   compare only `fullmatch` there. If CPython fixes that, extend the test.

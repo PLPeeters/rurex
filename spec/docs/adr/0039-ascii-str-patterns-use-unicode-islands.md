@@ -15,7 +15,7 @@ UTF-8 on a UTF-8 haystack, so all of those constructs failed with
 `PatternError: pattern can match invalid UTF-8` (or `Unicode not allowed
 here` for a non-ASCII class member), although `re` accepts them.
 
-ADR-0037 added a compile-time rewrite of the validated `str` pattern
+ADR-0038 added a compile-time rewrite of the validated `str` pattern
 that already follows the `ASCII` flag, scoped flag groups and verbose
 mode through the text.
 
@@ -24,7 +24,7 @@ mode through the text.
 1. **`ASCII` stays the engine's non-Unicode mode.** `\w`, `\d`, `\s`,
    `\b`, `\B`, literals and the engine's ASCII case folding keep working
    as they do today, so every pattern that compiles now is untouched.
-2. **The ADR-0037 rewrite (`flags::engine_text`) turns each construct
+2. **The ADR-0038 rewrite (`flags::engine_text`) turns each construct
    that needs Unicode matching into a Unicode island,** `(?u-i:...)`,
    in any non-Unicode region of a `str` pattern: under the `ASCII` flag,
    or inside any `(?-u:` group, nested to any depth, with `(?u:`
@@ -82,7 +82,7 @@ mode through the text.
    error is the engine's own.
 7. **The class scan reads a hex escape as one item.** `[\x41-\s]` is a
    range with a class escape for an endpoint. The same change fixes a
-   panic in the ADR-0037 scan: under verbose mode, a class item followed
+   panic in the ADR-0038 scan: under verbose mode, a class item followed
    by a multi-byte character made it look for a range `-` inside that
    character.
 

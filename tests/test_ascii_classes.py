@@ -1,4 +1,4 @@
-"""Negated classes, `.` and non-ASCII escapes compile under `ASCII` (ADR-0038).
+"""Negated classes, `.` and non-ASCII escapes compile under `ASCII` (ADR-0039).
 
 In a `str` pattern `re.ASCII` only restricts `\\w`, `\\d`, `\\s`, `\\b` and
 case folding; a negated class, `.` and `\\xe9` still mean what they mean
@@ -885,7 +885,7 @@ def test_set_reports_a_syntax_error_behind_a_size_limit(flags, too_big, bad_firs
 def test_a_written_non_unicode_group_reads_like_a_scoped_ascii_group(pattern):
     # The scan cannot tell a `(?-u:` that the user wrote from the one
     # `inline_adjust` writes for `(?a:`, so both are non-Unicode regions
-    # (ADR-0038). `re` rejects `(?-u:`; its `(?a:` twin is the oracle.
+    # (ADR-0039). `re` rejects `(?-u:`; its `(?a:` twin is the oracle.
     got = rurex.compile(f"(?-u:{pattern})")
     want = stdre.compile(f"(?a:{pattern})")
     for ch in PROBES + ["\n"]:

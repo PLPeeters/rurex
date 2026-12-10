@@ -1157,7 +1157,7 @@ impl Regex {
 
         // The error-path validator sees the adjusted source (`src`), not
         // the user-visible pattern. A `str` pattern then gets the rewrite
-        // for the engine (ADR-0037, ADR-0038): the rewrite moves
+        // for the engine (ADR-0038, ADR-0039): the rewrite moves
         // offsets, so the validator keeps the text before it, and every
         // later reader of the pattern (prefilter, retry engine) sees
         // the engine's text.

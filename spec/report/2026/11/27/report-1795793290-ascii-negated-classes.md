@@ -68,7 +68,7 @@
   Their patterns use engine-only `(?-u:…)` groups with `.`; rurex used to
   reject them by accident (invalid UTF-8), and now compiles them like the
   other i429 rows (existing category, rurex superset).
-- Docs: ADR-0038 (new), `index.md`, `architecture.md`, `api.md`.
+- Docs: ADR-0039 (new), `index.md`, `architecture.md`, `api.md`.
 
 - Review fixes (second pass):
   - `atom` reads any escaped ASCII character that is not a letter or a
@@ -81,7 +81,7 @@
     never emits an island in it, so `[[a].]` keeps its old meaning and
     `[[a]\S]` no longer yields broken engine text. Side effect: a class
     like `[^a&&b]` under `ASCII` that the previous pass compiled with
-    `re`'s meaning (literal `&&`) now fails as before ADR-0038, since the
+    `re`'s meaning (literal `&&`) now fails as before ADR-0039, since the
     engine would read the operator. Unicode regions are unchanged.
   - `validate_pattern` parses with the UTF-8 check off, then, for a `str`
     pattern, with it on, so an engine rejection of what stays as written
@@ -94,14 +94,14 @@
     later pattern's syntax error (the loop in `rejected` stopped at the first
     pattern that failed alone). It now skips a pattern that fails on size and
     stops at the first that fails otherwise, which is what the set did before
-    it was built first. ADR-0038 decision 6 says so.
+    it was built first. ADR-0039 decision 6 says so.
     `test_set_reports_a_syntax_error_behind_a_size_limit` (12 cases: with and
     without `ASCII`, three too-big patterns, the syntax error first and
     last) failed on the six cases with the syntax error last, for the reason
     that the error named the too-big pattern, and passes.
   - The rewrite's trigger is any non-Unicode region of a `str` pattern, not
     `ASCII`: the scan cannot tell a `(?-u:` that `inline_adjust` wrote for
-    `(?a:` from one the user wrote. ADR-0038 decision 2, `api.md` and
+    `(?a:` from one the user wrote. ADR-0039 decision 2, `api.md` and
     `architecture.md` say so, and
     `test_a_written_non_unicode_group_reads_like_a_scoped_ascii_group` (six
     patterns against the `(?a:` twin in `re`) and
@@ -294,7 +294,7 @@ Interpreter: free-threaded 3.14.2. Line numbers are those of this commit.
 ticket-12 commit) made in the session scratch directory; the throwaway
 scripts there are not committed.
 
-- `spec/docs/adr/0038-ascii-str-patterns-use-unicode-islands.md:6`
+- `spec/docs/adr/0039-ascii-str-patterns-use-unicode-islands.md:6`
   (Context) — `ASCII` limits only `\w \d \s \b \B` and case folding;
   `\S \W \D [^a] [^\s] .` match any code point; `\xe9` and `[é]` name a
   character; `ASCII` maps to the engine's `(?-u)`, and before the change
@@ -307,12 +307,12 @@ scripts there are not committed.
   `test_ascii_flag_reads_non_ascii_characters_as_what_they_are`;
   `src/flags.rs:translate` maps `ASCII` to Unicode off (Rust test
   `ascii_disables_unicode_for_str`).
-- `spec/docs/adr/0038-ascii-str-patterns-use-unicode-islands.md:18`
-  (Context, last paragraph) — the ADR-0037 rewrite already follows the
+- `spec/docs/adr/0039-ascii-str-patterns-use-unicode-islands.md:18`
+  (Context, last paragraph) — the ADR-0038 rewrite already follows the
   `ASCII` flag, scoped flag groups and verbose mode — `src/flags.rs:
   engine_text` (the `Mode` stack, `(?x:`, `(?-u:`) at this commit; the
-  ADR-0037 lines of report-1795790497 cover that commit's version.
-- `spec/docs/adr/0038-ascii-str-patterns-use-unicode-islands.md:24`
+  ADR-0038 lines of report-1795790497 cover that commit's version.
+- `spec/docs/adr/0039-ascii-str-patterns-use-unicode-islands.md:24`
   (decision 1) — "every pattern that compiles now is untouched" — checked
   as behaviour, not as engine text: 8,118 (pattern, flags) pairs (every
   ordered pair of 25 atoms with the first one unquantified or
@@ -323,7 +323,7 @@ scripts there are not committed.
   `None` when it rewrites nothing (`src/flags.rs:engine_text`, the
   `rewrote` flag), and `ascii_leaves_what_the_engine_accepts` covers
   the unrewritten forms.
-- `spec/docs/adr/0038-ascii-str-patterns-use-unicode-islands.md:27`
+- `spec/docs/adr/0039-ascii-str-patterns-use-unicode-islands.md:27`
   (decision 2) — the constructs rewritten, `\xHH` above 0x7F outside a class
   becomes `\u00HH`, `.` becomes `(?u:.)` and inherits `s`, nested to any
   depth with `(?u:` switching it back on — `src/flags.rs:engine_text`
@@ -342,14 +342,14 @@ scripts there are not committed.
   (`test_a_written_non_unicode_dot_and_high_escape_are_characters`;
   `test_a_written_non_unicode_group_reads_like_a_scoped_ascii_group` against
   the `(?a:` twin in `re`).
-- `spec/docs/adr/0038-ascii-str-patterns-use-unicode-islands.md:41`
+- `spec/docs/adr/0039-ascii-str-patterns-use-unicode-islands.md:41`
   (decision 3) — inside an island `\w \d \s` are `0-9A-Z_a-z`, `0-9` and
   `\x09-\x0D\x20`, their negations nested negated classes, and every ASCII
   member a letter, a digit or a hex escape — `src/flags.rs:ASCII_WORD`,
   `ASCII_DIGIT`, `ASCII_SPACE`, `ascii_island`, `push_member`;
   `test_ascii_meaning_of_classes_and_boundaries` and
   `test_ascii_flag_agrees_on_every_code_point`.
-- `spec/docs/adr/0038-ascii-str-patterns-use-unicode-islands.md:45`
+- `spec/docs/adr/0039-ascii-str-patterns-use-unicode-islands.md:45`
   (decision 4) — the engine's Unicode folding folds `k` with U+212A, `s`
   with U+017F and non-ASCII letters with their other case; `re` folds none
   of them under `ASCII`; the island turns `i` off and adds the other case
@@ -363,7 +363,7 @@ scripts there are not committed.
   and Rust `ascii_folding_adds_the_other_case_in_islands_only`. "That is
   `re`'s own rule: a character matches if its ASCII lowercase is in the
   set's lowercase" was not checked against CPython's `_sre` source here.
-- `spec/docs/adr/0038-ascii-str-patterns-use-unicode-islands.md:53`
+- `spec/docs/adr/0039-ascii-str-patterns-use-unicode-islands.md:53`
   (decision 5) — a class the pass cannot read stays as written: `[\w-a]`,
   `[\p{L}]`, `[\b]`, an octal escape and an unterminated class are left to
   the engine, and the rewrite never makes a pattern that `re` rejects
@@ -381,7 +381,7 @@ scripts there are not committed.
   `test_set_with_an_engine_class_fails_as_written`,
   `test_dot_in_an_engine_class_stays_a_member`, Rust
   `the_engine_class_end_follows_the_engine`).
-- `spec/docs/adr/0038-ascii-str-patterns-use-unicode-islands.md:66`
+- `spec/docs/adr/0039-ascii-str-patterns-use-unicode-islands.md:66`
   (decision 6) — the validator parses with the UTF-8 check off, then on for
   a `str` pattern; the message never shows rewritten text; a size-limit
   error is reported as the engine words it; `RegexSet` builds first and
@@ -405,10 +405,10 @@ scripts there are not committed.
   `validate_pattern`. Error positions after a scoped `(?a:` are one byte
   off, which the `[open]` note below records and which this ADR does not
   claim away.
-- `spec/docs/adr/0038-ascii-str-patterns-use-unicode-islands.md:83`
+- `spec/docs/adr/0039-ascii-str-patterns-use-unicode-islands.md:83`
   (decision 7) — a hex escape is one class item (`[\x41-\s]` is a range
   with a class-escape endpoint) and the same change fixes a panic in the
-  ADR-0037 scan under verbose mode — `src/flags.rs:hex_escape` and
+  ADR-0038 scan under verbose mode — `src/flags.rs:hex_escape` and
   `item_len`; `compile("[\x41-\s]", ASCII)` raises "bad character range"
   in `re` and rurex (the texts and positions differ: `re` `\x-\s` at 3,
   rurex `\x41-\s` at 1; the ADR does not claim parity); on the parent
@@ -417,7 +417,7 @@ scripts there are not committed.
   likewise; on this commit all three compile and match;
   `test_verbose_class_followed_by_a_non_ascii_character` in
   `tests/test_whitespace_separators.py`.
-- `spec/docs/adr/0038-ascii-str-patterns-use-unicode-islands.md:91`
+- `spec/docs/adr/0039-ascii-str-patterns-use-unicode-islands.md:91`
   (alternatives rejected) — arguments, not measurements, except the last
   bullet's "no per-match cost": `findall` over 1 MB, best of 5 x 3 runs:
   `\S+` 9.79 ms with `ASCII` and 8.47 ms without, `[^a]+` 4.87 ms and
@@ -454,7 +454,7 @@ scripts there are not committed.
 - `spec/docs/architecture.md:52` — the earlier passes move offsets (the
   parent commit corrected the claim that the rewrite is the only one):
   `src/flags.rs:inline_adjust` also moves
-  offsets (see the `:18` line of the ADR-0037 entry in
+  offsets (see the `:18` line of the ADR-0038 entry in
   report-1795790497: `compile("(?a:a)(")` reports `pos` 7 where `re`
   reports 6, and a leading `(?i)` shifts it by 4); and the paragraph's
   "reported positions use the text from before the rewrite" holds for the
@@ -464,8 +464,8 @@ scripts there are not committed.
   `.` and classes with a member above U+007F; ASCII-only folding is spelled
   out; the scan follows scoped groups and verbose mode; the two-pass
   validator; `RegexSet` builds first and validates the first pattern that
-  fails alone) are the ADR-0038 lines above.
-- `spec/docs/index.md:171` — the ADR-0038 catalog entry (negated classes,
+  fails alone) are the ADR-0039 lines above.
+- `spec/docs/index.md:176` — the ADR-0039 catalog entry (negated classes,
   `\S \W \D`, `.` and non-ASCII members become Unicode islands with
   ASCII-only folding; the validator no longer reports invalid UTF-8) matches
   the ADR's decisions 2, 4 and 6 — read against the ADR;
@@ -492,7 +492,7 @@ scripts there are not committed.
 
 ### Spec/ADR amendments
 
-- [acted] New `spec/docs/adr/0038-ascii-str-patterns-use-unicode-islands.md`,
+- [acted] New `spec/docs/adr/0039-ascii-str-patterns-use-unicode-islands.md`,
   cataloged in `index.md`; `architecture.md` (rewrite paragraph) and
   `api.md` (ASCII semantics paragraph) updated. The `[open]` item in
   `report-1795790497-whitespace-information-separators.md` is marked `[acted]`.
@@ -519,7 +519,7 @@ scripts there are not committed.
   Unicode property needs Unicode mode, and `re` has no such escape, so
   the rewrite leaves it alone). A user-written `(?-u:` is accepted, an
   existing superset; its non-Unicode region gets the same rewrite as
-  `(?a:` (ADR-0038 decision 2).
+  `(?a:` (ADR-0039 decision 2).
 - [open] Octal escapes and `\x{…}` forms are not interpreted by the scan;
   a class containing one is left as written.
 

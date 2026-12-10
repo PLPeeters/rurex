@@ -74,14 +74,14 @@ bits (`unknown flag bits: 0x…`). `ASCII` on `bytes` is a no-op, as in
 In a Unicode `str` pattern `\s` and `\S` follow `str.isspace()`, like
 `re`: `\s` includes U+001C-U+001F, which the engine's own `\s` (the
 Unicode `White_Space` property) does not. The compile step rewrites them
-(ADR-0037); `Pattern.pattern` still returns the text you passed. `bytes`
+(ADR-0038); `Pattern.pattern` still returns the text you passed. `bytes`
 patterns and `ASCII` mean `[ \t\n\r\f\v]`, as in `re`.
 
 `ASCII` (and a scoped `(?a:`) limits `\w` `\d` `\s` `\b` `\B` and case
 folding to ASCII and nothing else, as in `re`: `\S` `\W` `\D`, `[^a]`,
 `.` and non-ASCII characters or `\xe9` escapes still match any code point,
 and `IGNORECASE` folds only the ASCII letters (not `K` with U+212A, nor
-`é` with `É`). The compile step arranges this (ADR-0038) in any
+`é` with `É`). The compile step arranges this (ADR-0039) in any
 non-Unicode region of a `str` pattern: the `ASCII` flag, `(?a:`, and the
 engine's own `(?-u:`, which `re` rejects but rurex accepts. `(?-u:.)`
 matches any code point and `(?-u:\xFF)` matches U+00FF.
@@ -365,7 +365,7 @@ the Rust extension and never leaks (the rure-python lesson).
   U+007F) and that holds an unescaped `[`, `&&`, `--` or `~~`, or, with
   `VERBOSE`, whitespace before its `^`, fails to compile, although `re`
   accepts it: the engine reads those as nested classes and set
-  operators, so the rewrite leaves the class alone (ADR-0038). Examples:
+  operators, so the rewrite leaves the class alone (ADR-0039). Examples:
   `[^a&&b]`, `[^+--]`, `[a[^b]]`, `(?x)[ ^a]`. Escape the character
   (`[^a\&&b]`, `[^+\-\-]`, `[a\[^b]]`) or write the `^` right after the
   `[`. Without `ASCII` such a class compiles, with the engine's meaning.
