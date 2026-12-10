@@ -88,14 +88,16 @@ pub fn translate(flags: u32, bytes_mode: bool) -> Result<Config, String> {
 /// - rewrite scoped `(?a:...)` groups to the engine's `(?-u:...)`
 ///   (same shape, non-capturing, ASCII semantics inside).
 ///
-/// The text changes length. Every leading global group is removed, and
-/// each `(?a:` grows by one byte (`(?-u:`). A position in the result is
-/// therefore not a position in the input: the validator reads the result,
+/// Offsets move where this strips text (leading global groups, and
+/// verbose whitespace and comments while no atom has started) and where
+/// `(?a:` becomes the longer `(?-u:`. The third value records those
+/// moves for [`original_offset`]. The validator still reads the result,
 /// so an error after either change reports a wrong position (a known
-/// defect, `architecture.md`).
-pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usize> {
+/// defect, `architecture.md`); only the possessive warning maps back.
+pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32, Shifts), usize> {
     let b = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut shifts = Shifts::new();
     let mut extra: u32 = 0;
     let mut leading = true;
     let mut i = 0usize;
@@ -110,12 +112,14 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
     while i < b.len() {
         let c = b[i];
         if leading && verbose_now(extra) && (is_verbose_space(c) || c == b'#') {
+            let start = i;
             if c == b'#' {
                 while i < b.len() && b[i] != b'\n' {
                     i += 1;
                 }
             }
             i += 1;
+            shifts.add(out.len(), (i.min(b.len()) - start) as isize);
             continue;
         }
         if c == b'\\' {
@@ -182,12 +186,14 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
                             _ => 0,
                         };
                     }
+                    shifts.add(out.len(), (j + 1 - i) as isize);
                     i = j + 1;
                     continue;
                 }
                 if scoped && flags.len() == 1 && flags[0] == b'a' {
                     // `(?a:` -> `(?-u:`: one byte longer.
                     out.extend_from_slice(b"(?-u:");
+                    shifts.add(out.len(), -1);
                     i = j + 1;
                     continue;
                 }
@@ -206,7 +212,41 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32), usi
     Ok((
         String::from_utf8(out).unwrap_or_else(|_| text.to_string()),
         extra,
+        shifts,
     ))
+}
+
+/// How `inline_adjust` moved offsets: at each recorded offset of its
+/// output, the text before it was shorter (or longer) than the original
+/// by the recorded amount.
+#[derive(Default)]
+pub struct Shifts(Vec<(usize, isize)>);
+
+impl Shifts {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record that the output at `at` lacks `delta` bytes of the original
+    /// (a negative `delta`: has one too many).
+    fn add(&mut self, at: usize, delta: isize) {
+        match self.0.last_mut() {
+            Some((last, total)) if *last == at => *total += delta,
+            _ => self.0.push((at, delta)),
+        }
+    }
+}
+
+/// The offset in the original pattern of the byte at `at` in the output
+/// of `inline_adjust`.
+pub fn original_offset(shifts: &Shifts, at: usize) -> usize {
+    let moved: isize = shifts
+        .0
+        .iter()
+        .take_while(|&&(from, _)| from <= at)
+        .map(|&(_, delta)| delta)
+        .sum();
+    at.wrapping_add_signed(moved)
 }
 
 /// Whether `c` is whitespace under `VERBOSE`: the ASCII set `re` ignores,
@@ -762,6 +802,15 @@ fn push_separator_class(out: &mut Vec<u8>, negated: bool) {
     out.push(b']');
 }
 
+/// A possessive quantifier (`*+`, `++`, `?+`, `{m,n}+`): `re` never
+/// gives characters back, the engine reads it as nested repetition.
+pub struct Possessive {
+    /// Byte offset of the quantifier, before its `+` modifier.
+    pub at: usize,
+    /// The operator without whitespace or comments, e.g. `{2,3}+`.
+    pub operator: String,
+}
+
 /// Reject stacked quantifiers the way CPython does (`a**`, `a*{1,2}`
 /// → `multiple repeat`), which the engine would silently accept as
 /// nested repetition; the error is the byte offset of the offending
@@ -770,9 +819,11 @@ fn push_separator_class(out: &mut Vec<u8>, negated: bool) {
 /// between tokens, so a modifier they separate from its quantifier is a
 /// second repeat, as in `re`. A scoped `(?x:` or `(?-x:` group turns that
 /// skipping on or off. A `{` is a quantifier only where [`counted_end`]
-/// finds one, and a group opener is no atom to repeat.
-pub fn multiple_repeat(pattern: &str, verbose: bool) -> Option<usize> {
+/// finds one, and a group opener is no atom to repeat. The `Ok` value lists
+/// the possessive quantifiers in pattern order.
+pub fn check_repeats(pattern: &str, verbose: bool) -> Result<Vec<Possessive>, usize> {
     let b = pattern.as_bytes();
+    let mut possessive = Vec::new();
     // Byte range of the quantifier just consumed, without its modifier.
     let mut quantifier = 0..0;
     let mut i = 0usize;
@@ -840,11 +891,17 @@ pub fn multiple_repeat(pattern: &str, verbose: bool) -> Option<usize> {
             // quantifier: verbose space or a comment between them leaves
             // a second repeat.
             if quantified && (!matches!(c, b'?' | b'+') || modifier_used || i != quantifier.end) {
-                return Some(i);
+                return Err(i);
             }
             if quantified && matches!(c, b'?' | b'+') {
                 // The single lazy/possessive modifier.
                 modifier_used = true;
+                if c == b'+' {
+                    possessive.push(Possessive {
+                        at: quantifier.start,
+                        operator: format!("{}+", &pattern[quantifier.clone()]),
+                    });
+                }
                 i += 1;
                 continue;
             }
@@ -880,7 +937,7 @@ pub fn multiple_repeat(pattern: &str, verbose: bool) -> Option<usize> {
             i += 1;
         }
     }
-    None
+    Ok(possessive)
 }
 
 /// The offset after the counted quantifier that starts at `at` (a `{`), if
@@ -1599,5 +1656,29 @@ mod tests {
             ascii(r"[^\u0041-\U0000005A]", false).unwrap(),
             r"(?u-i:[^A-Z])"
         );
+    }
+
+    /// The operators and offsets of the possessive modifiers, or the offset
+    /// of the stacked quantifier.
+    fn possessive(pattern: &str) -> Result<Vec<(usize, String)>, usize> {
+        let found = check_repeats(pattern, false)?;
+        Ok(found.into_iter().map(|p| (p.at, p.operator)).collect())
+    }
+
+    #[test]
+    fn a_modifier_after_a_counted_quantifier_without_a_minimum_is_possessive() {
+        // The engine has no `{,n}`, so no pattern reaches the warning with
+        // one; the scan reads `re`'s grammar all the same.
+        assert_eq!(possessive("a{,3}+"), Ok(vec![(1, "{,3}+".to_string())]));
+        assert_eq!(possessive("a{,}+"), Ok(vec![(1, "{,}+".to_string())]));
+        assert_eq!(possessive("a{,3}*+"), Err(5));
+    }
+
+    #[test]
+    fn an_unterminated_brace_is_text_and_makes_no_possessive_modifier() {
+        // `re` reads `{2,3` as text, so the `+` repeats the `3`.
+        assert_eq!(possessive("a{2,3+"), Ok(vec![]));
+        assert_eq!(possessive("a{2,3++"), Ok(vec![(5, "++".to_string())]));
+        assert_eq!(possessive("a{ 2}+"), Ok(vec![]));
     }
 }

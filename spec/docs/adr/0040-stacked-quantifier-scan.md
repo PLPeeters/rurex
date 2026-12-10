@@ -8,7 +8,7 @@ Status: accepted
 `re` rejects a quantifier after a quantifier (`a**`, `a*{1,2}`) as
 `multiple repeat`. The engine reads the same text as nested repetition,
 so `Regex::build` scans the pattern for it before the engine builds
-(`multiple_repeat` in `src/flags.rs`, ADR-0015). The scan was a rough
+(`check_repeats` in `src/flags.rs`, ADR-0015). The scan was a rough
 reader and gave answers that differ from `re`:
 
 - It saw only an inline `(?x)`, not the `VERBOSE` flag or a scoped
@@ -26,7 +26,8 @@ reader and gave answers that differ from `re`:
 ## Decision
 
 `compile`, `Pattern`, `Scanner` and the module functions run the scan
-once per compile (`Regex::build`); `compile_set` runs it on each pattern
+once per compile (`Regex::build`, or `Regex::build_unwarned` for
+`Scanner`); `compile_set` runs it on each pattern
 (see the amendment below). Verbose mode reaches the scan as `re` reads it:
 
 - The `VERBOSE` flag counts: `Regex::build` passes

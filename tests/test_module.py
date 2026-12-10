@@ -69,6 +69,7 @@ def test_public_surface():
             "FindIter",
             "error",
             "PatternError",
+            "PossessiveQuantifierWarning",
             "RegexFlag",
         ]
         + ["I", "IGNORECASE", "M", "MULTILINE", "S", "DOTALL"]

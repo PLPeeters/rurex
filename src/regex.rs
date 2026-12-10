@@ -1085,32 +1085,95 @@ fn names_of<'a, I: Iterator<Item = Option<&'a str>>>(it: I) -> Option<Arc<Vec<Op
     names.iter().any(Option::is_some).then(|| Arc::new(names))
 }
 
-/// Run the stacked-quantifier scan over `text`, the text the scan reads.
-/// A stacked quantifier is `multiple repeat`, at its offset in `text`.
+/// Possessive quantifiers of a pattern as (position, operator): a
+/// character index for `str`, a byte offset for `bytes`.
+pub(crate) type Possessives = Vec<(usize, String)>;
+
+/// Run the stacked-quantifier scan over `adjusted`, the text the scan
+/// reads, and return its possessive modifiers. `shifts` maps their offsets
+/// back to `original`, the pattern as written. A stacked quantifier is
+/// `multiple repeat`, at its offset in `adjusted`.
 pub(crate) fn scan_repeats(
     py: Python<'_>,
     pattern: &Bound<'_, PyAny>,
-    text: &str,
-    verbose: bool,
+    (adjusted, original): (&str, &str),
+    (verbose, bytes_mode): (bool, bool),
+    shifts: &flags::Shifts,
+) -> PyResult<Possessives> {
+    match flags::check_repeats(adjusted, verbose) {
+        Ok(found) => Ok(found
+            .into_iter()
+            .map(|p| {
+                // Like `re.error.pos`: bytes are byte offsets.
+                let at = flags::original_offset(shifts, p.at);
+                let pos = if bytes_mode {
+                    at
+                } else {
+                    error::byte_offset_to_char(original, at)
+                };
+                (pos, p.operator)
+            })
+            .collect()),
+        Err(at) => {
+            let pos = error::byte_offset_to_char(adjusted, at);
+            let (l, c) = error::line_col_text(adjusted, pos);
+            Err(error::make_error(
+                py,
+                "multiple repeat",
+                pattern,
+                Some(pos),
+                Some(l),
+                Some(c),
+            )?)
+        }
+    }
+}
+
+/// Emit one `PossessiveQuantifierWarning` per modifier. `in_set` is the
+/// index of the pattern in the list given to `compile_set`, or of the entry
+/// in a `Scanner` lexicon, which the message names. Level 1 is the Python frame that called into rurex,
+/// since a built-in has no frame.
+pub(crate) fn warn_possessive(
+    py: Python<'_>,
+    possessive: &Possessives,
+    in_set: Option<usize>,
 ) -> PyResult<()> {
-    let Some(at) = flags::multiple_repeat(text, verbose) else {
-        return Ok(());
-    };
-    let pos = error::byte_offset_to_char(text, at);
-    let (l, c) = error::line_col_text(text, pos);
-    Err(error::make_error(
-        py,
-        "multiple repeat",
-        pattern,
-        Some(pos),
-        Some(l),
-        Some(c),
-    )?)
+    for (pos, operator) in possessive {
+        let place = match in_set {
+            Some(index) => format!("position {pos} of the pattern at index {index}"),
+            None => format!("position {pos}"),
+        };
+        let message = format!(
+            "possessive quantifier '{operator}' at {place} is read as the nested \
+             repetition '(?:X{})+'; rurex has no possessive semantics, so it can \
+             match differently from re",
+            &operator[..operator.len() - 1],
+        );
+        PyErr::warn(
+            py,
+            py.get_type::<error::PossessiveQuantifierWarning>().as_any(),
+            &std::ffi::CString::new(message).expect("an operator has no NUL"),
+            1,
+        )?;
+    }
+    Ok(())
 }
 
 impl Regex {
     /// Shared compile path for the constructor and `rurex.compile`.
     pub(crate) fn build(pattern: &Bound<'_, PyAny>, flags: u32) -> PyResult<Self> {
+        let (regex, possessive) = Self::build_unwarned(pattern, flags)?;
+        // Warn only for a pattern that compiled.
+        warn_possessive(pattern.py(), &possessive, None)?;
+        Ok(regex)
+    }
+
+    /// `build` without the warnings: the possessive modifiers, at their
+    /// positions in `pattern`, go to the caller, which names them.
+    pub(crate) fn build_unwarned(
+        pattern: &Bound<'_, PyAny>,
+        flags: u32,
+    ) -> PyResult<(Self, Possessives)> {
         let py = pattern.py();
         let (pat, bytes_mode) = if let Ok(s) = pattern.extract::<&str>() {
             (Pattern::Text(s.to_owned()), false)
@@ -1127,9 +1190,9 @@ impl Regex {
         // CPython rejects but the engine would accept (mid-pattern
         // global flags, stacked quantifiers). The user-visible
         // pattern text is unchanged (see `src`).
-        let adjusted = |text: &str| -> PyResult<(String, u32)> {
-            let (rewritten, extra) = flags::inline_adjust(text, flags & flags::VERBOSE != 0)
-                .map_err(|at| {
+        let adjusted = |text: &str| -> PyResult<(String, u32, Possessives)> {
+            let (rewritten, extra, shifts) =
+                flags::inline_adjust(text, flags & flags::VERBOSE != 0).map_err(|at| {
                     let pos = error::byte_offset_to_char(text, at);
                     let (l, c) = error::line_col_text(text, pos);
                     error::make_error(
@@ -1158,11 +1221,12 @@ impl Regex {
                     Some(c),
                 )?);
             }
-            scan_repeats(
+            let possessive = scan_repeats(
                 py,
                 pattern,
-                &rewritten,
-                (flags | extra) & flags::VERBOSE != 0,
+                (&rewritten, text),
+                ((flags | extra) & flags::VERBOSE != 0, bytes_mode),
+                &shifts,
             )?;
             // Conditionals are unsupported, so a valid one still fails —
             // but an *invalid* one must fail with CPython's message and
@@ -1179,12 +1243,12 @@ impl Regex {
                     Some(c),
                 )?);
             }
-            Ok((rewritten, extra))
+            Ok((rewritten, extra, possessive))
         };
-        let (src, extra) = match &pat {
+        let (src, extra, possessive) = match &pat {
             Pattern::Text(s) => {
-                let (rewritten, extra) = adjusted(s)?;
-                (Pattern::Text(rewritten), extra)
+                let (rewritten, extra, possessive) = adjusted(s)?;
+                (Pattern::Text(rewritten), extra, possessive)
             }
             Pattern::Bytes(b) => {
                 // Byte patterns must be valid UTF-8 (raw byte
@@ -1192,8 +1256,8 @@ impl Regex {
                 // checked before any rewriting.
                 match std::str::from_utf8(b) {
                     Ok(s) => {
-                        let (rewritten, extra) = adjusted(s)?;
-                        (Pattern::Bytes(rewritten.into_bytes()), extra)
+                        let (rewritten, extra, possessive) = adjusted(s)?;
+                        (Pattern::Bytes(rewritten.into_bytes()), extra, possessive)
                     }
                     Err(_) => {
                         return Err(error::make_error(
@@ -1264,7 +1328,7 @@ impl Regex {
             Some(engine_text) => Pattern::Text(engine_text),
             None => src,
         };
-        Ok(Regex {
+        let regex = Regex {
             inner,
             pattern: pat,
             src,
@@ -1279,7 +1343,8 @@ impl Regex {
             templates: Mutex::new(template::Cache::new()),
             stand_in,
             cfg,
-        })
+        };
+        Ok((regex, possessive))
     }
 
     /// The parsed form of a replacement template for this pattern, from
@@ -3396,17 +3461,31 @@ impl Scanner {
         let mut phrases: Vec<String> = Vec::with_capacity(lexicon.len());
         let mut actions: Vec<Py<PyAny>> = Vec::with_capacity(lexicon.len());
         let mut lexicon_items: Vec<Py<PyAny>> = Vec::with_capacity(lexicon.len());
+        // Where each entry's text starts in the compound pattern, in
+        // characters: in `(a)|(b)` the second entry starts at 5.
+        let mut entry_starts: Vec<usize> = Vec::with_capacity(lexicon.len());
+        let mut start = 1;
         for entry in lexicon.iter() {
             let pair = entry.extract::<(&str, Bound<'py, PyAny>)>().map_err(|_| {
                 PyTypeError::new_err("lexicon must be a sequence of (pattern, action) pairs")
             })?;
+            entry_starts.push(start);
+            start += pair.0.chars().count() + 3;
             phrases.push(format!("({})", pair.0));
             actions.push(pair.1.clone().unbind());
             lexicon_items.push(entry.clone().unbind());
         }
         let combined = phrases.join("|");
         let pattern_obj = PyString::new(py, &combined);
-        let regex = Regex::build(&pattern_obj, flags)?;
+        // The compound pattern reports positions in itself. Each warning
+        // names the entry that holds the modifier and the position in
+        // that entry as written, like `compile_set`.
+        let (regex, possessive) = Regex::build_unwarned(&pattern_obj, flags)?;
+        for (pos, operator) in possessive {
+            let index = entry_starts.partition_point(|&at| at <= pos) - 1;
+            let in_entry = vec![(pos - entry_starts[index], operator)];
+            warn_possessive(py, &in_entry, Some(index))?;
+        }
         Ok(Scanner {
             scanner: Py::new(py, regex)?,
             actions,
