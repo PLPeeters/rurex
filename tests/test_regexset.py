@@ -75,3 +75,31 @@ def test_non_utf8_bytes_pattern():
     # \xNN escapes produce raw-byte matching under the ASCII default.
     assert rurex.compile_set([rb"a\xffb"]).is_match(b"a\xffb") is True
     assert rurex.compile_set([rb"\xff"]).is_match(b"\xff") is True
+
+
+# Twenty patterns that compile alone but exceed the engine's size limit
+# together.
+TOO_BIG_TOGETHER = [("abcdefghij" * 5000) + str(i) for i in range(20)]
+
+
+@pytest.mark.parametrize("make", [list, tuple, iter])
+@pytest.mark.parametrize("as_bytes", [False, True])
+def test_set_level_error_names_no_pattern(make, as_bytes):
+    # The engine rejects the set as a whole, so no single pattern is at
+    # fault: `pattern` is None, as `re.error.pattern` is text or None and
+    # never the container, and there is no position.
+    patterns = [p.encode() if as_bytes else p for p in TOO_BIG_TOGETHER]
+    with pytest.raises(rurex.PatternError) as raised:
+        rurex.compile_set(make(patterns))
+    assert str(raised.value) == "Compiled regex exceeds size limit of 10485760 bytes."
+    assert raised.value.msg == str(raised.value)
+    assert raised.value.pattern is None
+    assert (raised.value.pos, raised.value.lineno, raised.value.colno) == (None, None, None)
+
+
+@pytest.mark.parametrize("make", [list, tuple, iter])
+def test_pattern_level_error_still_names_its_pattern(make):
+    with pytest.raises(rurex.PatternError) as raised:
+        rurex.compile_set(make(["a", "(", "b"]))
+    assert raised.value.pattern == "("
+    assert raised.value.pos == 0
