@@ -185,6 +185,10 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   openers the way `re` does, so a modifier separated from its quantifier
   by verbose space is a second repeat; a set reports its earliest invalid
   pattern; the divergences that remain are listed.
+- [adr/0041-possessive-quantifier-warning.md](adr/0041-possessive-quantifier-warning.md) —
+  a possessive quantifier still compiles as nested repetition but emits
+  `rurex.PossessiveQuantifierWarning` for each modifier once the pattern
+  has compiled, in `compile` and in `compile_set`.
 
 Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

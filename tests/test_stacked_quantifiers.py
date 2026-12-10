@@ -13,6 +13,10 @@ import rurex
 # `multiple repeat`, so a comparison with `re` has no answer to compare.
 POSSESSIVE_IN_RE = sys.version_info >= (3, 11)
 
+# Some patterns here are possessive; `test_possessive_warning.py` tests the
+# warning, so these tests do not fail under an error filter.
+pytestmark = pytest.mark.filterwarnings("ignore::rurex.PossessiveQuantifierWarning")
+
 
 @pytest.mark.parametrize(
     ("pattern", "flags", "position"),
