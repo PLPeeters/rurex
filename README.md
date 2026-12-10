@@ -40,8 +40,11 @@ import rurex as re        # that's it
 **Divergences that compile anyway** (rare, but know them):
 
 - Possessive quantifiers (`a*+`) compile as nested repetition with
-  different semantics — grep your codebase for `*+`, `++`, `?+`
-  before swapping in rurex
+  different semantics. Each one, in `compile`, in `compile_set` and in
+  a `Scanner` lexicon, emits a `rurex.PossessiveQuantifierWarning`;
+  turn it into an error with
+  `warnings.simplefilter("error", rurex.PossessiveQuantifierWarning)`
+  to find them before swapping in rurex
 - `$` does not match before a trailing newline (use `\n?$` to
   emulate `re`)
 - Capture groups in unbounded loops report the last non-empty

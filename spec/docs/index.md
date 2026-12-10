@@ -178,6 +178,17 @@ Catalog of the documents under `spec/docs/`. Recommended reading order:
   classes, `\S` `\W` `\D`, `.` and non-ASCII members into Unicode
   islands with ASCII-only folding, so they compile and match like `re`;
   the validator no longer reports invalid UTF-8.
+- [adr/0040-stacked-quantifier-scan.md](adr/0040-stacked-quantifier-scan.md) —
+  the `multiple repeat` scan of `compile` and `compile_set` reads the
+  `VERBOSE` flag and scoped `(?x:` groups, braced escapes, counted
+  quantifiers (`{,3}`, and a `{` without its `}` as text) and group
+  openers the way `re` does, so a modifier separated from its quantifier
+  by verbose space is a second repeat; a set reports its earliest invalid
+  pattern; the divergences that remain are listed.
+- [adr/0041-possessive-quantifier-warning.md](adr/0041-possessive-quantifier-warning.md) —
+  a possessive quantifier still compiles as nested repetition but emits
+  `rurex.PossessiveQuantifierWarning` for each modifier once the pattern
+  has compiled, in `compile`, `compile_set` and `Scanner`.
 
 Workflow files (report/ADR lifecycle, session workflow) live in
 `spec/skills/`.

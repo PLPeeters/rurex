@@ -18,6 +18,8 @@ implementation is written against.
   pass through), mirroring `re.escape` for both types.
 - `rurex.error` — exception raised for pattern errors; subclasses
   `Exception`, exactly like `re.error`.
+- `rurex.PossessiveQuantifierWarning` — `UserWarning` subclass emitted
+  when a pattern uses a possessive quantifier (ADR-0041).
 
 Flags are a `RegexFlag` `IntFlag` mirroring `re`'s (Python 3.11+):
 same members and values, short names (`I`, `M`, `S`, `U`, `X`, `A`,
@@ -265,7 +267,10 @@ membership only (ADR-0004):
 No offsets, captures, or `pos`/`endpos` in v0. Text arguments follow
 the same mode-mismatch `TypeError`s as `Pattern`, and a bad pattern
 raises `rurex.error` with the full attribute set — `pattern` and
-`pos` refer to the individual failing pattern.
+`pos` refer to the first invalid pattern in list order. A set-level
+error, such as the engine's size limit for the patterns together, names
+no single pattern, so `pattern` and `pos` are `None`. A stacked
+quantifier in any pattern is `multiple repeat`, as in `compile`.
 
 ## Match objects
 
@@ -397,12 +402,37 @@ the Rust extension and never leaks (the rure-python lesson).
 - Under `VERBOSE`, the engine ignores Unicode whitespace (e.g.
   `\x85`, `\xa0`); `re` ignores ASCII whitespace only.
 - Stacked quantifiers (`a**`, `a*{1,2}`) are rejected as
-  `multiple repeat`, like `re`. The one divergence: `a*+` is
-  possessive in `re` (3.11+) but compiles here as nested repetition
-  — possessive semantics are unsupported (ADR-0002).
-- Global inline flags must lead the pattern (`a(?i)b` raises
-  `global flags not at the start of the expression`, like
-  Python 3.11+); scoped groups (`(?i:...)`) are legal anywhere.
+  `multiple repeat`, like `re`, in `compile`, the module functions and
+  each pattern of `compile_set`. A `{` is a counted quantifier only as
+  `re` reads one, up to its `}` (`{,3}` included); `a{2,3*` has none. The
+  engine still reads some lone braces differently (`a{,3}` is rejected
+  here), so those get the engine's error. The one divergence in
+  stacking: `a*+` is possessive in `re` (3.11+) but compiles here as
+  nested repetition — possessive semantics are unsupported. Each possessive
+  modifier (`*+`, `++`, `?+`, `{m,n}+`) emits one
+  `rurex.PossessiveQuantifierWarning` at compile time, naming the
+  operator, its position and the nested repetition (ADR-0041). That
+  holds for every pattern of `compile_set` too, with the position in
+  that pattern and the pattern's index in the list ("at position 1 of
+  the pattern at index 3"). A `Scanner` lexicon warns the same way, with
+  the position in the entry as written and the entry's index in the
+  lexicon, not the position in the compound pattern. The warning
+  reports the caller's file and line, also for the module functions,
+  `compile_set` and `Scanner`; a pattern
+  served from the module cache does not warn again. Filter it with
+  `warnings` like any other, for example
+  `warnings.simplefilter("error", rurex.PossessiveQuantifierWarning)`;
+  `python -W error::rurex.PossessiveQuantifierWarning` works only when
+  `rurex` is importable at interpreter start (Python ignores the option
+  otherwise). The scan reads the `VERBOSE` flag and scoped
+  `(?x:`/`(?-x:` groups as `re` does (ADR-0040): the modifier must
+  directly follow its quantifier, so under `VERBOSE`, `a* +` and `a* ?`
+  are a second repeat and raise `multiple repeat`, as in `re`, while
+  `a *+` warns.
+- Global inline flags must lead the pattern (`a(?i)b` and `((?i)a)`
+  raise `global flags not at the start of the expression`, like
+  Python 3.11+, also under `VERBOSE` with space after the `(`); scoped
+  groups (`(?i:...)`) are legal anywhere.
 - **Lone surrogates in a `str` haystack are matched, like `re`.** The
   engine works on UTF-8, which cannot encode U+D800..U+DFFF, so each
   lone surrogate is mapped to a private-use stand-in (U+F0000 plus the
