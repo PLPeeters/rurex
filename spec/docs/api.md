@@ -265,7 +265,8 @@ membership only (ADR-0004):
 No offsets, captures, or `pos`/`endpos` in v0. Text arguments follow
 the same mode-mismatch `TypeError`s as `Pattern`, and a bad pattern
 raises `rurex.error` with the full attribute set — `pattern` and
-`pos` refer to the individual failing pattern.
+`pos` refer to the first invalid pattern in list order. A stacked
+quantifier in any pattern is `multiple repeat`, as in `compile`.
 
 ## Match objects
 
@@ -397,14 +398,13 @@ the Rust extension and never leaks (the rure-python lesson).
 - Under `VERBOSE`, the engine ignores Unicode whitespace (e.g.
   `\x85`, `\xa0`); `re` ignores ASCII whitespace only.
 - Stacked quantifiers (`a**`, `a*{1,2}`) are rejected as
-  `multiple repeat`, like `re`, in `compile` and the module functions;
-  `compile_set` does not check for them yet. The scan reads the
-  `VERBOSE` flag and scoped `(?x:`/`(?-x:` groups as `re` does: a `+` or
-  `?` modifier must directly follow its quantifier, so under `VERBOSE`
-  `a* +` and `a* ?` are a second repeat and raise `multiple repeat`
-  (ADR-0040). The one divergence: `a*+` is possessive in `re` (3.11+) but
-  compiles here as nested repetition — possessive semantics are
-  unsupported (ADR-0002).
+  `multiple repeat`, like `re`, in `compile`, the module functions and
+  each pattern of `compile_set`. The scan reads the `VERBOSE` flag and
+  scoped `(?x:`/`(?-x:` groups as `re` does: a `+` or `?` modifier must
+  directly follow its quantifier, so under `VERBOSE` `a* +` and `a* ?` are
+  a second repeat and raise `multiple repeat` (ADR-0040). The one
+  divergence: `a*+` is possessive in `re` (3.11+) but compiles here as
+  nested repetition — possessive semantics are unsupported (ADR-0002).
 - Global inline flags must lead the pattern (`a(?i)b` raises
   `global flags not at the start of the expression`, like
   Python 3.11+); scoped groups (`(?i:...)`) are legal anywhere.

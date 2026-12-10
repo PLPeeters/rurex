@@ -1085,6 +1085,29 @@ fn names_of<'a, I: Iterator<Item = Option<&'a str>>>(it: I) -> Option<Arc<Vec<Op
     names.iter().any(Option::is_some).then(|| Arc::new(names))
 }
 
+/// Run the stacked-quantifier scan over `text`, the text the scan reads.
+/// A stacked quantifier is `multiple repeat`, at its offset in `text`.
+pub(crate) fn scan_repeats(
+    py: Python<'_>,
+    pattern: &Bound<'_, PyAny>,
+    text: &str,
+    verbose: bool,
+) -> PyResult<()> {
+    let Some(at) = flags::multiple_repeat(text, verbose) else {
+        return Ok(());
+    };
+    let pos = error::byte_offset_to_char(text, at);
+    let (l, c) = error::line_col_text(text, pos);
+    Err(error::make_error(
+        py,
+        "multiple repeat",
+        pattern,
+        Some(pos),
+        Some(l),
+        Some(c),
+    )?)
+}
+
 impl Regex {
     /// Shared compile path for the constructor and `rurex.compile`.
     pub(crate) fn build(pattern: &Bound<'_, PyAny>, flags: u32) -> PyResult<Self> {
@@ -1135,20 +1158,12 @@ impl Regex {
                     Some(c),
                 )?);
             }
-            if let Some(at) =
-                flags::multiple_repeat(&rewritten, (flags | extra) & flags::VERBOSE != 0)
-            {
-                let pos = error::byte_offset_to_char(&rewritten, at);
-                let (l, c) = error::line_col_text(&rewritten, pos);
-                return Err(error::make_error(
-                    py,
-                    "multiple repeat",
-                    pattern,
-                    Some(pos),
-                    Some(l),
-                    Some(c),
-                )?);
-            }
+            scan_repeats(
+                py,
+                pattern,
+                &rewritten,
+                (flags | extra) & flags::VERBOSE != 0,
+            )?;
             // Conditionals are unsupported, so a valid one still fails —
             // but an *invalid* one must fail with CPython's message and
             // position rather than the engine's "unknown extension ?(".

@@ -135,5 +135,6 @@ commit (`probe1.py` in the session scratch directory, not committed). Counts:
 
 - [open] `engine_text` and `multiple_repeat` share `open_group`, so a
   change to the flag letters it reads moves both.
-- [open] `compile_set` does not run the scan: `compile_set(["a**"])`
-  compiles, unlike `compile`.
+- [acted] `compile_set` does not run the scan: `compile_set(["a**"])`
+  compiles, unlike `compile`. `compile_set` runs it as of the next
+  commit (ADR-0040 amendment 2026-12-10).

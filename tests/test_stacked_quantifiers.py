@@ -1,12 +1,17 @@
 """The stacked-quantifier scan reads a pattern the way `re` does
 (ADR-0040): `VERBOSE` space, braced escapes, counted quantifiers and
-flag groups."""
+flag groups. `compile_set` runs the same scan on each pattern."""
 
 import re as stdre
+import sys
 
 import pytest
 
 import rurex
+
+# `re` reads `*+` as possessive from Python 3.11; before that it is
+# `multiple repeat`, so a comparison with `re` has no answer to compare.
+POSSESSIVE_IN_RE = sys.version_info >= (3, 11)
 
 
 @pytest.mark.parametrize(
@@ -119,3 +124,104 @@ def test_repeat_after_a_self_closed_flag_group_is_nothing_to_repeat(pattern):
     with pytest.raises(rurex.PatternError) as single:
         rurex.compile(pattern)
     assert single.value.msg == "nothing to repeat"
+
+
+@pytest.mark.parametrize(
+    ("patterns", "flags"),
+    [
+        (["b", "a**"], 0),
+        (["a*{1,2}"], 0),
+        ([b"a**"], 0),
+        (["a* *"], rurex.VERBOSE),
+        (["(?x:a* +)"], 0),
+        (["(?:a|b)*{2}"], 0),
+    ],
+)
+def test_compile_set_rejects_stacked_quantifiers_like_compile(patterns, flags):
+    with pytest.raises(rurex.PatternError) as raised:
+        rurex.compile_set(patterns, flags)
+    with pytest.raises(rurex.PatternError) as single:
+        rurex.compile(patterns[-1], flags)
+    assert str(raised.value).startswith("multiple repeat")
+    assert str(raised.value) == str(single.value)
+
+
+def test_compile_set_verbose_follows_the_flag_and_scoped_groups():
+    rurex.compile_set(["a *+"], rurex.VERBOSE)
+    rurex.compile_set(["(?x:a *+)"])
+    rurex.compile_set(["(?x)(?-x:a* *)"])
+
+
+@pytest.mark.parametrize(
+    ("pattern", "outcome"),
+    [
+        ("(?x)a *+", "compiles possessive"),
+        ("(?x)a # *+ note\n b", "compiles"),
+        ("(?x)a* *", "multiple repeat"),
+    ],
+)
+def test_compile_set_leading_inline_verbose_is_read_like_re(pattern, outcome):
+    # A leading `(?x)` turns verbose mode on for the scan: it skips the
+    # space and the comment, and reads `* *` as a second repeat.
+    if outcome == "multiple repeat":
+        with pytest.raises(rurex.PatternError) as ours:
+            rurex.compile_set([pattern])
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pattern)
+        assert str(ours.value) == str(theirs.value)
+        return
+    rurex.compile_set([pattern])
+    if outcome == "compiles" or POSSESSIVE_IN_RE:
+        stdre.compile(pattern)
+
+
+def test_compile_set_multiple_repeat_error_names_the_stacked_pattern():
+    with pytest.raises(rurex.PatternError) as raised:
+        rurex.compile_set(["a", "b**", "c"])
+    assert raised.value.msg == "multiple repeat"
+    assert raised.value.pattern == "b**"
+    assert raised.value.pos == 2
+    with pytest.raises(rurex.PatternError) as raised:
+        rurex.compile_set([b"a", b"b**"])
+    assert raised.value.pattern == b"b**"
+
+
+def test_compile_set_error_position_is_in_the_pattern_as_written():
+    # A set does not strip `(?i)`, so the position is in the text given, as
+    # `re` reports it. `compile` reports a position in the stripped text.
+    with pytest.raises(rurex.PatternError) as ours:
+        rurex.compile_set(["(?i)a**"])
+    with pytest.raises(stdre.error) as theirs:
+        stdre.compile("(?i)a**")
+    assert ours.value.pos == theirs.value.pos == 6
+
+
+@pytest.mark.parametrize(
+    ("patterns", "pattern", "message"),
+    [
+        (["(", "a**"], "(", "missing ), unterminated subpattern"),
+        (["a**", "("], "a**", "multiple repeat"),
+        (["ok", "(?>b)", "a**"], "(?>b)", "unknown extension ?>"),
+        (["a", "b**", "(c", "d**"], "b**", "multiple repeat"),
+        ([b"(", b"a**"], b"(", "missing ), unterminated subpattern"),
+    ],
+)
+def test_compile_set_reports_the_earliest_invalid_pattern(patterns, pattern, message):
+    # The engine and the scan each reject some patterns; the error is the
+    # one of the first invalid pattern whichever of them finds it.
+    with pytest.raises(rurex.PatternError) as raised:
+        rurex.compile_set(patterns)
+    assert raised.value.msg == message
+    assert raised.value.pattern == pattern
+
+
+@pytest.mark.parametrize("pattern", ["(?i)**", "(?x)**", "(?u)**"])
+def test_compile_set_repeat_after_a_self_closed_flag_group_is_nothing_to_repeat(pattern):
+    # The set explains the error from the text as written, so its position
+    # is `re`'s.
+    with pytest.raises(stdre.error) as theirs:
+        stdre.compile(pattern)
+    with pytest.raises(rurex.PatternError) as in_set:
+        rurex.compile_set([pattern])
+    assert in_set.value.msg == "nothing to repeat"
+    assert str(in_set.value) == str(theirs.value)
