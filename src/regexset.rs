@@ -7,7 +7,7 @@ use pyo3::types::{PyAny, PyBytes, PyList, PyString};
 use crate::engine_cache::Engine;
 use crate::error;
 use crate::flags;
-use crate::regex::{Hay, extract_hay, maybe_detach, validate_pattern};
+use crate::regex::{Hay, extract_hay, maybe_detach, scan_repeats, validate_pattern};
 
 enum SetInner {
     Text(Box<regex::RegexSet>),
@@ -87,6 +87,20 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
 
     let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
 
+    // The same scan as `Regex::build` runs: a stacked quantifier is
+    // `multiple repeat`. A set does not rewrite leading inline flags, so
+    // the scan reads each pattern as written and its positions need no
+    // mapping. The error is held back with its pattern's index, because an
+    // earlier pattern that the engine rejects is the first invalid one
+    // (`rejected`).
+    let mut stacked: Option<(usize, PyErr)> = None;
+    for (n, (item, text)) in items.iter().zip(&texts).enumerate() {
+        if let Err(e) = scan_repeats(py, item, text, flags & flags::VERBOSE != 0) {
+            stacked = Some((n, e));
+            break;
+        }
+    }
+
     // The engine sees the patterns as `str` patterns are rewritten for it
     // (ADR-0038, ADR-0039). A rejected set is explained from the text as
     // written, which keeps positions (`rejected`).
@@ -105,15 +119,21 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
         .zip(&rewritten)
         .map(|(text, engine)| engine.as_deref().unwrap_or(text))
         .collect();
-    // The error for a set the engine rejected. The first pattern that the
-    // engine cannot compile on its own for a reason other than size gets
-    // the positional error `re` would give it, from its text as written
-    // (`validate_pattern`); a pattern that is too big alone is passed
-    // over, so a later syntax error is not hidden behind it. Otherwise,
-    // when every failure is size, or each pattern compiles alone, the
-    // error carries the engine's message.
+    // The error for a set the engine rejected. The first pattern that is
+    // invalid for a reason other than size gets the error `re` would give
+    // it: a stacked quantifier its `multiple repeat`, and a pattern the
+    // engine cannot compile on its own the positional error from its text
+    // as written (`validate_pattern`). A pattern that is too big alone is
+    // passed over, so a later syntax error is not hidden behind it.
+    // Otherwise, when every failure is size, or each pattern compiles
+    // alone, the error carries the engine's message.
     let rejected = |why: &regex::Error| -> PyResult<PyErr> {
-        for ((item, text), engine_text) in items.iter().zip(&texts).zip(&refs) {
+        for (n, ((item, text), engine_text)) in items.iter().zip(&texts).zip(&refs).enumerate() {
+            if let Some((at, e)) = &stacked
+                && *at == n
+            {
+                return Ok(e.clone_ref(py));
+            }
             if let Err(e) = Engine::new(engine_text, &cfg, bytes_mode) {
                 if !e.size_limit {
                     validate_pattern(py, item, text, &cfg, bytes_mode)?;
@@ -154,6 +174,11 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
         };
         SetInner::Text(Box::new(set))
     };
+    // The engine accepted every pattern, so the stacked quantifier, which
+    // it reads as nested repetition, is the first invalid one.
+    if let Some((_, e)) = stacked {
+        return Err(e);
+    }
     let stand_in = !bytes_mode
         && texts
             .iter()

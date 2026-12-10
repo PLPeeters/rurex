@@ -236,5 +236,6 @@ passed with 10 skipped on 3.10; 53 of its 87 fail on base.
   `multiple repeat`, `re` says `nothing to repeat`. The engine has no
   comment groups and rurex rejects them (`missing ), unterminated
   comment`), so no accepted pattern is affected.
-- [open] `compile_set` does not run the scan: `compile_set(["a**"])`
-  compiles, unlike `compile`.
+- [acted] `compile_set` does not run the scan: `compile_set(["a**"])`
+  compiles, unlike `compile`. `compile_set` runs it as of the next
+  commit (ADR-0040 amendment 2026-12-10).
