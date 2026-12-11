@@ -47,6 +47,18 @@ Resolution: ADR-0043; the path runs `PyUnicode_ReadChar` over the call's window.
   times the `counters` build (`_layout_off` exists only there); it takes the
   core lock with no cores named and clears the last cold read before each
   timer.
+- `utf8_by_code_point` returns the exception when `PyUnicode_GetLength`
+  fails (it readies a legacy string, which can fail), instead of casting
+  `-1` to a length. The `(Py_UCS4)-1` check on each read only honours the C
+  contract.
+- `tests/test_legacy_str.py` (CPython 3.10 and 3.11 only) builds a legacy
+  not-ready `str` with `PyUnicode_FromUnicode(NULL, n)` and checks the
+  `Stored::Unknown` path: parity with `re` including a lone surrogate, a
+  `transcoded` count that shows the prefilter did not run, and the
+  `ValueError` of a string that cannot be readied. Run on 3.10.19 and
+  3.11.15 against a `counters` build.
+- `tests/test_no_layout.py` imports the surrogate tests by name instead of
+  `import *`; the collected set is unchanged (4574 tests before and after).
 - ADR-0043 records the decision and the measured speed of the path (3.0 to
   4.2 ms per 1M characters, 2.3 to 3.3 times slower than the layout
   path); `api.md` no longer qualifies the subclass and lone-surrogate
@@ -71,7 +83,9 @@ Resolution: ADR-0043; the path runs `PyUnicode_ReadChar` over the call's window.
   (it exits through `pick_physical_cpus`, so the script names its lock's
   cores itself) and ran the script on the counters build.
 - `spec/docs/testing.md:48` — the `_layout_off` hook — read
-  `src/utf8.rs:test_hook` and `tests/conftest.py:layout_off`.
+  `src/utf8.rs:test_hook` and `tests/conftest.py:layout_off`; the added
+  sentence on `tests/test_legacy_str.py` — ran it on 3.10.19 and 3.11.15
+  (8 tests pass on each) and it skips on 3.15.
 - `spec/docs/index.md:196` — entry for ADR-0043 — `make docs-check`.
 - `spec/docs/adr/0043-str-without-layout-reads-code-points.md` — decisions
   1 to 3 against the code: decision 1, `utf8_by_code_point` and its two
@@ -100,6 +114,6 @@ Resolution: ADR-0043; the path runs `PyUnicode_ReadChar` over the call's window.
 - [acted] Rebuild `docs/ucs-slides.pdf` from the edited `docs/ucs-slides.typ`
   (`make docs-pdf`, Typst 0.15.1 with Lato). Slides 8 and 9 show the new
   text; the emoji on slide 2 renders slightly differently on this machine.
-- [open] The layout-off tests were not run on a free-threaded interpreter
-  (no pytest installed there); the `_layout_off` hook is thread-safe by
-  construction (an atomic flag) but unproven on that build.
+- [acted] The layout-off tests were not run on a free-threaded interpreter
+  (no pytest installed there); CI 3.14t and 3.15t run `tests/` with
+  `counters` (`ci.yml`), and both passed on PR 77.

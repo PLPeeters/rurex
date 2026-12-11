@@ -52,6 +52,9 @@ without it is tested on an interpreter where detection succeeds. The
 skip and `RUREX_REQUIRE_COUNTERS` rules above apply to it.
 `tests/test_no_layout.py` runs the differential surrogate and `str`
 subclass tests again under it.
+`tests/test_legacy_str.py` covers the one such path that needs no hook, a
+legacy `str` that was never readied (`Stored::Unknown`); it exists only on
+CPython 3.10 and 3.11, so the test skips elsewhere.
 
 ## Final checks (per session, before committing)
 

@@ -942,15 +942,27 @@ fn utf8_by_code_point<'py>(
     stand_in: bool,
     window: Option<Window>,
 ) -> PyResult<Utf8Buf<'py>> {
-    // SAFETY: `bound` is a held `str`, so its length is read without error.
-    let len = unsafe { ffi::PyUnicode_GetLength(bound.as_ptr()) } as usize;
+    // SAFETY: `bound` is a held `str`. `PyUnicode_GetLength` readies a
+    // legacy string, which can fail (MemoryError, or ValueError for a
+    // wchar above U+10FFFF); it then returns -1 with the error set.
+    let len = unsafe { ffi::PyUnicode_GetLength(bound.as_ptr()) };
+    if len < 0 {
+        return Err(PyErr::fetch(bound.py()));
+    }
+    let len = len as usize;
     let (lo, hi) = window.map_or((0, len), |w| w.units(len));
-    let code_points: Vec<u32> = (lo..hi)
+    let code_points = (lo..hi)
         .map(|i| {
-            // SAFETY: `i < len`, so the read cannot fail.
-            unsafe { ffi::PyUnicode_ReadChar(bound.as_ptr(), i as ffi::Py_ssize_t) }
+            // SAFETY: `i < len`, and the string is ready after
+            // `PyUnicode_GetLength` succeeded, so the read cannot fail.
+            // The check only honours the C contract: `(Py_UCS4)-1` with
+            // an error set, and no code point is `u32::MAX`.
+            match unsafe { ffi::PyUnicode_ReadChar(bound.as_ptr(), i as ffi::Py_ssize_t) } {
+                u32::MAX => Err(PyErr::fetch(bound.py())),
+                code_point => Ok(code_point),
+            }
         })
-        .collect();
+        .collect::<PyResult<Vec<u32>>>()?;
     let mut scratch = transcode_maybe_detached(
         bound.py(),
         Kind::Ucs4,

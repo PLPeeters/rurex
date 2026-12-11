@@ -27,6 +27,10 @@ because every CI interpreter validates.
    are therefore those of the layout path, by construction, and the
    result carries the window's `base`. `utf8_of_filtered` calls it where
    it called `to_cow`, for both `layout() == None` and `Stored::Unknown`.
+   Readying a legacy string can fail, and `PyUnicode_GetLength`, which
+   readies it, then returns `-1` with an exception set; the path returns
+   that exception instead of reading on. The string is ready after that,
+   so the `(Py_UCS4)-1` check on each read only honours the C contract.
    The transcode keeps the GIL rule of ADR-0014 (a window of at least
    32 KB of source, counted at four bytes a unit, detaches).
 2. **It is slow and that is accepted.** One C call per character and a
@@ -61,6 +65,15 @@ because every CI interpreter validates.
    takes effect: a cold non-ASCII `str` without the prefilter's required
    byte is transcoded (`transcoded > 0`) with the hook on, and answered by
    the prefilter (`transcoded == 0`) with it off.
+   `Stored::Unknown` needs no hook, but a legacy string exists only before
+   CPython 3.12, so `tests/test_legacy_str.py` runs on 3.10 and 3.11 and
+   skips elsewhere. It builds the string with
+   `PyUnicode_FromUnicode(NULL, n)` and compares its answers with `re`,
+   including a lone surrogate; a `transcoded` count shows the prefilter
+   did not apply; and a wide character above U+10FFFF, which makes
+   readying fail with `ValueError`, shows the error is raised as `re`
+   raises it. Any call that needs the length readies the string first,
+   so each use gets a fresh one.
 
 This revises ADR-0012 (the `to_cow` fallback), ADR-0032 (decisions 2 and
 3 and the consequence that every `str` uses CPython's encoder), ADR-0034

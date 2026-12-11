@@ -21,7 +21,28 @@ import rurex
 # The differential tests, re-collected here so they run with the layout off.
 # Tests that read work counters or the UTF-8 cache describe the layout path
 # and are not imported.
-from test_sub_surrogates import *  # noqa: F403
+from test_sub_surrogates import (  # noqa: F401
+    test_adjacent_surrogates_are_not_merged,
+    test_adjacent_surrogates_in_group_copies,
+    test_callable_adjacent_surrogates,
+    test_callable_non_str_result_raises_type_error,
+    test_callable_result_with_surrogate_or_stand_in,
+    test_finditer_and_scanner_keep_adjacent_surrogates,
+    test_findall_keeps_adjacent_surrogates,
+    test_group_copy_keeps_char_outside_the_block_in_mapped_haystack,
+    test_group_copy_of_a_surrogate,
+    test_large_haystack,
+    test_large_haystack_callable,
+    test_lone_surrogate_in_replacement,
+    test_lone_surrogate_in_replacement_with_group_reference,
+    test_match_accessors_keep_adjacent_surrogates,
+    test_real_stand_in_char_in_unmapped_haystack_is_kept,
+    test_split_keeps_adjacent_surrogates,
+    test_stand_in_in_replacement_is_kept,
+    test_stand_in_replacement_next_to_group_copy,
+    test_template_error_position_counts_surrogates_as_characters,
+    test_unmapped_haystack_is_unchanged,
+)
 from test_surrogate_stand_in_collision import (  # noqa: F401
     test_block_character_alone_matches_like_re,
     test_block_character_then_many_chunks_then_surrogate_raises,
@@ -31,7 +52,16 @@ from test_surrogate_stand_in_collision import (  # noqa: F401
     test_surrogate_alone_still_maps,
     test_surrogate_and_block_character_raise,
 )
-from test_surrogates import *  # noqa: F403
+from test_surrogates import (  # noqa: F401
+    test_findall_and_search_parity,
+    test_iteration_parity,
+    test_pattern_side_surrogates_still_rejected,
+    test_prefilter_skip_stays_no_match,
+    test_scanner_parity,
+    test_split_sub_parity,
+    test_stand_in_block_collision_raises,
+    test_stand_in_property_patterns_keep_raising,
+)
 from test_str_subclass import (  # noqa: F401
     TestEveryMethodMatchesRe,
     test_a_stand_in_collision_in_a_reused_subclass_keeps_raising,
