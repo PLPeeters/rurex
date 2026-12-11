@@ -84,8 +84,7 @@ Resolution: ADR-0043; the path runs `PyUnicode_ReadChar` over the call's window.
   detection sends every `str` to `to_cow` at 0.45 GB/s; now
   `PyUnicode_ReadChar`, 0.6 to 1.0 GB/s on uniform 1M-character strings
   (`benchmarks/no_layout_speed.py`), with a note that the row is not the
-  Telegram corpus. The compiled `docs/ucs-slides.pdf` is not rebuilt:
-  `typst` is not installed here.
+  Telegram corpus. `docs/ucs-slides.pdf` is rebuilt with `make docs-pdf`.
 - ADR-0012, 0028, 0032 and 0034 `Status:` lines — annotated with ADR-0043,
   checked by `tools/check_docs.py`.
 
@@ -98,9 +97,9 @@ Resolution: ADR-0043; the path runs `PyUnicode_ReadChar` over the call's window.
 
 ### Future-task notes
 
-- [open] Rebuild `docs/ucs-slides.pdf` from the edited `docs/ucs-slides.typ`
-  (`make docs-pdf`). `typst` is not installed here, so the committed PDF
-  still shows the old `to_cow` row and the old figures.
+- [acted] Rebuild `docs/ucs-slides.pdf` from the edited `docs/ucs-slides.typ`
+  (`make docs-pdf`, Typst 0.15.1 with Lato). Slides 8 and 9 show the new
+  text; the emoji on slide 2 renders slightly differently on this machine.
 - [open] The layout-off tests were not run on a free-threaded interpreter
   (no pytest installed there); the `_layout_off` hook is thread-safe by
   construction (an atomic flag) but unproven on that build.
