@@ -23,7 +23,7 @@
 - [x] AC3: The decision (keep the GIL for each step, or scan ahead in batches with the GIL released) is recorded in an ADR, with measurements for one thread and for several threads, on GIL and free-threaded builds.
 - [x] AC4: If a scan-ahead change lands, the results of `finditer` and `scanner` stay identical to `re` (lazy semantics, `pos`/`endpos`, mutation of the snapshot), and the `detached` counter shows one release for each batch, not for each match.
 
-Resolution: AC1 and AC2 as written. AC3: ADR-0044 records the decision (scan ahead, with the measurements for 1, 4 and 8 threads on GIL and free-threaded builds). AC4: the owner extended the scope to the scanner's `search`; `match` drops the buffer.
+Resolution: AC1 and AC2 as written. AC3: the decision is recorded in `spec/docs/architecture.md` and `spec/docs/api.md`, with the measurements for 1, 4 and 8 threads on GIL and free-threaded builds in this report. AC4: the owner extended the scope to the scanner's `search`; `match` drops the buffer.
 
 ### Done
 
@@ -73,22 +73,25 @@ Resolution: AC1 and AC2 as written. AC3: ADR-0044 records the decision (scan ahe
   each of ten pulls (`[1, 2, 0, 4, 0, 0, 0, 8, 0, 0]`) and that `match` after buffered
   searches discards them. Written first: the counter tests failed on the
   old code, the differential tests passed on both.
-- ADR-0044 records the decision, the ahocorasick-rs note, the
-  alternatives and the measurements.
+- The decision and its rules are recorded in `spec/docs/architecture.md`
+  and `spec/docs/api.md`; this report records the ahocorasick-rs note,
+  the alternatives and the measurements.
 
 ### Evidence
 
 ahocorasick-rs (checked 2026-12-10): `main` has no iterator; the batching
 is the open PR 186 (`ITER_BATCH_SIZE = 128`, `LOOKAHEAD_BYTES = 4 KiB`,
 one `py.detach` per refill, mutable buffers searched per match with the
-GIL held); issue 163 asks for an iterator. Details and links are in
-ADR-0044.
+GIL held); issue 163 asks for an iterator. Details:
+<https://github.com/G-Research/ahocorasick_rs/issues/163> and
+<https://github.com/G-Research/ahocorasick_rs/pull/186> (head
+`d4dcb089`).
 
 Measured on an M2 Pro with release builds, Python 3.14.7 (GIL) and 3.14.2
-(free-threaded), median of 7, base commit -> this change (the full tables
-are in ADR-0044; they come from a local script, and `benchmarks/synthetic.py`
-carries the same loops as the forms `finditer-words`, `finditer-markers`,
-`finditer-first` and `scanner-words`, on its own documents):
+(free-threaded), median of 7, base commit -> this change (the table comes
+from a local script, and `benchmarks/synthetic.py` carries the same loops
+as the forms `finditer-words`, `finditer-markers`, `finditer-first` and
+`scanner-words`, on its own documents):
 
 | workload (GIL 3.14.7) | 1 thread, ms | 4 threads, ms | 4-thread speedup |
 |---|---:|---:|---:|
@@ -106,8 +109,8 @@ Single-thread cost is up to 12% (dense `str` 7.8 -> 8.7 ms), about 75 ns
 more per `next(finditer)`, and the free-threaded 1-thread column shows the
 same cost (dense `bytes` 9.0 -> 9.9, dense `str` 8.3 -> 9.1, short 8.0 ->
 8.9, about +10%). Before the lock it was up to 8% and 27 ns, so the lock is
-most of the growth. A follow-up (2026-12-15, ADR-0044 "Amendment: the cost
-of a pull") moved the offset conversion into the refill and replaced the
+most of the growth. A follow-up (2026-12-15, "Amendment: the cost of a
+pull") moved the offset conversion into the refill and replaced the
 `VecDeque` and `first` slot with a `Vec` read by index: instructions
 retired on dense `str` went from +8.5% over the base to -0.1%, short `str`
 from +9.7% to +2.0%, and dense `bytes` stayed at +8.2% (+8.5% before). The
@@ -141,13 +144,13 @@ mismatch on 3.14.7 and on 3.14.2t.
   drops the buffer — `ScanCursor::match_here` calls `Ahead::discard`;
   `test_interleaved_scanner_search_and_match_equal_re` compares 72 runs
   with `re`.
-- `spec/docs/api.md:249` and `:251` — "only `bytes` data lets other threads
+- `spec/docs/api.md:248` and `:253` — "only `bytes` data lets other threads
   run during a long scan" was true of one-shot calls only; `finditer` and
   the scanner scan a snapshot and can release the GIL over any bytes-like
   input. Narrowed to one-shot scans; checked against `extract_snapshot_hay`
   use in `finditer_from` and
   `test_a_long_loop_releases_the_gil_once_per_batch`. The same document
-  (`api.md:271`) now says threads may share one iterator, that the calls run
+  (`api.md:268`) now says threads may share one iterator, that the calls run
   one at a time with a GIL and that a second caller raises `re`'s
   `ValueError` without one: `borrow_scan`, `gil_enabled`;
   `test_threads_sharing_one_iterator_get_each_match_once`; the `re` side
@@ -155,15 +158,15 @@ mismatch on 3.14.7 and on 3.14.2t.
   atomic exchange under `Py_GIL_DISABLED`; neither releases the GIL inside
   the search) and a 4-thread run of `re` on 3.14.7 (waits) and 3.14.2t
   (`ValueError`).
-- `spec/docs/architecture.md:105` — which loops hold the GIL per step —
+- `spec/docs/architecture.md:102` — which loops hold the GIL per step —
   enumerated `per_step` call sites: `split_from`, the general `substitute`
   path, `match_from` and `ScanCursor::match_here`; `finditer` and
   `search` go through `refill`.
-- `spec/docs/architecture.md:119` — the scan-ahead rules (ramp, 64 KiB,
+- `spec/docs/architecture.md:116` — the scan-ahead rules (ramp, 64 KiB,
   gate, buffer dropped by `match`, immutability) — `AHEAD_MAX_MATCHES`,
   `AHEAD_MAX_BYTES`, `Ahead`, `ScanCursor` in `src/regex.rs`;
   `test_a_pull_scans_ahead_by_doubling`.
-- `spec/docs/architecture.md:122` and `:334` — the capture scratch is
+- `spec/docs/architecture.md:195` and `:320` — the capture scratch is
   taken per refill; the buffered matches are already in Python offsets; the
   `extract::<&str>` fetch runs per refill and per scanner `match`, not per
   pull — `ScanCursor::refill`, `ScanCursor::match_here` and
@@ -171,21 +174,13 @@ mismatch on 3.14.7 and on 3.14.2t.
   "extract::<&str>|yield_match|per match" spec/docs/architecture.md`.
 - `spec/docs/testing.md:34` — cost guards list — read
   `tests/test_scan_ahead.py`.
-- `spec/docs/index.md:200` — entry for ADR-0044 — `make docs-check`.
-- `spec/docs/adr/0044-scan-ahead-in-finditer.md`, amendment — "converts
-  in the refill", "a `Vec` of (byte end, `Spans`) read by index", "the first
-  match is not buffered": `ScanCursor::refill`, `to_py_units`,
-  `Ahead::pop`; the instruction counts come from `/usr/bin/time -l` on a
-  loop of `finditer` over the dense documents (GIL 3.14.7 and free-threaded
-  3.14.2, the four builds 18d374d, 66ad484, 785ca1f and the working tree);
-  the lock cost from a throwaway build with the mutex replaced by an
-  unchecked cell. The wall-time tables are 10 interleaved rounds of 11 runs
-  of the same loops (`fi.py`, a local script), one and four threads. The
-  lock-cost sentences are limited to what was measured (macOS only).
-- `spec/docs/adr/0044-scan-ahead-in-finditer.md` — decisions 1 to 7 against
-  the code: 1, `ScanCursor` and `Ahead` shared by `FindIter` and
-  `SreScanner` (`test_finditer_equals_re`, `test_scanner_search_equals_re`);
-  2, `AHEAD_MAX_MATCHES` in `ScanCursor::refill` and `AHEAD_MAX_BYTES` in
+- `spec/docs/index.md` — no ADR entry remains after `main`'s ADR removal;
+  `make docs-check` passes.
+- `spec/docs/architecture.md:116` and `spec/docs/api.md:135` — the
+  scan-ahead rules, ramp, 64 KiB cap, 4 KiB gate and wait-or-raise rule: 1,
+  `ScanCursor` and `Ahead` shared by `FindIter` and `SreScanner`
+  (`test_finditer_equals_re`, `test_scanner_search_equals_re`); 2,
+  `AHEAD_MAX_MATCHES` in `ScanCursor::refill` and `AHEAD_MAX_BYTES` in
   `scan_ahead` (`test_a_pull_scans_ahead_by_doubling`,
   `test_the_first_match_costs_one_search_and_no_release`); 3, the gate in
   `maybe_detach` (`test_short_haystacks_never_release_the_gil`,
@@ -201,54 +196,54 @@ mismatch on 3.14.7 and on 3.14.2t.
   `scanner-words`: checked against `benchmarks/synthetic.py:FORMS` (the four
   names, ops `finditer`, `first` and `scanner`). The tables come from a
   local script on other documents, so no command here reproduces them.
-- `spec/docs/dev.md:232` — the four new `synthetic.py` forms — read
+- `spec/docs/dev.md:256` — the four new `synthetic.py` forms — read
   `benchmarks/synthetic.py:FORMS` and ran `synthetic.build` on each
   (checksums `count` 50,656 / 1,267, `match`); `pytest
   tests/test_bench_harness.py` (89 passed) pins the registry and the
   driver defaults.
-- ADR-0014 `Status:` line — annotated with ADR-0044, checked by
-  `tools/check_docs.py`.
 - `src/regex.rs` `per_step` and `spans_at_text` doc comments — said
   "`FindIter` ... one bundle per step" and "once per call"; rewritten
   against the new `refill`.
 - Search for the stale claim: `rg -n "per step|per-step|each scan step"
-  spec/docs README.md` (ADRs excluded) leaves `architecture.md:114`, the
-  `split`/`sub`/`match` statement, and `architecture.md:334`, the
+  spec/docs README.md` leaves `architecture.md:111`, the
+  `split`/`sub`/`match` statement, and `architecture.md:320`, the
   `extract::<&str>` fetch, which still runs per refill and per match.
 
-### Spec/ADR amendments
+### Spec amendments
 
-- [acted] ADR-0044 revises ADR-0014's per-step policy for `finditer` and
-  the scanner's `search`; ADR-0014's `Status:` carries the pointer.
-- [open] ADR-0044 leaves `split`, the general `sub` path and the anchored
-  `match` on one engine call per match with the GIL held. `split` and the
-  literal-free `sub` could scan ahead the same way; no measurement yet.
+- [acted] `architecture.md` and `api.md` carry the scan-ahead policy in
+  place of the old per-step policy for `finditer` and the scanner's
+  `search`; the ADR framework was removed on `main`.
+- [open] The scan-ahead change leaves `split`, the general `sub` path and
+  the anchored `match` on one engine call per match with the GIL held.
+  `split` and the literal-free `sub` could scan ahead the same way; no
+  measurement yet.
 
 ### Future-task notes
 
 - [acted] Single-thread `finditer` costs up to 12% more on dense and short
   loops. Done 2026-12-15: conversion in the refill and a `Vec` buffer
   recovered all of it on `str` and left `bytes` at +8.2% instructions
-  (from +8.5%) (ADR-0044 amendment). A flat buffer of offsets was tried and was worse.
+  (from +8.5%). A flat buffer of offsets was tried and was worse.
 - [acted] What was left on `bytes` after the first trim was mostly the
   per-pull `Mutex` (about 107 instructions a pull and 50 ns a
   `next(finditer(...))` call on macOS). Done 2026-12-15: the mutex is gone;
   `FindIter` and `SreScanner` borrow themselves per pull and behave as `re`
-  does on each build (ADR-0044 decision 6 and its amendment). The cost of
-  the borrow on Linux was not measured.
+  does on each build (the wait-or-raise rule in `architecture.md`). The
+  cost of the borrow on Linux was not measured.
 - [open] Free-threaded builds do not scale dense `finditer` loops (0.6x at
   4 threads with or without the change): the cost is per-`Match`
   allocation, not the scan. Belongs to ticket 18.
 
 ### Tooling/process
 
-- [open] The ticket text named ADR-0029 for the engine cache handoff; it is
-  ADR-0030 (0029 is the A/B checksums). The tickets directory
-  `.scratch/issues/` carries the old number.
+- [acted] The ticket text named an old ADR number for the engine cache
+  handoff; `main` removed ADR tracking on 2026-12-17, so the number no
+  longer applies. The tickets directory `.scratch/issues/` is not tracked.
 - The four `finditer`/scanner forms in `benchmarks/synthetic.py` are new
   (op `finditer`, `first`, `scanner`; the `count` check kind). The harness
-  refuses a counters build. It was not used for the ADR tables, which come
-  from a local script of the same loops on other documents; one point of
+  refuses a counters build. It was not used for the measurement tables,
+  which come from a local script of the same loops on other documents; one point of
   the plain release build ran end to end (`synthetic.py --point rurex 4
   finditer-markers`: 970 us/call, efficiency 3.72 of 4). An A/B run of the
   forms on the benchmark host would measure the same loops on the synthetic

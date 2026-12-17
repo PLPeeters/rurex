@@ -57,7 +57,8 @@
   step runs in `per_step`, which never detaches, so there is no
   per-match release to tune; `api.md` claimed the release and is
   corrected. `finditer` and the scanner's `search` now scan a batch
-  ahead and release the GIL once per large batch (ADR-0044).]
+  ahead and release the GIL once per large batch (see
+  `spec/docs/architecture.md`, matching path).]
 
 ### Tooling/process
 
