@@ -33,4 +33,5 @@ your plan, and keep the docs in sync with the code.
 - When you build a tree extracted with `git archive` into a shared
   `CARGO_TARGET_DIR`, run `touch src/*.rs` first. The extracted files
   keep old mtimes, so cargo reuses the previous build and the A/B
-  builds are silently identical.
+  builds are silently identical. Touch before each tree's build, not once
+  for all of them, and compare the built `.so` md5 values before measuring.
