@@ -35,12 +35,16 @@ Resolution: AC1 and AC2 as written. AC3: the decision is recorded in `spec/docs/
   comments for the batching below.
 - Owner decision after measuring: land scan-ahead for `finditer` and the
   scanner's `search`. `FindIter` and `SreScanner` share one `ScanCursor`;
-  a refill (`ScanCursor::refill`) holds one engine bundle, scans 1, 2, 4,
-  ... up to 1024 matches (asking for no more once its scan is 64 KiB past
-  the first; the search under way still runs to its match or the end of
-  the window) into a buffer (`Ahead`), and detaches only when the previous
-  refill covered the 4 KB gate. The scanner's `match` drops the buffer and
-  runs from the cursor, which moves only when a match is taken.
+  a refill (`ScanCursor::refill`) holds one engine bundle and keeps its
+  matches in a buffer (`Ahead`). A pull that holds the GIL searches for the
+  one match asked for (`ScanCursor::step_one`, shared with the scanner's
+  `match`; after an empty match the retry for a non-empty one runs first)
+  and builds the `Match` from it, with no buffer. A refill that releases the
+  GIL takes as many matches as were found so far, up to 1024 (asking for no more once its scan
+  has progressed 64 KiB past the first; the search under way still runs to
+  its match or the end of the window), and the GIL is released only once
+  the scan has covered the 4 KB gate. The scanner's `match` drops the
+  buffer and runs from the cursor, which moves only when a match is taken.
   `re.Scanner.scan` uses the same cursor.
 - Review fix, then redone (2026-12-15): two threads sharing one iterator
   got `RuntimeError: Already borrowed` once a refill released the GIL
@@ -63,16 +67,56 @@ Resolution: AC1 and AC2 as written. AC3: the decision is recorded in `spec/docs/
   `test_reading_pattern_never_makes_a_scan_raise` (a thread reads
   `sc.pattern` while another scans) failed on 3.14.2t with `already
   executing` before `borrow_scan` waited for a reader; it passes now.
-- `tests/test_scan_ahead.py` (195 tests): `finditer` and the scanner equal
+- Review of PR #123 (2026-12-17), two findings, both redone in
+  `ScanCursor::fill` and `scan_ahead`. (1) Zero-width matches bypassed the
+  64 KiB cap and the GIL gate: `advance_after` leaves `scan` where it was
+  after an empty match, and `scan_ahead` read `scan` for the cap and
+  `fill` for the gate, so `\b`, `x*` or `(?m)^` matches 100 KB apart were
+  never capped and never released the GIL (a 1024-match refill could scan
+  tens of MB with it held). `scan_ahead` now tracks `progress`, the end of
+  the last match, starting from the retry position when one is pending, and
+  uses it for the cap and for the bytes the refill covered.
+  `test_sparse_zero_width_matches_release_the_gil_and_stop_at_the_cap`
+  (`(?m)^` and `(?m)$`, 40 lines of 100,000 bytes, finditer and scanner)
+  failed on 1906284 with `assert 0 == 20` (`detached`; no refill ever
+  released the GIL) and passes. (2) A refill that held the GIL still
+  looked ahead: for `finditer(b"aa" + b"x" * 8_000_000)` the second pull
+  searched the 8 MB for a third match, with the GIL held. A pull
+  now looks ahead only when it releases the GIL; otherwise it is one search
+  with the GIL held, like the per-step path before the change.
+  `step_one` is the code the scanner's `match` already ran, with the engine
+  call chosen by a const generic; going through the refill for a single
+  match (closure, buffer and `Taken` moves) had cost about 130 instructions
+  a pull, and the dedicated path recovers all but 20. To keep the multi-thread gain
+  the gate sums the bytes covered by the refills that held the GIL (it was
+  the previous refill's bytes) and the look-ahead batch is the number of
+  matches found so far instead of a ramp that doubled on every refill (so
+  the first refill that releases the GIL, after 513 pulls on the dense
+  workload, takes 513 matches, not 1). Unchanged: the 4 KB threshold, the
+  1024 and 64 KiB caps, and no bounded-span search, which would change
+  leftmost-first results at its limit. A caller that stops early can still
+  waste at most one search, and only after a refill that released the GIL.
+  `test_two_pulls_over_sparse_text_run_two_searches_and_no_release`
+  (`finditer` and scanner) failed on 1906284 with `assert 3 == 2` (`searched`)
+  and passes, and `test_pulls_hold_the_gil_and_search_once_until_the_gate_opens`
+  failed there with `assert (2, 0) == (1, 0)`. The old comment that a
+  caller stopping early had paid at most twice what it took counted
+  matches, not work.
+- `tests/test_scan_ahead.py` (202 tests): `finditer` and the scanner equal
   `re` on 12 patterns (zero-width included) in `str` and `bytes`, on
   windows, on `bytes`/`bytearray`/`memoryview`, on partly drained
   iterators, on random interleaved `search`/`match` runs and on a snapshot
   overwritten after the scan ran ahead; the counter tests check `detached`
-  (exactly 19 for 20,000 dense matches, as the ramp and the 4 KB gate give
-  it, none under the gate, 8 for the 60 sparse matches), `searched` after
-  each of ten pulls (`[1, 2, 0, 4, 0, 0, 0, 8, 0, 0]`) and that `match` after buffered
-  searches discards them. Written first: the counter tests failed on the
-  old code, the differential tests passed on both.
+  (exactly 20 for 20,000 dense matches, as the 4 KB gate and the look-ahead
+  give it, none under the gate, 9 for the 60 sparse matches), one search
+  and no release for each of the first 513 dense pulls and then 513 searches
+  and one release, and that `match` discards the matches buffered after the
+  gate opened (1,100 pulls first, then `anchored == 1` and `searched == 1`
+  for `match` and the `search` after it, and the pulls that follow equal
+  `re`'s; the tests that used 14-byte haystacks never opened the gate under
+  option A, so the snapshot, `match` and `search` tests now pull 600 or
+  1,100 matches first). Written first: the counter tests failed on the old
+  code, the differential tests passed on both.
 - The decision and its rules are recorded in `spec/docs/architecture.md`
   and `spec/docs/api.md`; this report records the ahocorasick-rs note,
   the alternatives and the measurements.
@@ -87,44 +131,51 @@ GIL held); issue 163 asks for an iterator. Details:
 <https://github.com/G-Research/ahocorasick_rs/pull/186> (head
 `d4dcb089`).
 
-Measured on an M2 Pro with release builds, Python 3.14.7 (GIL) and 3.14.2
-(free-threaded), median of 7, base commit -> this change (the table comes
-from a local script, and `benchmarks/synthetic.py` carries the same loops
-as the forms `finditer-words`, `finditer-markers`, `finditer-first` and
-`scanner-words`, on its own documents):
+Measured on an M2 Pro with release builds, Python 3.14.7 (GIL), minimum of
+10 interleaved rounds of 7 runs, base commit 18d374d -> this change (the
+table comes from a local script, and `benchmarks/synthetic.py` carries the
+same loops as the forms `finditer-words`, `finditer-markers`,
+`finditer-first` and `scanner-words`, on its own documents):
 
 | workload (GIL 3.14.7) | 1 thread, ms | 4 threads, ms | 4-thread speedup |
 |---|---:|---:|---:|
-| dense `bytes` (70K matches) | 7.6 -> 8.1 | 30.3 -> 22.0 | 1.0x -> 1.5x |
-| match per 200 B, 8 MB | 15.3 -> 15.5 | 61.3 -> 17.1 | 1.0x -> 3.6x |
-| match per 8 KB, 16 MB | 23.8 -> 23.8 | 95.3 -> 25.2 | 1.0x -> 3.8x |
-| `next(finditer)` x 2000 | 0.4 -> 0.6 | 1.7 -> 2.3 | 1.0x -> 1.0x |
+| dense `bytes` (70K matches) | 7.6 -> 8.2 | 30.5 -> 20.2 | 1.0x -> 1.6x |
+| match per 200 B, 8 MB | 15.0 -> 15.4 | 60.3 -> 17.2 | 1.0x -> 3.5x |
+| match per 8 KB, 16 MB | 23.4 -> 23.4 | 93.9 -> 25.0 | 1.0x -> 3.7x |
+| short, 2 KB `bytes` (200 loops) | 7.7 -> 8.5 | 30.7 -> 34.1 | 1.0x -> 0.9x |
+| `next(finditer)` x 2000 | 0.40 -> 0.43 | 1.66 -> 1.77 | 1.0x -> 1.0x |
 
-The figures were re-taken after the lock was added. On the free-threaded
-build the multi-thread columns mostly move by run-to-run noise; the
-exceptions are dense `str` at 4 threads (60.1 -> 50.0 ms), the short row at
-8 threads (143.9 -> 159.6 ms) and the scanner's medium row (1.6x -> 2.2x at
-4 threads, unexplained: the `finditer` medium row does not move).
-Single-thread cost is up to 12% (dense `str` 7.8 -> 8.7 ms), about 75 ns
-more per `next(finditer)`, and the free-threaded 1-thread column shows the
-same cost (dense `bytes` 9.0 -> 9.9, dense `str` 8.3 -> 9.1, short 8.0 ->
-8.9, about +10%). Before the lock it was up to 8% and 27 ns, so the lock is
-most of the growth. A follow-up (2026-12-15, "Amendment: the cost of a
+Against the tree before the review of PR #123 (1906284), the multi-thread
+gain is unchanged within noise (dense `bytes` at 4 threads 20.3 -> 20.2 ms,
+scanner dense 23.5 -> 23.1, medium 17.1 -> 17.2, sparse 24.9 -> 25.0), the
+short rows are at the same level (`bytes` 8.6 -> 8.5 ms, `str` 8.4 -> 8.7 at
+1 thread; 34.6 -> 34.1 and 33.5 -> 34.8 at 4), and dense 1-thread is 8.2
+both. Before the one-pull path (each pull through the refill) the short rows
+were 9.3 and 9.5 ms at 1 thread, and 37.4 and 38.1 at 4. Instructions
+retired for the same runs (billions, base / 1906284 / each pull through the
+refill / this change): dense `bytes` 22.03 / 22.93 / 22.90 / 22.87, dense
+`str` 23.56 / 22.63 / 22.61 / 22.54, medium 3.37 / 3.43 / 3.43 / 3.43,
+sparse 1.96 / 1.96 / 1.96 / 1.97, `next(finditer)` 2.84 / 3.01 / 3.01 /
+2.92, short 2 KB `bytes` 15.09 / 15.95 / 16.89 / 15.78, short 2 KB `str`
+16.12 / 15.78 / 17.46 / 16.32. On the free-threaded 3.14.2 build (4 rounds,
+final tree) the 4-thread columns move with the noise of the run (dense
+`bytes` 30.9 / 30.2 / 30.2 / 30.4 ms over 8 rounds for base / 1906284 /
+each pull through the refill / this change, medium 19.2 -> 21.7, sparse
+25.2 -> 25.0); the build does not scale dense loops either way.
+
+Earlier measurements of this change, for the record. The first version
+raised dense `bytes` at 1 thread by up to 12% (dense `str` 7.8 -> 8.7 ms),
+about 75 ns more per `next(finditer)`, with the same cost on the
+free-threaded build. A follow-up (2026-12-15, "Amendment: the cost of a
 pull") moved the offset conversion into the refill and replaced the
-`VecDeque` and `first` slot with a `Vec` read by index: instructions
-retired on dense `str` went from +8.5% over the base to -0.1%, short `str`
-from +9.7% to +2.0%, and dense `bytes` stayed at +8.2% (+8.5% before). The
-`bytes` rows were held up by the per-pull lock, about 107 of the 167 extra
-instructions per match on macOS, where `std::sync::Mutex` is a
-`pthread_mutex_t`; with the mutex dropped (below) the final tree is +4.1%
-on dense `bytes`, -3.6% on dense `str`, +5.6% on `next(finditer)` (+12% wall,
-210 -> 235 ns a call; 280 ns with the mutex), and dense `str` at 4 threads
-is 20.6 ms (base 32.3, first version 22.1), the conversion running with the
-GIL released. The first prototype
-used ahocorasick-rs's 128 matches / 4 KiB with no ramp: `next(finditer)`
-x 2000 took 15.5 ms instead of 0.5 ms, and the first-refill detach made it
-13.6 ms instead of 2.0 ms at 4 threads, which is why the ramp and the
-coverage gate exist.
+`VecDeque` and `first` slot with a `Vec` read by index, then dropped the
+per-pull `Mutex` (about 107 instructions a pull on macOS, where
+`std::sync::Mutex` is a `pthread_mutex_t`): dense `bytes` +4.1% over the
+base, dense `str` -3.6%, `next(finditer)` +5.6% (+12% wall, 210 -> 235 ns a
+call; 280 ns with the mutex). The first prototype used ahocorasick-rs's 128
+matches / 4 KiB with no ramp: `next(finditer)` x 2000 took 15.5 ms instead of
+0.5 ms, and the first-refill detach made it 13.6 ms instead of 2.0 ms at 4
+threads, which is why the one-match refill and the coverage gate exist.
 
 `detached` over a 400 KB `bytes` haystack with 69,583 matches: 0 -> 66.
 `count`: 1, unchanged. `next(finditer)`: 0, `searched` 1.
@@ -135,10 +186,11 @@ mismatch on 3.14.7 and on 3.14.2t.
 
 ### Docs checked
 
-- `spec/docs/api.md:135` — `finditer` scans ahead and releases the GIL
-  once per large batch; #67 had it hold the GIL for each step — read
-  `per_step`, `ScanCursor::refill` and `maybe_detach`
-  in `src/regex.rs`; `test_a_long_loop_releases_the_gil_once_per_batch`
+- `spec/docs/api.md:135` — `finditer` finds one match a pull with the GIL
+  held until the scan has covered 4 KB, then scans ahead and releases the
+  GIL once per batch; #67 had it hold the GIL for each step — read
+  `per_step`, `ScanCursor::step_one`, `ScanCursor::refill` and
+  `maybe_detach` in `src/regex.rs`; `test_a_long_loop_releases_the_gil_once_per_batch`
   counts it.
 - `spec/docs/api.md:161` — the scanner's `search` scans ahead and `match`
   drops the buffer — `ScanCursor::match_here` calls `Ahead::discard`;
@@ -161,15 +213,26 @@ mismatch on 3.14.7 and on 3.14.2t.
 - `spec/docs/architecture.md:102` — which loops hold the GIL per step —
   enumerated `per_step` call sites: `split_from`, the general `substitute`
   path, `match_from` and `ScanCursor::match_here`; `finditer` and
-  `search` go through `refill`.
-- `spec/docs/architecture.md:116` — the scan-ahead rules (ramp, 64 KiB,
-  gate, buffer dropped by `match`, immutability) — `AHEAD_MAX_MATCHES`,
-  `AHEAD_MAX_BYTES`, `Ahead`, `ScanCursor` in `src/regex.rs`;
-  `test_a_pull_scans_ahead_by_doubling`.
-- `spec/docs/architecture.md:195` and `:320` — the capture scratch is
-  taken per refill; the buffered matches are already in Python offsets; the
-  `extract::<&str>` fetch runs per refill and per scanner `match`, not per
-  pull — `ScanCursor::refill`, `ScanCursor::match_here` and
+  `search` go through `step_one` (the pulls that hold the GIL, which
+  `match_here` also runs) and `refill`.
+- `spec/docs/architecture.md:116` — the scan-ahead rules (a pull that
+  holds the GIL searches for one match; one that releases it takes as many
+  matches as were found so far, up to 1024; 64 KiB cap on progress, zero-width
+  matches included; gate summed over the pulls that held the GIL; buffer
+  dropped by `match`; immutability) — `AHEAD_MAX_MATCHES`, `AHEAD_MAX_BYTES`,
+  `Ahead::fetched` and `Ahead::covered`, `ScanCursor::step_one`,
+  `ScanCursor::fill` and `scan_ahead` in `src/regex.rs`;
+  `test_pulls_hold_the_gil_and_search_once_until_the_gate_opens`,
+  `test_two_pulls_over_sparse_text_run_two_searches_and_no_release`,
+  `test_sparse_zero_width_matches_release_the_gil_and_stop_at_the_cap`. A
+  bounded search changes leftmost-first results (checked on the built
+  extension: `ab|a` on `ab` is `(0, 2)` and `(0, 1)` with `endpos=1`; `a.*b`
+  on `axxb` is `(0, 4)` and no match with `endpos=3`).
+- `spec/docs/architecture.md:195` and `:333` — the capture scratch is
+  taken per refill and per pull that holds the GIL; the buffered matches are
+  already in Python offsets; the `extract::<&str>` fetch runs per refill,
+  per pull that holds the GIL and per scanner `match`, and not for a pull
+  from the buffer — `ScanCursor::refill`, `ScanCursor::step_one` and
   `ScanCursor::take` (which fetches nothing). Searched `rg -n
   "extract::<&str>|yield_match|per match" spec/docs/architecture.md`.
 - `spec/docs/testing.md:34` — cost guards list — read
@@ -180,13 +243,15 @@ mismatch on 3.14.7 and on 3.14.2t.
   scan-ahead rules, ramp, 64 KiB cap, 4 KiB gate and wait-or-raise rule: 1,
   `ScanCursor` and `Ahead` shared by `FindIter` and `SreScanner`
   (`test_finditer_equals_re`, `test_scanner_search_equals_re`); 2,
-  `AHEAD_MAX_MATCHES` in `ScanCursor::refill` and `AHEAD_MAX_BYTES` in
-  `scan_ahead` (`test_a_pull_scans_ahead_by_doubling`,
+  `AHEAD_MAX_MATCHES` in `ScanCursor::fill` and `AHEAD_MAX_BYTES` in
+  `scan_ahead` (`test_pulls_hold_the_gil_and_search_once_until_the_gate_opens`,
   `test_the_first_match_costs_one_search_and_no_release`); 3, the gate in
-  `maybe_detach` (`test_short_haystacks_never_release_the_gil`,
+  `detaches` and `maybe_detach` (`test_short_haystacks_never_release_the_gil`,
   `test_a_long_loop_releases_the_gil_once_per_batch`); 4,
   `ScanCursor::match_here` and `Ahead::discard`
-  (`test_a_match_call_discards_what_was_scanned_ahead`); 5, the snapshot
+  (`test_a_match_call_discards_what_was_scanned_ahead`, which opens the gate
+  first and fails when `match_here` stops discarding: checked with that
+  mutation on the counters build, 4 tests fail); 5, the snapshot
   (`test_snapshot_is_not_disturbed_by_a_scan_that_ran_ahead`); 6,
   `borrow_scan`, `gil_enabled`, `Ahead::refilling`
   (`test_threads_sharing_one_iterator_get_each_match_once`,
@@ -207,7 +272,8 @@ mismatch on 3.14.7 and on 3.14.2t.
 - Search for the stale claim: `rg -n "per step|per-step|each scan step"
   spec/docs README.md` leaves `architecture.md:111`, the
   `split`/`sub`/`match` statement, and `architecture.md:320`, the
-  `extract::<&str>` fetch, which still runs per refill and per match.
+  `extract::<&str>` fetch, which runs per refill, per pull that holds the
+  GIL and per match.
 
 ### Spec amendments
 
@@ -231,6 +297,16 @@ mismatch on 3.14.7 and on 3.14.2t.
   `FindIter` and `SreScanner` borrow themselves per pull and behave as `re`
   does on each build (the wait-or-raise rule in `architecture.md`). The
   cost of the borrow on Linux was not measured.
+- [acted] A pull that held the GIL went through the refill and cost about
+  130 instructions more than a batched pull and 260 more than the base's
+  per-step path (short 2 KB `bytes`: 15.09 base, 15.95 batched, 16.89
+  through the refill). A sampling profile (`sample`, debug symbols) put the
+  time in the refill closure, in `ScanCursor::search` (the moves of
+  `PyResult<Option<Taken>>`, 120 bytes) and in `take`; `#[inline(always)]`
+  on `refill` and `take` gained 0.9%. Done 2026-12-17: `ScanCursor::step_one`,
+  one search and no buffer (15.78, wall back at the batched level; a
+  runtime flag instead of the const generic gave 16.3). Within noise of the
+  batched path on every row.
 - [open] Free-threaded builds do not scale dense `finditer` loops (0.6x at
   4 threads with or without the change): the cost is per-`Match`
   allocation, not the scan. Belongs to ticket 18.
@@ -248,6 +324,11 @@ mismatch on 3.14.7 and on 3.14.2t.
   finditer-markers`: 970 us/call, efficiency 3.72 of 4). An A/B run of the
   forms on the benchmark host would measure the same loops on the synthetic
   documents.
+- [acted] An A/B tree built from `git archive` after another tree in the
+  same `CARGO_TARGET_DIR` reused the first tree's artifact, because its
+  mtimes were older than that build's output; the two `.so` files had the
+  same md5. `AGENTS.md`, "Measuring single-thread cost", now says to touch
+  before each tree's build and to compare the md5 values before measuring.
 - zsh does not word-split `set -- $cfg`; the first counter run used the
   default knobs for every configuration because of it. Shell loops that
   split a string run under `sh`.

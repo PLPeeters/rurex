@@ -133,10 +133,13 @@ translated to engine byte offsets internally.
   groups; unmatched groups are the empty string (like `re.findall`;
   `re.split` is the method that yields `None`).
 - `finditer(text, pos=0, endpos=None) -> FindIter` — a lazy iterator
-  of `Match`, with the same results as `re`. It scans a few matches
-  ahead of the caller (1, 2, 4, up to 1024, so a caller that takes one
-  match pays for one) and releases the GIL once per batch, not once per
-  match, when the batches are large; short scans keep the GIL. The
+  of `Match`, with the same results as `re`. A pull finds the one match
+  asked for and keeps the GIL, like `re`, until the scan has covered 4 KB.
+  After that it scans ahead of the caller (as many matches as it has found
+  so far, up to 1024) and releases the GIL once per batch, not once per
+  match. A caller that stops early has found at most twice the matches it
+  took; the search for the extra ones can run to the end of the text, but
+  only after the GIL was released. The
   scan reads a snapshot of a bytes-like `text` made at creation, so a
   later write is not seen. The cold `str` transcode at creation can
   release the GIL too.

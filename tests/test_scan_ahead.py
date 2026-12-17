@@ -1,10 +1,12 @@
 """`finditer` and the scanner's `search` scan ahead of the caller.
 
-A step that finds its match also finds the next few and keeps them, so a
-long scan releases the GIL once per batch instead of never. The answers must
-not change: every result equals `re`'s, a pull that stops early scans only
-what it needs, and a call that breaks the search sequence (the scanner's
-`match`) throws the buffer away and goes on from where the caller is.
+A pull searches for the match asked for and holds the GIL until the scan
+has covered 4 KB. After that a refill releases the GIL and finds the next
+few matches too, keeping them, so a long scan releases the GIL once per
+batch instead of never. The answers must not change: every result equals
+`re`'s, a pull that stops early searches only for what it needs, and a call
+that breaks the search sequence (the scanner's `match`) throws the buffer
+away and goes on from where the caller is.
 """
 
 import os
@@ -18,8 +20,9 @@ import pytest
 
 import rurex
 
-# 8 bytes a match, so a full batch covers more than the 4 KiB gate and a
-# ramped-up iterator detaches.
+# 8 bytes a match: 513 pulls cover the 4 KiB gate, and the refill after
+# them detaches and buffers matches.
+GATE_PULLS = 600
 DENSE = "abcdefg " * 20_000
 DENSE_BYTES = DENSE.encode()
 # 60 matches in 8 KB-spaced filler: every fill covers more than the gate.
@@ -99,7 +102,7 @@ def test_a_partly_drained_iterator_yields_the_rest_in_order():
 def test_snapshot_is_not_disturbed_by_a_scan_that_ran_ahead():
     buf = bytearray(DENSE_BYTES)
     it = rurex.compile(rb"\w+").finditer(buf)
-    first = [next(it).span() for _ in range(5)]
+    first = [next(it).span() for _ in range(GATE_PULLS)]
     # The batch holding the next matches is already scanned.
     buf[:] = b"zz " * 10
     rest = [m.span() for m in it]
@@ -110,7 +113,8 @@ def test_snapshot_is_not_disturbed_by_a_scan_that_ran_ahead():
 def test_scanner_snapshot_is_not_disturbed_by_a_scan_that_ran_ahead():
     buf = bytearray(DENSE_BYTES)
     sc = rurex.compile(rb"\w+").scanner(buf)
-    first = [sc.search().span() for _ in range(5)]
+    first = [sc.search().span() for _ in range(GATE_PULLS)]
+    # The batch holding the next matches is already scanned.
     buf[:] = b"zz " * 10
     rest = []
     while (m := sc.search()) is not None:
@@ -174,20 +178,28 @@ def test_interleaved_scanner_search_and_match_equal_re(pattern, seed, as_bytes):
 
 
 def test_match_after_buffered_searches_continues_from_the_last_pulled_match():
-    sc = rurex.compile(r"\w+").scanner("ab cd ef gh ij")
-    assert sc.search().span() == (0, 2)
-    assert sc.search().span() == (3, 5)
-    # "ef" is buffered; the cursor is after "cd", on a space.
-    assert sc.match() is None
-    assert sc.search() is None  # a failed match ended the scanner
+    ours = rurex.compile(r"\w+").scanner(DENSE)
+    theirs = stdre.compile(r"\w+").scanner(DENSE)
+    for _ in range(GATE_PULLS):
+        assert ours.search().span() == theirs.search().span()
+    # The words after the last one pulled are buffered; the cursor is after
+    # it, on a space, so `match` fails and ends the scanner.
+    assert ours.match() is None
+    assert theirs.match() is None
+    assert ours.search() is None
+    assert theirs.search() is None
 
 
 def test_match_at_the_cursor_after_buffered_searches():
-    sc = rurex.compile(r"\w+|\s").scanner("ab cd ef gh ij")
-    assert [sc.search().span() for _ in range(2)] == [(0, 2), (2, 3)]
-    # (3, 5) is buffered; `match` reads it again from the cursor.
-    assert sc.match().span() == (3, 5)
-    assert sc.search().span() == (5, 6)
+    ours = rurex.compile(r"\w+|\s").scanner(DENSE)
+    theirs = stdre.compile(r"\w+|\s").scanner(DENSE)
+    # Words and spaces alternate: 1,100 pulls cover the gate and leave
+    # matches buffered.
+    for _ in range(1_100):
+        assert ours.search().span() == theirs.search().span()
+    # `match` reads from the cursor what is also buffered.
+    for call in ["match", "search", "match", "match", "search", "search"]:
+        assert _view(getattr(ours, call)()) == _view(getattr(theirs, call)())
 
 
 # --- the work it does ------------------------------------------------------
@@ -208,35 +220,17 @@ def _loop_sc(p, h):
 LOOPS = [pytest.param(_loop_it, id="finditer"), pytest.param(_loop_sc, id="scanner")]
 
 
-def _detached_refills(matches, bytes_per_match):
-    """The refills that release the GIL, from the ramp and the 4 KB gate.
-
-    A refill takes 1, 2, 4, ... up to 1024 matches. The first holds the GIL,
-    and each later one detaches when the one before it covered 4 KB of text
-    (and enough text is left to be worth it).
-    """
-    batch, covered, left, detached = 1, 0, matches, 0
-    while left:
-        if covered >= 4096 and left * bytes_per_match >= 4096:
-            detached += 1
-        take = min(batch, left)
-        covered = take * bytes_per_match
-        left -= take
-        batch = min(batch * 2, 1024)
-    return detached
-
-
 @pytest.mark.parametrize("loop", LOOPS)
 @pytest.mark.parametrize("data", [DENSE, DENSE_BYTES], ids=["str", "bytes"])
 def test_a_long_loop_releases_the_gil_once_per_batch(counted, loop, data):
     matches = len(data) // 8
     p = rurex.compile(r"\w+" if isinstance(data, str) else rb"\w+")
     work = counted(lambda: loop(p, data))
-    # 20,000 matches of 8 bytes: refills of 1 to 512 matches cover under
-    # 4 KB or exactly 4096 and the next refill, the 11th, is the first to
-    # detach; 19 refills of up to 1024 matches follow. One release each.
-    assert _detached_refills(matches, 8) == 19
-    assert work["detached"] == 19
+    # 20,000 matches of 8 bytes: the first 513 pulls search for one match each
+    # with the GIL held and cover the 4 KB gate. The 514th takes 513 matches,
+    # 18 more take 1024 and the last takes the remaining 542, one release
+    # each.
+    assert work["detached"] == 20
     assert work["searched"] == matches + 1
 
 
@@ -245,12 +239,14 @@ def test_sparse_matches_release_the_gil_once_per_batch(counted, loop):
     p = rurex.compile(rb"[a-z]{5}\s+\d+")
     data = SPARSE.encode()
     work = counted(lambda: loop(p, data))
-    # 60 matches 8,112 bytes apart. Refills take 1, 2, 4 and 8 matches, then
-    # 10 each (the first plus the nine that start within 64 KiB of its end),
-    # then the last 5: nine refills, every one but the first detached, since
-    # each covers more than 4 KB.
+    # 60 matches 8,112 bytes apart. The first refill holds the GIL and takes
+    # one match; it covered more than 4 KB, so every later one releases it.
+    # Their sizes are 1, 2, 4 and 8 (the matches found so far), then 10 for
+    # four refills (the cap stops the 16-match refill after the first plus
+    # the nine that start within 64 KiB of its end), then the last 4: ten
+    # refills, nine of them detached.
     assert work["searched"] == 61
-    assert work["detached"] == 8
+    assert work["detached"] == 9
 
 
 def test_short_haystacks_never_release_the_gil(counted):
@@ -272,25 +268,82 @@ def test_the_first_match_costs_one_search_and_no_release(counted, data):
     assert work["searched"] == 1
 
 
-def test_a_pull_scans_ahead_by_doubling(counted):
+def test_pulls_hold_the_gil_and_search_once_until_the_gate_opens(counted):
     it = rurex.compile(rb"\w+").finditer(DENSE_BYTES)
-    # Fills hold 1, 2, 4, ... matches: a pull of a buffered match runs no
-    # search, so a caller that stops early has paid for at most twice what
-    # it took.
-    searched = [counted(lambda: next(it))["searched"] for _ in range(10)]
-    assert searched == [1, 2, 0, 4, 0, 0, 0, 8, 0, 0]
+    # The first match covers 7 bytes and each later one 8, so the 513th pull
+    # is the first to reach the 4 KB gate. Until then a pull runs one search
+    # and holds the GIL: no search is for a match nobody asked for.
+    for _ in range(513):
+        work = counted(lambda: next(it))
+        assert (work["searched"], work["detached"]) == (1, 0)
+    # The next refill releases the GIL and looks ahead as far as the matches
+    # found so far, so a caller that stops pays for at most twice what it
+    # took; the pulls of the buffered matches run no search.
+    work = counted(lambda: next(it))
+    assert (work["searched"], work["detached"]) == (513, 1)
+    assert counted(lambda: next(it))["searched"] == 0
 
 
-def test_a_match_call_discards_what_was_scanned_ahead(counted):
-    p = rurex.compile(rb"\w+|\s")
-    sc = p.scanner(DENSE_BYTES)
-    for _ in range(2):
-        sc.search()  # fills of 1 and 2: one match is buffered
-    # `match` runs from the cursor, whatever is buffered, and the next
-    # `search` starts again with a fill of one.
-    work = counted(lambda: (sc.match(), sc.search()))
+@pytest.mark.parametrize("loop", LOOPS)
+@pytest.mark.parametrize("pattern", [rb"(?m)^", rb"(?m)$"])
+def test_sparse_zero_width_matches_release_the_gil_and_stop_at_the_cap(
+    counted, loop, pattern
+):
+    # 40 lines of 100,000 bytes: a zero-width match at each line start (or
+    # end), 100 KB apart. An empty match does not move the scan position, so
+    # the cap and the 4 KB gate must read the progress of the scan instead:
+    # the matches are 100 KB apart, so no refill buffers more than two.
+    data = (b"x" * 100_000 + b"\n") * 40
+    p = rurex.compile(pattern)
+    work = counted(lambda: loop(p, data))
+    matches = len(list(p.finditer(data)))
+    assert matches == 41
+    # `^` matches at 0, covering nothing, so the first two pulls hold the GIL
+    # (the second covers the gate); `$` matches at 100,000, so the first
+    # alone does. Each later refill releases the GIL and stops at the cap
+    # after two matches: 39 matches in 20 refills for `^`, 40 in 20 for `$`.
+    assert work["searched"] == matches
+    assert work["detached"] == 20
+
+
+@pytest.mark.parametrize("make", ["finditer", "scanner"])
+def test_two_pulls_over_sparse_text_run_two_searches_and_no_release(counted, make):
+    # Matches at 0 and 1, then 8 MB of filler. The second pull takes the
+    # second match; looking ahead for a third would scan the 8 MB with the
+    # GIL held, for a match nobody asked for.
+    p = rurex.compile(rb"a")
+    data = b"aa" + b"x" * 8_000_000
+    if make == "finditer":
+        pull = p.finditer(data).__next__
+    else:
+        pull = p.scanner(data).search
+    work = counted(lambda: (pull(), pull()))
+    assert work["searched"] == 2
+    assert work["detached"] == 0
+
+
+@pytest.mark.parametrize("data", [DENSE, DENSE_BYTES], ids=["str", "bytes"])
+def test_a_match_call_discards_what_was_scanned_ahead(counted, data):
+    pattern = r"\w+|\s" if isinstance(data, str) else rb"\w+|\s"
+    ours = rurex.compile(pattern).scanner(data)
+    theirs = stdre.compile(pattern).scanner(data)
+    # Words and spaces alternate, so 1,100 pulls cover the 4 KB gate (the
+    # first 1,024 hold the GIL); the refill after them buffers 1,024 matches.
+    for _ in range(1_100):
+        assert ours.search().span() == theirs.search().span()
+    # This pull comes from the buffer: no search runs.
+    assert counted(lambda: ours.search())["searched"] == 0
+    theirs.search()
+    # `match` runs from the cursor whatever is buffered and drops the buffer:
+    # the `search` after it runs one search of its own, and the pulls that
+    # follow equal `re`'s, which a stale buffer would not give.
+    got = []
+    work = counted(lambda: got.extend([ours.match(), ours.search()]))
     assert work["anchored"] == 1
     assert work["searched"] == 1
+    assert [_view(m) for m in got] == [_view(theirs.match()), _view(theirs.search())]
+    for _ in range(20):
+        assert _view(ours.search()) == _view(theirs.search())
 
 
 # --- one iterator pulled from several threads ------------------------------
