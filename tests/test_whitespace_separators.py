@@ -1,4 +1,4 @@
-"""`\\s` and `\\S` agree with `re` on U+001C-U+001F (ADR-0038).
+"""`\\s` and `\\S` agree with `re` on U+001C-U+001F.
 
 In a Unicode `str` pattern `re` defines `\\s` as `str.isspace()`, which
 includes the four information separators; the engine's `\\s` is the
@@ -313,7 +313,7 @@ ERROR_PATTERNS = [
 # `re` 3.10 has no possessive quantifiers, so it reads `\s*+*` as a repeat
 # of a repeat at a different position, and it accepts a global flag in the
 # middle of a pattern (a DeprecationWarning). rurex keeps 3.13's answers on
-# every interpreter (spec/docs/api.md, ADR-0021). On 3.10 these patterns are
+# every interpreter (spec/docs/api.md). On 3.10 these patterns are
 # compared with their `\w` twin, which the rewrite never touches, as the
 # verbose-range test below does.
 OLD_RE_DIFFERS = [r"\s*+*", r"\s(?x) a"]
@@ -339,7 +339,7 @@ def test_error_message_and_position_unchanged(pattern):
 # Under VERBOSE the engine skips whitespace and `#` comments inside a
 # class, so it reads `[\s -a]` and `[A - \s]` as ranges with a class
 # escape for an endpoint, an error. The rewrite must not make them
-# compile (ADR-0038).
+# compile.
 VERBOSE_RANGES = [
     "[\\s -a]",
     "[A - \\s]",

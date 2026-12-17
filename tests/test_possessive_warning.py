@@ -1,5 +1,5 @@
 """A possessive quantifier compiles as nested repetition, so it warns
-(ADR-0041). Compile results and errors stay as they were."""
+. Compile results and errors stay as they were."""
 
 import os
 import re as stdre

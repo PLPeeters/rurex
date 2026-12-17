@@ -1,10 +1,10 @@
 """`match` and `search` agree wherever both can answer, over the rust-regex corpus.
 
 `match` runs on a separate start-anchored engine, built by the same
-`Engine::new` as the unanchored one (ADR-0026, ADR-0030). Any drift
+`Engine::new` as the unanchored one. Any drift
 between the two shows up as a disagreement here: the anchored answer at
 `pos` must be the unanchored answer whenever that starts at `pos`, and
-must be `None` otherwise. The inputs are the vendored corpus of ADR-0010
+must be `None` otherwise. The inputs are the vendored rust-regex corpus
 (patterns, haystacks and the case-insensitive option; no expected spans),
 each compiled with several flag sets so that every setting of the
 engine is switched on at least once, both through the flags

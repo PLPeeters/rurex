@@ -50,8 +50,8 @@ WARM_SLOWER_MAX = 1.10
 RE_CONTROL_TOLERANCE = 0.25
 WARMER_PROBE_CHARS = 100_000
 # A cold row rotates over this many equal strings. rurex fills the UTF-8
-# cache of a string that one thread reads through its end twice in a row
-# (ADR-0034), so two consecutive calls must never get the same object.
+# cache of a string that one thread reads through its end twice in a row,
+# so two consecutive calls must never get the same object.
 COLD_COPIES = 2
 
 
@@ -68,7 +68,7 @@ def time_per_call_checked(op, quick=False):
 
     A cold-row measurement must not warm CPython's UTF-8 cache while it
     runs, so a ratio far below 1 means something did, and the row no
-    longer measures what it claims (ADR-0025). The ratio is a coarse
+    longer measures what it claims. The ratio is a coarse
     check; `measure_point` also tests the cold strings themselves.
     """
     timer = timeit.Timer(op)
@@ -147,9 +147,9 @@ def warm_utf8(obj):
     """Fill CPython's per-string UTF-8 cache.
 
     rurex fills it when one thread reads a string through its end twice
-    in a row (ADR-0034), so two searches with a pattern that has no
+    in a row, so two searches with a pattern that has no
     required first byte do it. It runs outside the timed region and is
-    documented in ADR-0025; the `re` columns are the control that it
+    documented here; the `re` columns are the control that it
     worked, because `re` never encodes and must not change between the
     cold and warm rows.
     """
@@ -338,8 +338,7 @@ def check_regimes(points, name):
     rurex's warm row must be clearly faster than its cold row (that is
     the transcode), and `re`'s two rows must agree: `re` matches the UCS
     buffer directly, so it never encodes, and a difference means the
-    harness warmed the object wrongly, not that rurex changed. See
-    ADR-0025.
+    harness warmed the object wrongly, not that rurex changed.
     """
     by = {p["value"]: p for p in points}
     for kind in ("latin1", "ucs2", "ucs4"):
@@ -426,8 +425,8 @@ def run_test(test, quick):
                 "param": sweep["param"],
                 "unit": sweep["unit"],
                 "label": sweep["label"],
-                # "str"/"bytes" when a test is measured on both forms
-                # (ADR-0025); None for every other sweep.
+                # "str"/"bytes" when a test is measured on both forms;
+                # None for every other sweep.
                 "form": sweep.get("form"),
                 "points": points,
             }

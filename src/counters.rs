@@ -1,4 +1,4 @@
-//! Work counters for the test suite (ADR-0028).
+//! Work counters for the test suite.
 //!
 //! With the `counters` feature, rurex counts its own work on the calling
 //! thread and `rurex._counters()` reads and resets the counts, so tests
@@ -30,7 +30,7 @@ pub(crate) enum Counter {
     Caches,
     /// Scans that ran with the GIL released.
     Detached,
-    /// Stand-in-block scans of a UCS-4 haystack (ADR-0033): zero for a
+    /// Stand-in-block scans of a UCS-4 haystack: zero for a
     /// haystack without a lone surrogate, one when one is present.
     Scanned,
 }

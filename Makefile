@@ -19,8 +19,8 @@ build-debug:
 build-release:
 	VIRTUAL_ENV=$(VENV) $(MATURIN) develop --release
 
-# The test build: release plus the work counters the cost tests read
-# (ADR-0028). Never benchmark or ship this build.
+# The test build: release plus the work counters the cost tests read.
+# Never benchmark or ship this build.
 build-test:
 	VIRTUAL_ENV=$(VENV) $(MATURIN) develop --release --features counters
 
@@ -71,7 +71,7 @@ rust-test:
 	cargo test
 
 # The documentation checks (spec/docs/conventions.md, spec/skills/doc_sync.md).
-# `docs-check` runs the ones that need no report (wrap, links, ADRs, counts):
+# `docs-check` runs the ones that need no report (wrap, links, counts):
 # stdlib only, so no venv, and it sits in `make check` right after `fmt`.
 # `docs-report` adds the gate that needs the report to exist, so `work.md`
 # runs it once the report is written, and CI runs it on the PR.

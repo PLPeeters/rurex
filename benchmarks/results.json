@@ -1143,7 +1143,7 @@
     {
       "name": "enc_sub_literal_match",
       "title": "Test 16 \u2014 Encoding regime: sub, literal template, matching",
-      "description": "One document of 1024 K characters, rendered in each storage kind, with CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8 `bytes`; word and match counts agree across the scripts within 2%. Variable: the encoding regime. This row is the literal fast path (ADR-0022): one whole-scan pass and one pre-expanded replacement. `re` matches the UCS buffer directly and pays nothing, so its cold and warm columns are the control: they must agree.",
+      "description": "One document of 1024 K characters, rendered in each storage kind, with CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8 `bytes`; word and match counts agree across the scripts within 2%. Variable: the encoding regime. This row is the literal fast path: one whole-scan pass and one pre-expanded replacement. `re` matches the UCS buffer directly and pays nothing, so its cold and warm columns are the control: they must agree.",
       "pattern": "\\s+",
       "repl": " ",
       "regime_axis": true,

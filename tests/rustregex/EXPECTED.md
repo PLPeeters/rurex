@@ -1,7 +1,7 @@
 # EXPECTED ledger — rust-regex corpus conformance
 
 Every corpus case that does not pass on a layer has a row here
-(bucketed reason), mirroring the ADR-0009 ledger convention for the
+(bucketed reason), mirroring the CPython harness's ledger convention for the
 vendored CPython suite. The harness enforces exhaustiveness in both
 directions: a non-passing case without a row fails the suite, and a
 row whose case passes is reported stale and fails the suite.

@@ -33,7 +33,7 @@ enum Pattern {
 }
 
 /// A compiled regular expression; construct via `rurex.compile` (or
-/// `rurex.Pattern(...)` directly). Mirrors `re.Pattern` (ADR-0008):
+/// `rurex.Pattern(...)` directly). Mirrors `re.Pattern`:
 /// value equality on pattern text + flags, weakref-able, typing-
 /// subscriptable, with a `scanner` for successive match/search.
 #[pyclass(name = "Pattern", module = "rurex", frozen, weakref)]
@@ -259,7 +259,7 @@ fn to_py_spans(s: &str, ascii: bool, start: (usize, usize), spans: &mut [Option<
 /// the clamped indices themselves and nothing is walked. When `units` is
 /// given, `s` is the string's filled UTF-8 cache and the offsets are
 /// counted over its UCS units from the cursor or the text start
-/// (`WarmText`, ADR-0035). Otherwise a single left-to-right walk stops at
+/// (`WarmText`). Otherwise a single left-to-right walk stops at
 /// the farther of the two indices; `endpos=None` and `pos=0` walk nothing.
 /// Unreached indices clamp to the text end, and `endpos < pos` yields
 /// `None`, exactly like `window`.
@@ -332,7 +332,7 @@ fn text_window(
 
 /// `text_window` for the call sites: a view that is the string's filled
 /// UTF-8 cache gets its offsets from the string's UCS units, whose cost
-/// is a vectorized count rather than a decode (ADR-0035).
+/// is a vectorized count rather than a decode.
 fn view_window(
     string: &Bound<'_, PyAny>,
     s: &str,
@@ -400,7 +400,7 @@ where
 /// cannot be paid back: an uncontended detach/attach costs tens of
 /// nanoseconds per step on a 160 KB document (measured), and under GIL
 /// contention a handoff convoys the lock for microseconds, which is why
-/// ADR-0014 found per-scan detaching catastrophic there. Whole-window
+/// per-scan detaching is catastrophic there. Whole-window
 /// scans (`search`, `fullmatch`, `findall`) still pass through
 /// `maybe_detach` once, where the scan really does cover the window and
 /// the GIL can be released for its duration.
@@ -606,7 +606,7 @@ pub(crate) enum Hay<'a> {
 /// engine's own parser) under `cfg`, so syntax errors carry structured
 /// positions for full `re.error` attribute parity. Only the failure
 /// path calls this — the engine parses the pattern itself when it
-/// succeeds, so an accepted pattern is parsed once (ADR-0015).
+/// succeeds, so an accepted pattern is parsed once.
 /// `pattern` becomes the error's `pattern` attribute; `text` is the
 /// (UTF-8 validated) pattern text, as the user wrote it.
 ///
@@ -872,9 +872,8 @@ impl<'py> HayKeep<'py> {
     /// non-ASCII strings are transcoded in Rust (several times
     /// faster than CPython's encoder) into `owned`. The cache of a compact
     /// `str` is only populated on a repeated whole-string read
-    /// (`utf8::fill_on_reuse`, ADR-0034); a non-compact one (a `str`
-    /// subclass instance) is filled on its first read through the end
-    /// (ADR-0032).
+    /// (`utf8::fill_on_reuse`); a non-compact one (a `str`
+    /// subclass instance) is filled on its first read through the end.
     pub(crate) fn hay(&mut self, stand_in: bool) -> PyResult<Hay<'_>> {
         Ok(self
             .hay_impl(None, stand_in, None)?
@@ -1062,7 +1061,7 @@ fn unmatched_text<'py>(py: Python<'py>, string: &Bound<'py, PyAny>) -> PyResult<
 
 /// The haystack of a one-shot call. A bytes-like input is read in place
 /// for the duration of the call, as `re` does, except under the abi3
-/// build, whose 3.10 floor has no `Py_buffer` (ADR-0005): it copies.
+/// build, whose 3.10 floor has no `Py_buffer`: it copies.
 pub(crate) fn extract_hay<'py>(
     bytes_mode: bool,
     obj: &'py Bound<'py, PyAny>,
@@ -1349,7 +1348,7 @@ impl Regex {
 
         // The error-path validator sees the adjusted source (`src`), not
         // the user-visible pattern. A `str` pattern then gets the rewrite
-        // for the engine (ADR-0038, ADR-0039): the rewrite moves
+        // for the engine: the rewrite moves
         // offsets, so the validator keeps the text before it, and every
         // later reader of the pattern (prefilter, retry engine) sees
         // the engine's text.
@@ -1458,12 +1457,12 @@ impl Regex {
     /// Whether the pattern can match the empty string, from the minimum
     /// match length of its parse under the engine's own configuration.
     /// Derived on first use, not at compile time, so that compiling a
-    /// pattern still parses it once (ADR-0015). A pattern that cannot
+    /// pattern still parses it once. A pattern that cannot
     /// match empty never needs CPython's zero-width iteration rules.
     ///
     /// The minimum length, not `is_match("")`: an assertion such as `\b`
     /// has length zero in any text, while a pattern like `a|\b` does not
-    /// match `""` yet has an empty match after an `a` (ADR-0022).
+    /// match `""` yet has an empty match after an `a`.
     ///
     /// The engine accepted this pattern under this configuration, so the
     /// parse cannot fail unless the two configurations have drifted
@@ -1872,7 +1871,7 @@ impl Regex {
                 let retry = slf.retry_engine().map(Arc::as_ref);
                 // One cache bundle for the whole split: `spans_at_*` reads
                 // into the bundle this scope holds, instead of taking one
-                // per piece (ADR-0030). The pieces are Python values built
+                // per piece. The pieces are Python values built
                 // while the bundle is held, so a finalizer that calls back
                 // into this pattern can run inside that scope; it takes
                 // another slot (or the busy path), never this bundle.
@@ -2242,7 +2241,7 @@ impl Regex {
     }
 
     /// Match anchored at the start of the `[pos, endpos)` window.
-    /// The Python 3.15 preferred name (ADR-0007); `re.match` under its
+    /// The Python 3.15 preferred name; `re.match` under its
     /// historic name — both expose the same behavior, like CPython.
     #[pyo3(
         signature = (string, pos = WindowIdx(0), endpos = None),
@@ -2408,7 +2407,7 @@ impl Regex {
     ///
     /// A rurex extension: `re` has no equivalent, and
     /// `len(findall(string))` materialises one value per match for a
-    /// number the caller usually throws away (ADR-0020). The value is
+    /// number the caller usually throws away. The value is
     /// exactly `len(finditer(string, pos, endpos))` — same window, same
     /// left-to-right advancement, including CPython's zero-width rule.
     #[pyo3(
@@ -2606,7 +2605,7 @@ fn anchored_spans(re: &Engine, hay: &[u8], at: usize) -> Option<Spans> {
 ///
 /// A scan loop calls this once per match, so it must not enter
 /// [`Engine::with`] again: that is an atomic take and put of a cache
-/// bundle per match (ADR-0030), and on a short match it is the bulk of the
+/// bundle per match, and on a short match it is the bulk of the
 /// step. `substitute` holds one bundle around its whole loop; an iterator
 /// step (`finditer`, the scanners) takes one per step, which is once per
 /// call.
@@ -3029,8 +3028,8 @@ pub(crate) fn substitute(
             let retry = reg.retry_engine().map(Arc::as_ref);
             let endpos = text_endpos(string, None)?;
             // One cache bundle for the whole scan: `spans_at_*` reads into the
-            // bundle this scope holds, instead of taking one per match
-            // (ADR-0030). The loop never detaches (`per_step`), so a callable
+            // bundle this scope holds, instead of taking one per match.
+            // The loop never detaches (`per_step`), so a callable
             // `repl` runs while this scope holds the bundle; what makes that
             // safe is the handoff's exclusive ownership, not the GIL (there is
             // none on a free-threaded build), and a rurex call from `repl`
@@ -3131,8 +3130,8 @@ pub(crate) fn substitute(
             let retry = reg.retry_engine().map(Arc::as_ref);
             let endpos = b.len();
             // One cache bundle for the whole scan: `spans_at_*` reads into the
-            // bundle this scope holds, instead of taking one per match
-            // (ADR-0030). The loop never detaches (`per_step`), so a callable
+            // bundle this scope holds, instead of taking one per match.
+            // The loop never detaches (`per_step`), so a callable
             // `repl` runs while this scope holds the bundle; what makes that
             // safe is the handoff's exclusive ownership, not the GIL (there is
             // none on a free-threaded build), and a rurex call from `repl`
@@ -3612,7 +3611,7 @@ impl SreScanner {
     }
 }
 
-/// `re.Scanner` (ADR-0009): tokenize a string with a lexicon of
+/// `re.Scanner`: tokenize a string with a lexicon of
 /// `(pattern, action)` pairs. The phrases are combined into one
 /// compound pattern `"(p1)|(p2)|..."`; `scan` walks anchored
 /// `SRE_Scanner` matches and applies the action of the branch that
@@ -3803,8 +3802,8 @@ impl Scanner {
 }
 
 // A pyclass lives inside a `tp_alloc` object, which PyO3 places at 16-byte
-// alignment at best; a more aligned field makes every `&Self` misaligned
-// (ADR-0030). Over-aligned state (an `Engine`) goes behind a `Box`.
+// alignment at best; a more aligned field makes every `&Self` misaligned.
+// Over-aligned state (an `Engine`) goes behind a `Box`.
 const _: () = {
     assert!(std::mem::align_of::<Regex>() <= 16);
     assert!(std::mem::align_of::<FindIter>() <= 16);

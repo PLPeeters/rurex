@@ -28,10 +28,10 @@ regex-syntax = "0.8"
 memchr = "2.8"
 
 [features]
-# Builds the abi3-py310 fallback wheel (ADR-0005); default builds are
+# Builds the abi3-py310 fallback wheel; default builds are
 # version-specific (non-abi3) for maximum speed.
 abi3 = ["pyo3/abi3-py310"]
-# Test-only work counters behind `rurex._counters()` (ADR-0028). Never
+# Test-only work counters behind `rurex._counters()`. Never
 # enabled for release wheels; default and release builds compile it out.
 counters = []
 

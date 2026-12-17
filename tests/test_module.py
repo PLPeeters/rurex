@@ -78,7 +78,7 @@ def test_public_surface():
     )
     # PyO3 maintains __all__ on the extension module; maturin's package
     # shim re-exports the public names through it. The `counters` build
-    # (ADR-0028) adds the private `_counters` and `_layout_off` (ADR-0043),
+    # adds the private `_counters` and `_layout_off`,
     # which are not public surface.
     private = {"_counters", "_layout_off"}
     assert sorted(n for n in rurex.__all__ if n not in private) == sorted(allowed)

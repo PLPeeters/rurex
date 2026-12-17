@@ -1,5 +1,5 @@
 """Layer B — parity: rurex vs stdlib `re` on the vendored rust-regex
-corpus inputs (ADR-0010).
+corpus inputs.
 
 Run explicitly (not collected by a plain `pytest`):
 

@@ -6,7 +6,7 @@ name: macOS
 # capacity reason. This workflow runs when code lands on `main` (or when
 # a release tag is pushed), so it tests a tree that changed, and
 # `macos-retry.yml` re-runs a run whose jobs were cancelled before they
-# started (ADR-0037).
+# started.
 on:
   push:
     branches: [main]

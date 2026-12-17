@@ -15,8 +15,7 @@
 //!
 //! The analysis runs once per pattern, on the first cold transcode, not
 //! at compile time: a pattern that is only ever matched against ASCII
-//! or warm-cache strings never pays for the parse it needs (see
-//! ADR-0015).
+//! or warm-cache strings never pays for the parse it needs.
 //!
 //! The check is deliberately conservative:
 //!
@@ -33,7 +32,7 @@
 //!
 //! The scan reads the PEP 393 UCS buffer through the pointer produced
 //! by `utf8::inspect`, under the same validated-layout contract as the
-//! transcoder (ADR-0012, ADR-0013). For UCS-2/UCS-4 the raw bytes are
+//! transcoder. For UCS-2/UCS-4 the raw bytes are
 //! searched with `memchr` and each hit is checked against the unit
 //! alignment and the zero bytes of the unit; this works on both
 //! endiannesses and avoids a scalar per-unit loop.

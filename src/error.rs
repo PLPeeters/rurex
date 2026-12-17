@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyType};
 
 // PatternError: raised for pattern compilation errors; subclasses
-// `Exception` exactly like `re.error` (ADR-0004). The Rust type is always
+// `Exception` exactly like `re.error`. The Rust type is always
 // `PatternError`; `pattern_error_type` renames the Python class to match
 // `re` on the running interpreter.
 create_exception!(rurex, PatternError, pyo3::exceptions::PyException);
@@ -23,7 +23,7 @@ pub(crate) fn pattern_error_type(py: Python<'_>) -> PyResult<Bound<'_, PyType>> 
 }
 
 // PossessiveQuantifierWarning: a possessive quantifier compiles, but as
-// nested repetition, so it can match differently from `re` (ADR-0041).
+// nested repetition, so it can match differently from `re`.
 create_exception!(
     rurex,
     PossessiveQuantifierWarning,

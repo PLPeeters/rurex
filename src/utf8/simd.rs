@@ -48,10 +48,10 @@
 //! and after `supported()`, and that one un-inlined call is its purpose.
 //! A `cfg_attr`-wrapped `target_feature` is not read as one: the guard
 //! cannot evaluate the condition, so it reports the wrapper and asks for
-//! the attribute to be written directly (ADR-0033). That attribute is not decoration: LLVM
+//! the attribute to be written directly. That attribute is not decoration: LLVM
 //! will not inline a target-feature function into a caller without it, so
 //! a helper that lacks it becomes a *call* per chunk with the stack
-//! traffic that implies. The deferred stand-in scan (ADR-0033) lost six
+//! traffic that implies. The deferred stand-in scan lost six
 //! times its cost that way — 24% of a cold UCS-4 call instead of 4.1% —
 //! and nothing in the source showed it. `tests/test_simd_target_features.py`
 //! enforces the rule, allowlist and all.
@@ -73,7 +73,7 @@
 //! With surrogate stand-ins on, the stand-in block is not tested per
 //! chunk at all: a block character is only ambiguous once a surrogate
 //! has been mapped, so the whole buffer is scanned once, at the first
-//! surrogate, by `super::has_stand_in` (ADR-0033). A haystack without a
+//! surrogate, by `super::has_stand_in`. A haystack without a
 //! surrogate pays nothing for it.
 //! Because bad lanes are diverted first, every lane that reaches the
 //! staging code is a valid code point <= U+10FFFF, which is why the
@@ -153,8 +153,8 @@ unsafe fn transcode_avx2(
     // both a lone surrogate and a real stand-in-block character must
     // raise, and that is proven by one whole-buffer scan at the first
     // surrogate (`scalar_into`), not by observing block characters as
-    // they pass (ADR-0033).
-    // Whether the one-off stand-in-block scan has run (ADR-0033).
+    // they pass.
+    // Whether the one-off stand-in-block scan has run.
     let mut scanned = false;
     let outptr = unsafe { out.as_mut_ptr().add(out.len()) };
     let mut i = 0usize;
@@ -217,8 +217,8 @@ unsafe fn transcode_avx2(
                 } else {
                     // No stand-in-block test here: a block character only
                     // becomes ambiguous once a surrogate is mapped, and
-                    // `scalar_into` scans the whole buffer at that moment
-                    // (ADR-0033). A surrogate-free haystack pays nothing.
+                    // `scalar_into` scans the whole buffer at that moment.
+                    // A surrogate-free haystack pays nothing.
                     unsafe { chunk(v, outptr, &mut written) };
                 }
                 i += 8;
@@ -280,7 +280,7 @@ unsafe fn has_stand_in_block(v: __m256i) -> bool {
 
 /// Whether any of `len` UCS-4 units is a real character from the
 /// stand-in block. Called once per surrogate-bearing haystack, never on
-/// the chunk loop (ADR-0033).
+/// the chunk loop.
 ///
 /// # Safety
 ///
@@ -355,7 +355,7 @@ unsafe fn scalar_into(
                 // A real character from the stand-in block cannot be told
                 // from a mapped surrogate, so a haystack holding both
                 // raises. Scan the whole buffer once here, at the first
-                // surrogate, instead of testing every chunk (ADR-0033).
+                // surrogate, instead of testing every chunk.
                 if !*scanned {
                     *scanned = true;
                     // SAFETY: `src` is the caller's validated buffer.
@@ -703,7 +703,7 @@ mod tests {
     /// raise together wherever they fall (inside one chunk, in different
     /// chunks, in the tail), and either alone transcodes normally. A block
     /// character in an earlier chunk than the surrogate is the case the
-    /// one-off whole-buffer scan covers (ADR-0033): the scan runs at the
+    /// one-off whole-buffer scan covers: the scan runs at the
     /// first surrogate, so nothing earlier has to be remembered.
     #[test]
     fn stand_in_collision_matches_scalar() {

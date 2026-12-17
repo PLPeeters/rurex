@@ -23,11 +23,11 @@
 //!    cache of a compact `str` itself: its buffer is PyMem_Malloc-owned
 //!    and only `PyUnicode_AsUTF8AndSize` may write it under its own
 //!    allocator rules. A second read of the same compact string through
-//!    its end asks CPython to fill it (`fill_on_reuse`, ADR-0034); until
+//!    its end asks CPython to fill it (`fill_on_reuse`); until
 //!    then a re-scan re-transcodes at Rust speed -- cheap. A non-compact
 //!    `str` (a subclass instance) is filled through
 //!    `PyUnicode_AsUTF8AndSize` on its first read through the end that
-//!    passes the prefilter (see below, ADR-0032).
+//!    passes the prefilter (see below).
 //!
 //! ## Object layout is detected, not assumed
 //!
@@ -64,11 +64,11 @@
 //! instances of every width and checks the `data` pointer and the cache
 //! against their text, so a subclass is read exactly like a compact
 //! string. Unlike an exact `str`, a cold subclass instance is also
-//! filled through `PyUnicode_AsUTF8AndSize` (ADR-0032).
+//! filled through `PyUnicode_AsUTF8AndSize`.
 //!
 //! If detection or validation fails, `layout` yields `None` and every
 //! str haystack is read one code point at a time through the C API
-//! (`utf8_by_code_point`, ADR-0043) and transcoded like a UCS-4 string,
+//! (`utf8_by_code_point`) and transcoded like a UCS-4 string,
 //! so a lone surrogate maps exactly as on the fast path. The fast path is
 //! never entered on an unverified layout, so a future CPython change
 //! degrades to "slow", never to "wrong".
@@ -141,7 +141,7 @@ pub(crate) struct Layout {
     /// UCS data start for compact non-ASCII strings. It is also where
     /// a non-compact string (a `str` subclass instance) keeps its
     /// `void *data`: `PyUnicodeObject` appends that field to
-    /// `PyCompactUnicodeObject` (ADR-0032).
+    /// `PyCompactUnicodeObject`.
     pub data_nonascii: usize,
     /// Extra bits before the `state` bitfields: 0 on a GIL build, 6
     /// on a free-threaded one (see `state_bits`).
@@ -389,8 +389,8 @@ pub(crate) fn layout(py: Python<'_>) -> Option<&'static Layout> {
 
 /// The test hook that makes `layout` answer `None`, so the paths that
 /// run without the PEP 393 layout can be tested on an interpreter where
-/// detection succeeds (ADR-0043). Compiled in only with the `counters`
-/// feature (ADR-0028); a release build has neither the flag nor the check.
+/// detection succeeds. Compiled in only with the `counters`
+/// feature; a release build has neither the flag nor the check.
 #[cfg(feature = "counters")]
 pub(crate) mod test_hook {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -529,7 +529,7 @@ enum Stored {
 ///
 /// A compact string holds its UCS data inline. A non-compact one (a `str`
 /// subclass instance, or a pre-3.12 legacy string) holds it behind a
-/// pointer (the field at `data_nonascii`, ADR-0032), which a legacy string
+/// pointer (the field at `data_nonascii`), which a legacy string
 /// that was never readied leaves null.
 fn ucs_data(p: *const u8, l: &Layout, state: u32) -> Option<*const u8> {
     if !l.compact(state) {
@@ -585,8 +585,8 @@ fn inspect<'py>(bound: &Bound<'py, PyString>, l: &Layout) -> Stored {
     Stored::Transcode(kind, len, data)
 }
 
-/// The UCS units of a non-ASCII `str` whose CPython UTF-8 cache is filled
-/// (ADR-0035), borrowed for the call.
+/// The UCS units of a non-ASCII `str` whose CPython UTF-8 cache is
+/// filled, borrowed for the call.
 ///
 /// A character index is a unit index, and the UTF-8 length of the units
 /// before it depends on those units alone, so the byte offset of any
@@ -652,7 +652,7 @@ const CURSOR_MIN_UNITS: usize = 1 << 14;
 /// the address is a hit on the same string, whose text never changes.
 /// The price is that the string outlives its last user reference until
 /// the thread's next qualifying call replaces the entry, or the thread
-/// exits (ADR-0035).
+/// exits.
 struct Cursor {
     string: Py<PyString>,
     /// Character index and the byte offset of that character in the
@@ -854,13 +854,13 @@ impl Window {
 /// window contains, so a required first byte missing from the window
 /// means no match. When it is, return `NoMatch` instead of transcoding.
 /// `cold` is the lazily derived prefilter slot, so a pattern is only
-/// parsed for it once a cold string actually needs the test (ADR-0015).
+/// parsed for it once a cold string actually needs the test.
 /// The prefilter is never applied to ASCII strings, warm CPython
 /// caches, or objects whose layout could not be validated.
 ///
 /// A read that would transcode through the end of the string, on a
 /// string this thread read the same way just before, fills CPython's
-/// UTF-8 cache instead (`fill_on_reuse`, ADR-0034).
+/// UTF-8 cache instead (`fill_on_reuse`).
 pub(crate) fn utf8_of_filtered<'py>(
     bound: &Bound<'py, PyString>,
     cold: Option<&Cold<'_>>,
@@ -886,11 +886,11 @@ pub(crate) fn utf8_of_filtered<'py>(
                 // UTF-8 cache; a call with an earlier `endpos` never does,
                 // because a fill buys a windowed call nothing and, for a
                 // subclass, the probe below would cost O(len) on every
-                // call (ADR-0034).
+                // call.
                 //
                 // A non-compact string (a `str` subclass instance) is
-                // filled on its first such read, as `to_cow` did before
-                // ADR-0032, so a reused instance is encoded once. A lone
+                // filled on its first such read, as `to_cow` did before,
+                // so a reused instance is encoded once. A lone
                 // surrogate cannot be encoded, so the fill is skipped when
                 // the data holds one (it would fail after encoding up to it
                 // on every call) and the windowed transcode below maps it
@@ -926,7 +926,7 @@ pub(crate) fn utf8_of_filtered<'py>(
 }
 
 /// Read the window's code points through the C API and transcode them
-/// like a UCS-4 string (ADR-0043): the path for a `str` whose storage the
+/// like a UCS-4 string: the path for a `str` whose storage the
 /// validated layout cannot describe, because detection failed or the
 /// string is an unready pre-3.12 legacy object.
 ///
@@ -1110,7 +1110,7 @@ unsafe fn has_surrogate(kind: Kind, len: usize, data: *const u8) -> bool {
 ///
 /// A block character is only ambiguous once a lone surrogate has been
 /// mapped to its stand-in, so the transcode asks this once, at the first
-/// surrogate, instead of testing every chunk (ADR-0033). `Ucs1` and
+/// surrogate, instead of testing every chunk. `Ucs1` and
 /// `Ucs2` storage cannot hold a plane-15 code point, so they answer
 /// without reading anything.
 /// # Safety
@@ -1362,7 +1362,7 @@ unsafe fn transcode_scalar(
                 // from. A haystack holding both raises, in either order;
                 // rather than test every unit for the block character,
                 // the whole buffer is scanned once, when the first
-                // surrogate is about to be mapped (ADR-0033). A
+                // surrogate is about to be mapped. A
                 // surrogate-free haystack therefore pays nothing.
                 let units = slice::from_raw_parts(data as *const u32, len);
                 let mut out = String::with_capacity(len);
@@ -1426,10 +1426,10 @@ mod tests {
 
     /// The stand-in-block scan runs at most once per transcode, and never
     /// on a haystack without a lone surrogate: that is the whole point of
-    /// deferring it to the first surrogate (ADR-0033).
+    /// deferring it to the first surrogate.
     /// The deferred scan covers the whole buffer, not the prefix walked so
     /// far: a block character in the first chunk and a surrogate many
-    /// chunks later must still raise, in either order (ADR-0033).
+    /// chunks later must still raise, in either order.
     #[test]
     fn stand_in_collision_is_found_across_many_chunks() {
         let len = 4096;
@@ -1644,7 +1644,7 @@ mod tests {
         }
     }
 
-    /// The code-point path (ADR-0043) answers like the layout path: the
+    /// The code-point path answers like the layout path: the
     /// same text, the same `mapped` and `base`, and the same verdict, for
     /// lone surrogates, stand-in block characters, windows and both
     /// settings of `stand_in`.

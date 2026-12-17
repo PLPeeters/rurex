@@ -1,5 +1,5 @@
 """Mode E — engine-contract discussion report on the vendored
-regex-engine-divergences corpus (ADR-0011).
+regex-engine-divergences corpus.
 
 Run explicitly (not collected by a plain `pytest`):
 
@@ -36,4 +36,4 @@ def test_engine_contract(c):
             f"(python gen_expected.py)"
         )
     # mismatch-adjusted / mismatch-unmapped: reported via the ledger
-    # generator; not failures by design (ADR-0011).
+    # generator; not failures by design.

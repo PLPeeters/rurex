@@ -13,7 +13,7 @@ vendored partially (see below).
   `ground-truth/python.json` and `ground-truth/rust.json` — answers
   recorded by the upstream authors on *their* runtimes.
 
-**These tests are inputs, not oracles** (ADR-0011). The comparison
+**These tests are inputs, not oracles**. The comparison
 targets are live: rurex vs stdlib `re` on this interpreter (mode L),
 and rurex vs the engine contract — the native `regex` crate behavior
 plus rurex's documented adjustments (mode E, using the recorded Rust

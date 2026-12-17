@@ -15,8 +15,7 @@ vendored verbatim.
 of rurex compiles against to 1.13.1; the corpus's expected results are
 the ground truth for *that* engine version. When `Cargo.lock`'s regex
 version is bumped, re-vendor the corpus at the matching tag and
-re-triage the EXPECTED ledger (same rule as the vendored CPython suite,
-ADR-0009).
+re-triage the EXPECTED ledger (same rule as the vendored CPython suite).
 
 Re-download with:
 
@@ -26,7 +25,7 @@ curl -sL https://github.com/rust-lang/regex/archive/refs/tags/1.13.1.tar.gz \
 cp regex-1.13.1/LICENSE-MIT regex-1.13.1/LICENSE-APACHE tests/rustregex/data/
 ```
 
-The corpus is run by `tests/rustregex/` in two layers (ADR-0010):
+The corpus is run by `tests/rustregex/` in two layers:
 
 - **Layer A — binding conformance:** rurex's Python-visible results
   vs the corpus's expected byte-offset spans.

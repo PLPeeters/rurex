@@ -172,7 +172,7 @@ def test_deviation_locale_rejected_everywhere():
 
 
 def test_match_and_prefixmatch_both_ship():
-    # ADR-0007: mirror Python 3.15 — both names, same behavior.
+    # Mirror Python 3.15 — both names, same behavior.
     assert hasattr(rurex, "match")
     assert hasattr(rurex.Pattern, "match")
     assert hasattr(rurex, "prefixmatch")

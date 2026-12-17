@@ -38,7 +38,7 @@ SECTIONS = [
     ("threads_free", "Workers", "{v}"),
     ("threads_pos_gil", "Needle at", "{v}%"),
     ("threads_pos_free", "Needle at", "{v}%"),
-    # Tests 10-19: the encoding-regime matrix (ADR-0025). One table per
+    # Tests 10-19: the encoding-regime matrix. One table per
     # operation and outcome; the sweep value is the regime name.
     ("enc_search_match", "Regime", "{v}"),
     ("enc_search_none", "Regime", "{v}"),
@@ -95,7 +95,7 @@ FORM_COLUMNS = (
 
 
 def rows_for_forms(sweeps: list[dict], label: str) -> list[str]:
-    """One row per swept value, with a column per form (ADR-0025).
+    """One row per swept value, with a column per form.
 
     The size and density families are measured on ASCII `str` and on the
     same document as UTF-8 `bytes`, so one table carries both: scanning

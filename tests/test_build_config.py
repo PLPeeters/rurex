@@ -1,4 +1,4 @@
-"""Release builds never enable the test-only `counters` feature (ADR-0028).
+"""Release builds never enable the test-only `counters` feature.
 
 The feature adds a thread-local update to the per-call path and a private
 `rurex._counters()`; only the test builds (`make build-test`, the CI python

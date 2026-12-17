@@ -30,7 +30,7 @@ or directly:
     maturin develop --release
     maturin develop              # debug
 
-    make build-test       # release build with the work counters (ADR-0028)
+    make build-test       # release build with the work counters
 
 `make build-test` (`maturin develop --release --features counters`) is the
 build the cost tests need: it adds the private `rurex._counters()`.
@@ -38,7 +38,7 @@ Without it those tests skip, unless `RUREX_REQUIRE_COUNTERS=1` is set, which
 makes the missing counters a failure. Never benchmark or publish this
 build; the benchmark runners refuse to start on it
 (`benchmarks/measurement.py`). The one exception is
-`benchmarks/no_layout_speed.py` (ADR-0043), which times the `str` read
+`benchmarks/no_layout_speed.py`, which times the `str` read
 without the PEP 393 layout: `rurex._layout_off` exists only in this build.
 The counters add a constant per call, not per character, so the ratios it
 prints on 1M-character strings hold. It takes the core lock with no cores
@@ -62,9 +62,9 @@ a passing local run can still fail the docs job.
 
 `make check` runs `cargo fmt --check`, `cargo clippy --all-targets --
 -D warnings` (with and without the `counters` feature), `cargo test`,
-`make test-all`, and `tools/check_docs.py` (the wrap rule, links, the ADR
-index and its annotations, the artifact count; see `conventions.md` and
-`skills/doc_sync.md`). The report gate needs the report to exist, so it is
+`make test-all`, and `tools/check_docs.py` (the wrap rule, links, the
+artifact count; see `conventions.md` and `skills/doc_sync.md`). The report
+gate needs the report to exist, so it is
 a separate target, `make docs-report`, run once the report is written.
 `make test-all` builds the counting test extension
 (`make build-test`), runs `pytest tests/` with `RUREX_REQUIRE_COUNTERS=1`,
@@ -146,12 +146,12 @@ the same document as compact ASCII, Latin-1, Cyrillic, Cyrillic plus an
 astral character (each `str` with CPython's UTF-8 cache cold and warm)
 and as UTF-8 `bytes`. A cold row is one rurex has not encoded. rurex
 fills the cache of a string that one thread reads through its end twice
-in a row (ADR-0034), so a cold row rotates over equal copies prepared
+in a row, so a cold row rotates over equal copies prepared
 before the timer, and no call reads the object that the call before it
 read. A warm row is created with two such reads of one string. The run
 aborts if a cold string holds a UTF-8 copy after its timing, if the
 warmer fills nothing, or if `re`'s cold and warm columns disagree,
-because `re` never encodes (ADR-0025).
+because `re` never encodes.
 
 **Run published benchmarks on the benchmark host, not on the laptop.**
 The machine is part of the measurement: published numbers come from
@@ -245,7 +245,7 @@ engine's four bundles with the engine, so a sequential round now reuses
 one and rebuilds nothing, and only more than four searches in flight on
 one engine reach the busy path), `bytes-like-match` calls
 `match(buf, pos)` at every position of a `bytearray` (a one-shot call
-that reads it in place through a held buffer export, ADR-0031; the abi3
+that reads it in place through a held buffer export; the abi3
 wheel and a strided view still copy), `window-search` reads
 `search(s, len - 8, len)` on a cold string, so its cost must not follow
 the document length, and `split-str` splits one large document, where a
@@ -288,7 +288,7 @@ A new SIMD helper is confirmed the same way: build it and a build without
 it, and compare instruction counts on the benchmark host. A missing
 `#[target_feature(enable = "avx2")]` turns an inlined compare into a call
 per chunk — six times the cost, invisible in the source and in a wall
-clock that is already noisy (ADR-0033).
+clock that is already noisy.
 
 The mechanical half is a source test, and its rule is an allowlist, not a
 token search: every function in `src/utf8/simd.rs` carries the attribute
@@ -375,8 +375,8 @@ the other document's file.
   environment.
 - Pushing: `git push -u origin main`. Every push and PR to `main`
   runs CI (`.github/workflows/ci.yml`).
-- macOS arm64 is a separate workflow (`.github/workflows/macos.yml`,
-  ADR-0037) on a code push to `main`, a release tag, or dispatch: it is
+- macOS arm64 is a separate workflow (`.github/workflows/macos.yml`)
+  on a code push to `main`, a release tag, or dispatch: it is
   portability coverage for the source install, not a wheel platform and
   not a PR gate. A job cancelled before its first step is a capacity
   miss; `.github/workflows/macos-retry.yml` re-runs it. `release.yml`
@@ -395,8 +395,7 @@ the other document's file.
 2. Bump the version in **both** `Cargo.toml` and `pyproject.toml`
    (maturin reads the latter, cargo the former; a mismatch is caught by
    building a local wheel and importing it), plus `Cargo.lock` via a
-   build. Update the version sentence in ADR-0005 and any page that
-   names the measured version.
+   build. Update any page that names the measured version.
 3. If the release is about performance, re-run the benchmarks **after**
    the bump so `results.json` records the released version and the
    extension hashes match the wheel.
@@ -419,9 +418,12 @@ and followed by a patch release; the tag is not moved.
 ## Project configuration notes
 
 - `pyproject.toml` uses the `maturin` build backend; the Python
-  requirement (>=3.10) lives there. Wheel strategy is hybrid
-  (ADR-0005): default builds are version-specific; the abi3-py310
-  fallback wheel is built with `--features abi3`.
+  requirement (>=3.10) lives there. Wheel strategy is hybrid: default
+  builds are version-specific; the abi3-py310 fallback wheel is built
+  with `--features abi3`.
+- Release builds use the speed-tuned profile (`opt-level = 3`,
+  `lto = "fat"`, `codegen-units = 1`, `strip = true`) and unwinding
+  panics, because PyO3 catches them.
 - maturin generates a package layout (`rurex/__init__.py` re-exporting
   the extension via `from .rurex import *`); PyO3 maintains `__all__`
   on the extension module, which drives the re-export. The submodule

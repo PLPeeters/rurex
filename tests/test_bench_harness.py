@@ -1,4 +1,4 @@
-"""Unit tests for the benchmark harness's encoding-regime axis (ADR-0025).
+"""Unit tests for the benchmark harness's encoding-regime axis.
 
 `benchmarks/run.py` and `benchmarks/suite.py` publish numbers, so a
 mistake in the regime construction silently produces a wrong page. These
@@ -146,7 +146,7 @@ def test_size_and_density_tests_carry_both_forms():
 
 
 def test_other_tests_stay_single_form():
-    """Threaded and pathological sweeps keep one form (ADR-0025)."""
+    """Threaded and pathological sweeps keep one form."""
     for name in ("pathological", "threads_gil", "threads_free",
                  "threads_pos_gil", "threads_pos_free"):
         test = [t for t in suite.TESTS if t["name"] == name][0]
@@ -273,7 +273,7 @@ def test_every_form_document_carries_the_same_marker_density():
 
 
 def test_the_window_form_times_a_windowed_search():
-    """The row ADR-0034 is about: `search(s, len - 8, len)`."""
+    """The window-bounded transcode row: `search(s, len - 8, len)`."""
     import synthetic
 
     form = synthetic.FORMS["window-search"]
@@ -685,7 +685,7 @@ def test_require_floor_refuses_an_unbounded_run(monkeypatch, tmp_path):
         ab.main()
 
 
-# --- cold rows stay cold under the reuse fill (ADR-0025, ADR-0034) ----------
+# --- cold rows stay cold under the reuse fill ----------
 
 # One thread reading a string through its end twice in a row has its UTF-8
 # cache filled, so a cold row must never read one object twice in a row.

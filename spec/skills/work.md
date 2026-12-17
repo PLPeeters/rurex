@@ -4,7 +4,6 @@ Study documents inside `spec/docs/` directory, this is collection of documents
 describing the current project.
 Read `spec/skills/doc_sync.md`.
 Read `spec/skills/report_tracking.md`.
-Read `spec/skills/adr_tracking.md`.
 The user gives you the task. If they have not given you one, ask; do not
 choose one yourself.
 Before implementing a task, present your implementation plan and wait

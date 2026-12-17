@@ -1,7 +1,7 @@
 """Mode E driver — engine contract: rurex vs the upstream-recorded
 Rust `regex` answers.
 
-Per ADR-0011 this is a *discussion* comparison, never an auto-fail:
+This is a *discussion* comparison, never an auto-fail:
 rurex is expected to behave like the native regex crate *plus rurex's
 documented adjustments* (zero-width must-advance, `$` semantics,
 superset syntax acceptance). A mismatch is classified into:
@@ -102,7 +102,7 @@ def _run_rurex(construct):
 def _documented_adjustment(construct) -> str | None:
     p = construct.pattern
     if any(q in p for q in ("?+", "*+", "++")):
-        return "possessive quantifiers: engine parses as stacked repetition (ADR-0002)"
+        return "possessive quantifiers: engine parses as stacked repetition"
     if "[[:" in p or "\\p" in p or "\\P" in p:
         return "POSIX/Unicode class syntax the engine accepts and re lacks"
     if "\\b{" in p or "\\B{" in p:

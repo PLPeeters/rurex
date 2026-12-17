@@ -500,7 +500,7 @@ three groups:
 
 - **Compile time** ({len(compile_wins)} points): `re`'s parser is
   cheaper than building the automata for these patterns. rurex parses an
-  accepted pattern once (ADR-0015), so what remains is the engine's own
+  accepted pattern once, so what remains is the engine's own
   compile: `03-date/compile-unicode` costs
   {fmt_time(dict((n, v) for n, v, _, _ in compile_wins)[ 'curated/03-date/compile-unicode' ])} against `re`'s
   {fmt_time(dict((n, re_t) for n, _, re_t, _ in compile_wins)['curated/03-date/compile-unicode'])},
@@ -522,7 +522,7 @@ three groups:
   {med[('curated/08-words/all-english', 'python/rurex')] / 56601 * 1e9:.0f} ns per
   match for rurex, {med[('curated/08-words/all-english', 'python/re')] / 56601 * 1e9:.0f} for `re`, and
   {med[('curated/08-words/all-english', 'rust/regex')] / 56601 * 1e9:.0f} for the engine's own loop. The
-  object is a `Match` per match (ADR-0016); the rest is the per-call
+  object is a `Match` per match; the rest is the per-call
   boundary.
 - **Unicode word boundaries on non-ASCII text** ({len(unicode_words)} points,
   `all-russian` and `long-russian`): the engine itself is slower than `re` here — `rust/regex`

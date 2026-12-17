@@ -12,7 +12,7 @@ the title; a test op maps to one operation on a precompiled pattern:
 
 The encoding-regime tests (Tests 10-19) are the exception to "one
 variable": their sweep is the haystack's storage kind and, for `str`,
-the state of CPython's UTF-8 cache. See ADR-0025.
+the state of CPython's UTF-8 cache.
 """
 
 import ctypes
@@ -93,7 +93,7 @@ def form_sweeps(sweeps):
     differs is the engine's class vocabulary (`\d`, `\w` are ASCII-only
     in bytes mode) and the type of the returned objects. Scanning is
     unaffected; dense class-based extraction is not. The results page
-    shows the two forms as columns (ADR-0025).
+    shows the two forms as columns.
     """
     out = []
     for sweep in sweeps:
@@ -413,13 +413,13 @@ TESTS = [
 ]
 
 
-# --- encoding regimes (Tests 10-19, ADR-0025) -------------------------
+# --- encoding regimes (Tests 10-19) -------------------------
 #
 # The engine matches UTF-8; a `str` haystack is only UTF-8 if it is
 # compact ASCII or CPython has already cached its encoding. Every other
 # `str` costs one UCS-to-UTF-8 encode per call, because rurex writes
 # that cache only for a string one thread reads through its end twice in
-# a row (ADR-0034). A cold row therefore rotates over equal copies. These
+# a row. A cold row therefore rotates over equal copies. These
 # tests measure that cost by sweeping the storage kind and the cache
 # state at a fixed document shape. `bytes` is the same characters
 # already encoded, so it pays nothing.
@@ -522,7 +522,7 @@ def warm_utf8_cache(text):
     engine-independent warmer: it makes the storage state a property of
     the document, not of the library under test. `benchmarks/run.py`
     keeps its own warmer on purpose — the warm rows there must prove
-    that *rurex* fills the cache (ADR-0025) — while this one is used
+    that *rurex* fills the cache — while this one is used
     where both A/B sides have to start from the same state.
     """
     ctypes.pythonapi.PyUnicode_AsUTF8.argtypes = [ctypes.py_object]
@@ -605,7 +605,7 @@ _ENCODING_CASES = [
         r"\s+",
         " ",
         None,
-        "the literal fast path (ADR-0022): one whole-scan pass and one "
+        "the literal fast path: one whole-scan pass and one "
         "pre-expanded replacement",
     ),
     (

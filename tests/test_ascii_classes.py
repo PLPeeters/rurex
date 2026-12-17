@@ -1,4 +1,4 @@
-"""Negated classes, `.` and non-ASCII escapes compile under `ASCII` (ADR-0039).
+"""Negated classes, `.` and non-ASCII escapes compile under `ASCII`.
 
 In a `str` pattern `re.ASCII` only restricts `\\w`, `\\d`, `\\s`, `\\b` and
 case folding; a negated class, `.` and `\\xe9` still mean what they mean
@@ -129,7 +129,7 @@ IGNORECASE = stdre.IGNORECASE
 
 # `re` before 3.14 finds no `\B` in an empty string; the engine, and `re`
 # from 3.14, find one at 0. That is by design (tests/rustregex/EXPECTED.md,
-# word-boundary/nb9; ADR-0021) and rurex does not change with the
+# word-boundary/nb9) and rurex does not change with the
 # interpreter, so on older interpreters the oracle's answer for that one
 # case is the 3.14 one. `tests/oracle_drift.py` rewrites the rows of an
 # EXPECTED ledger; this file compares against the live `re` and has no
@@ -884,8 +884,8 @@ def test_set_reports_a_syntax_error_behind_a_size_limit(flags, too_big, bad_firs
 @pytest.mark.parametrize("pattern", [r".", r"\xFF", r"[^a]", r"\S", r"\w", r"[\xe9a]"])
 def test_a_written_non_unicode_group_reads_like_a_scoped_ascii_group(pattern):
     # The scan cannot tell a `(?-u:` that the user wrote from the one
-    # `inline_adjust` writes for `(?a:`, so both are non-Unicode regions
-    # (ADR-0039). `re` rejects `(?-u:`; its `(?a:` twin is the oracle.
+    # `inline_adjust` writes for `(?a:`, so both are non-Unicode regions.
+    # `re` rejects `(?-u:`; its `(?a:` twin is the oracle.
     got = rurex.compile(f"(?-u:{pattern})")
     want = stdre.compile(f"(?a:{pattern})")
     for ch in PROBES + ["\n"]:

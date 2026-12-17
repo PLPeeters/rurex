@@ -20,8 +20,8 @@ loop runs at the quality of the model the session uses.
 ## Both roles
 
 - Follow the repository rules: `spec/docs/index.md`, then
-  `spec/skills/work.md`, `doc_sync.md`, `report_tracking.md`,
-  `adr_tracking.md`, plus `AGENTS.md`.
+  `spec/skills/work.md`, `doc_sync.md`, `report_tracking.md`, plus
+  `AGENTS.md`.
 - `gh` needs `set -a; . ./.env; set +a` in the same command. Never print the
   token, never write it or a remote host address into the repository.
 - Never merge, never push to `main`, never rebase or rewrite a pushed branch.
@@ -63,10 +63,10 @@ loop runs at the quality of the model the session uses.
   PR.
 - Round 0: return `PLAN:` plus the branch name, the files to touch, the
   predicted per-line change inventory (`file:line` with what changes there),
-  the failing repro on `origin/main`, and the ADR number to take from
-  `spec/docs/index.md`. Paste the real output of every command the plan
-  cites. When the issue marks a change optional, say whether the plan takes
-  it and why; the gate classifies that decision. The plan goes to the plan
+  the failing repro on `origin/main`, and the spec docs the plan relies
+  on. Paste the real output of every command the plan cites. When the
+  issue marks a change optional, say whether the plan takes it and why;
+  the gate classifies that decision. The plan goes to the plan
   reviewer, not the owner: the owner has waived the plan-approval step of
   `spec/skills/work.md` for this loop.
 - Round 1, once the plan reviewer answers `NO BLOCKERS`: branch
@@ -110,8 +110,8 @@ Read-only: no edits, no commits, no pushes.
 - Premise: quote the acceptance line from the issue, then judge the PR
   against that branch: a behaviour change where the issue asks for one, an
   honest ledger where the issue offers that branch.
-- Input: the diff against `origin/main`, the ADRs, the report, the issue,
-  the plan, the plan verdict, the numbered findings carried into the
+- Input: the diff against `origin/main`, the report, the issue, the
+  plan, the plan verdict, the numbered findings carried into the
   implementation, and the earlier reviews with the author's replies.
 - Verify every claim yourself: `.venv/bin/python` against `re`, the tests,
   the checks, and CI for that SHA.

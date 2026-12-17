@@ -1,4 +1,4 @@
-"""Every function in the AVX2 transcoder carries the target features (ADR-0033).
+"""Every function in the AVX2 transcoder carries the target features.
 
 ``#[target_feature(enable = "avx2")]`` is not decoration: LLVM refuses to
 inline a function compiled with a target feature into a caller that lacks

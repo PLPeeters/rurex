@@ -115,7 +115,7 @@ def main():
     hdr = """# EXPECTED ledger — regex-engine-divergences (mode L)
 
 Mode L compares rurex with **live** stdlib `re` on the vendored
-constructs (ADR-0011); the harness enforces exhaustiveness in both
+constructs; the harness enforces exhaustiveness in both
 directions. Mode E (vs the recorded Rust answers) currently has zero
 `discuss` rows and needs no ledger.
 

@@ -123,7 +123,7 @@ UCS-to-UTF-8 encode per call while
 is what the borrow path looks like once anything in the process has
 encoded the string. Rows are compared at equal character count, not
 equal bytes. The cold and warm `re` columns are the control: they must
-agree, and a run that disagrees aborts instead of publishing (ADR-0025).
+agree, and a run that disagrees aborts instead of publishing.
 
 ## Environment
 
@@ -814,8 +814,8 @@ asked to do.
 One document of 1024 K characters, rendered in each storage kind, with
 CPython's UTF-8 cache cold and warm for the `str` kinds, and as UTF-8
 `bytes`; word and match counts agree across the scripts within 2%.
-Variable: the encoding regime. This row is the literal fast path
-(ADR-0022): one whole-scan pass and one pre-expanded replacement. `re`
+Variable: the encoding regime. This row is the literal fast path: one
+whole-scan pass and one pre-expanded replacement. `re`
 matches the UCS buffer directly and pays nothing, so its cold and warm
 columns are the control: they must agree.
 

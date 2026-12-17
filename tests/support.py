@@ -36,7 +36,7 @@ def seen_elsewhere():
 def borrows_bytes_like():
     """Whether one-shot calls read a bytes-like haystack in place.
 
-    True except in the abi3 build, which copies it (ADR-0031). Detected by
+    True except in the abi3 build, which copies it. Detected by
     the call holding its buffer: a resize from `repl` is refused only then.
     """
     probe = bytearray(b"a")

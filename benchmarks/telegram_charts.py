@@ -206,7 +206,7 @@ single-threaded.
 Each point runs both input forms. The **str** variant is the real
 task on parsed text: `re` matches the UCS buffer directly, while
 rurex's engine matches UTF-8 and must materialize it. The
-required-first-byte prefilter (ADR-0013) skips that for the 81% of
+required-first-byte prefilter skips that for the 81% of
 posts with no `@` at all; the **19% that carry a mention pay one
 UCS→UTF-8 encode per call**, and that encode is the entire gap on this
 row (×{x('gil', 1, 'str'):.1f} single-threaded,
@@ -215,10 +215,10 @@ post: a cold `str` costs 630 ns, the same object with CPython's UTF-8
 cache already populated costs 126 ns, and the same content as `bytes`
 costs 140 ns — with the encode out of the way, `str` and `bytes` are
 the same engine over the same bytes. rurex does not write that cache
-itself (ADR-0012 rules out writing CPython's buffer); it has CPython
-fill it only for a string that one thread reads through its end twice
-in a row (ADR-0034), and this benchmark reads each post once, so a
-string that nothing else has encoded is encoded on every call. That encode is
+itself; it has CPython fill it only for a string that one thread reads
+through its end twice in a row, and this benchmark reads each post once,
+so a string that nothing else has encoded is encoded on every call. That
+encode is
 already near the hardware limit (about 1.9 GB/s against an AVX2 ceiling
 of 2–3 GB/s, and this host has no AVX-512), so no fast path inside the
 binding removes it; keeping the text as UTF-8 `bytes` does. The
@@ -263,7 +263,7 @@ forms (str ×{x('free', 4, 'str'):.1f}, bytes
 ×{x('free', 4, 'bytes'):.1f}), while rurex bytes still wins
 single-threaded (×{x('free', 1, 'bytes'):.1f}). The four-worker rurex
 cost is per-call result building, not the scan: with per-thread engine
-clones (ADR-0019) a scan-only `is_match` over the same posts inflates
+clones a scan-only `is_match` over the same posts inflates
 1.04× at four workers, while `findall` inflates 1.8× and a `finditer`
 count 2.8×, because every match builds a Python object.
 

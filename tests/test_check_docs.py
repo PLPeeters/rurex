@@ -17,8 +17,8 @@ import check_docs  # noqa: E402
 LONG = "word " * 20  # 100 columns, breakable
 
 
-def flagged(text, adr=False):
-    return [number for number, _, _ in check_docs.violations(text, adr=adr)]
+def flagged(text):
+    return [number for number, _, _ in check_docs.violations(text)]
 
 
 # --- width ---------------------------------------------------------------
@@ -121,7 +121,7 @@ def test_an_indented_block_ends_at_the_first_unindented_line():
     assert flagged(text) == [4]
 
 
-# --- headings, tables, status lines -------------------------------------
+# --- headings and tables -------------------------------------------------
 
 
 def test_a_real_heading_is_exempt():
@@ -141,12 +141,6 @@ def test_a_table_row_is_exempt():
 
 def test_a_single_pipe_is_not_a_table_row():
     assert flagged("|" + LONG) == [1]
-
-
-def test_status_is_exempt_only_in_adr_files():
-    line = "Status: accepted (" + "note " * 30 + ")"
-    assert flagged(line, adr=True) == []
-    assert flagged(line) == [1]
 
 
 # --- scope ---------------------------------------------------------------
@@ -178,122 +172,6 @@ def test_link_findings_sees_a_missing_target(tmp_path):
     )
     findings = check_docs.link_findings(tmp_path, ["docs/here.md"])
     assert findings == ["docs/here.md: link target does not exist: ../nowhere.md"]
-
-
-# --- ADRs ----------------------------------------------------------------
-
-
-def adr_text(number, status="accepted", body=""):
-    return f"# ADR {number}\n\nDate: 2026-12-09\nStatus: {status}\n\n## Context\n\n{body}\n"
-
-
-def index(*names):
-    return " ".join(f"[a](adr/{name})" for name in names)
-
-
-def test_adr_findings_wants_every_record_in_the_index():
-    records = [(0, "0000-a.md", adr_text(0)), (1, "0001-b.md", adr_text(1))]
-    findings = check_docs.adr_findings(index("0000-a.md"), records)
-    assert findings == ["spec/docs/adr/0001-b.md: not listed in spec/docs/index.md"]
-
-
-def test_adr_findings_wants_contiguous_numbering():
-    records = [(0, "0000-a.md", adr_text(0)), (2, "0002-c.md", adr_text(2))]
-    findings = check_docs.adr_findings(index("0000-a.md", "0002-c.md"), records)
-    assert findings == ["spec/docs/adr: numbering gap at ADR-0001"]
-
-
-def test_adr_findings_rejects_duplicate_numbers():
-    records = [
-        (0, "0000-a.md", adr_text(0)),
-        (1, "0001-b.md", adr_text(1)),
-        (1, "0001-c.md", adr_text(1)),
-    ]
-    findings = check_docs.adr_findings(
-        index("0000-a.md", "0001-b.md", "0001-c.md"), records
-    )
-    assert findings == [
-        "spec/docs/adr: ADR-0001 is used by 0001-b.md, 0001-c.md; "
-        "numbers must be unique"
-    ]
-
-
-def test_adr_findings_rejects_a_duplicate_index_entry():
-    records = [(0, "0000-a.md", adr_text(0))]
-    text = "[a](./adr/0000-a.md) [a](./adr/0000-a.md)"
-    assert check_docs.adr_findings(text, records) == [
-        "spec/docs/index.md: adr/0000-a.md listed 2 times"
-    ]
-
-
-def test_adr_findings_requires_a_linked_index_entry():
-    records = [(0, "0000-a.md", adr_text(0))]
-    assert check_docs.adr_findings("see 0000-a.md", records) == [
-        "spec/docs/adr/0000-a.md: not listed in spec/docs/index.md"
-    ]
-
-
-def test_adr_findings_does_not_add_revision_findings_for_duplicates():
-    records = [
-        (0, "0000-a.md", adr_text(0)),
-        (1, "0001-b.md", adr_text(1)),
-        (
-            1,
-            "0001-c.md",
-            adr_text(1, body="This record supersedes ADR-0000."),
-        ),
-    ]
-    findings = check_docs.adr_findings(
-        index("0000-a.md", "0001-b.md", "0001-c.md"), records
-    )
-    assert findings == [
-        "spec/docs/adr: ADR-0001 is used by 0001-b.md, 0001-c.md; "
-        "numbers must be unique"
-    ]
-
-
-def test_adr_findings_wants_the_old_status_annotated():
-    records = [
-        (0, "0000-a.md", adr_text(0)),
-        (1, "0001-b.md", adr_text(1)),
-        (2, "0002-c.md", adr_text(2, body="This record supersedes ADR-0001.")),
-    ]
-    findings = check_docs.adr_findings(
-        index("0000-a.md", "0001-b.md", "0002-c.md"), records
-    )
-    assert findings == [
-        "spec/docs/adr: ADR-0002 revises or supersedes ADR-0001, whose "
-        "Status: paragraph does not name it"
-    ]
-
-
-def test_adr_findings_accepts_a_wrapped_status_paragraph():
-    records = [
-        (0, "0000-a.md", adr_text(0)),
-        (1, "0001-b.md", adr_text(1, status="accepted (superseded by\nADR-0002)")),
-        (2, "0002-c.md", adr_text(2, body="This record supersedes ADR-0001.")),
-    ]
-    assert (
-        check_docs.adr_findings(
-            index("0000-a.md", "0001-b.md", "0002-c.md"), records
-        )
-        == []
-    )
-
-
-def test_adr_findings_reads_both_directions():
-    records = [
-        (0, "0000-a.md", adr_text(0)),
-        (1, "0001-b.md", adr_text(1, body="Its timing was revised by ADR-0002.")),
-        (2, "0002-c.md", adr_text(2)),
-    ]
-    findings = check_docs.adr_findings(
-        index("0000-a.md", "0001-b.md", "0002-c.md"), records
-    )
-    assert findings == [
-        "spec/docs/adr: ADR-0001 says it was revised by ADR-0002 but its "
-        "Status: paragraph does not say so"
-    ]
 
 
 # --- counts --------------------------------------------------------------
@@ -371,17 +249,6 @@ def test_report_findings_ignores_a_heading_inside_a_fence(tmp_path, fence):
     assert check_docs.report_findings(changed, tmp_path, set(changed)) == [
         "spec/report/2026/12/09/report-1-x.md: no 'Docs checked' section (doc_sync.md)"
     ]
-
-
-def test_check_adrs_reports_a_file_that_is_not_a_record(tmp_path):
-    adr_dir = tmp_path / "adr"
-    adr_dir.mkdir()
-    (adr_dir / "0000-format.md").write_text(adr_text(0))
-    (adr_dir / "README.md").write_text("# notes\n")
-    index_path = tmp_path / "index.md"
-    index_path.write_text(index("0000-format.md") + "\n")
-    findings = check_docs.check_adrs(adr_dir, index_path)
-    assert findings == ["README.md: not an ADR record (expected NNNN-name.md)"]
 
 
 # --- the tree ------------------------------------------------------------

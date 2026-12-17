@@ -461,7 +461,7 @@ Everything in this document lives in #link(repo)[the rurex repository]:
 - #link(repo + "/blob/main/src/utf8.rs")[`src/utf8.rs`] — the three ways to obtain a `&str`, and the transcoder behind the cold path.
 - #link(repo + "/blob/main/src/utf8/simd.rs")[`src/utf8/simd.rs`] — the AVX2 kernel and the scalar reference it is tested against.
 - #link(repo + "/blob/main/src/regex.rs")[`src/regex.rs`] — the span walk and the `pos` / `endpos` conversion.
-- #link(repo + "/blob/main/spec/docs/adr/0012-simd-transcoder-and-detected-layout.md")[ADR-0012] and #link(repo + "/blob/main/spec/docs/adr/0013-cold-str-required-prefix-prefilter.md")[ADR-0013] — the decisions, and the alternatives they rejected.
+- #link(repo + "/blob/main/spec/docs/architecture.md")[`spec/docs/architecture.md`] — the current transcoder, layout detection and unsafe-code rules.
 
 #heading(level: 1)[Further reading]
 

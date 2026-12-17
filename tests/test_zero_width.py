@@ -1,5 +1,5 @@
-"""Zero-width iteration parity with CPython >=3.7 (bug fix, ADR-0010
-corpus finding): after an empty match at p, iteration retries at p
+"""Zero-width iteration parity with CPython >=3.7 (bug fix from the corpus
+finding): after an empty match at p, iteration retries at p
 requiring a non-empty match before moving on. The first block pins
 rurex == re on the fixed families; the second block pins the one
 documented by-design divergence (star-quantified empty-able bodies,

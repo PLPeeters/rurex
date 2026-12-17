@@ -8,9 +8,9 @@ engine as a Python package: compile a pattern once, then match `str` (and
 `bytes`) against it with an API modeled on Python's `re` module.
 
 The binding is implemented in Rust with [PyO3](https://pyo3.rs) and built
-and packaged with [maturin](https://www.maturin.rs) (see ADR-0001). The
+and packaged with [maturin](https://www.maturin.rs). The
 Python-visible API mirrors `re`'s names where the engines agree, and Rust
-`regex` semantics live underneath (see ADR-0002).
+`regex` semantics live underneath.
 
 Repository: https://github.com/lorien/rurex
 
@@ -37,7 +37,7 @@ Out of scope (the underlying engine does not support them and never will):
 ## Repository layout
 
 The repository directory is `rex`; the published package, import name,
-and Rust crate are `rurex` (ADR-0003). The name is registered on PyPI
+and Rust crate are `rurex`. The name is registered on PyPI
 by placeholder release 0.0.1.
 
     AGENTS.md            pointer for coding agents (read first)
@@ -54,7 +54,7 @@ by placeholder release 0.0.1.
       match_.rs          the `Match` type returned by search/prefixmatch/finditer
       flags.rs           flag constants and translation to the engine configuration
       error.rs           regex::Error -> rurex.error mapping
-      counters.rs        test-only work counters (`counters` feature, ADR-0028)
+      counters.rs        test-only work counters (`counters` feature)
     tests/               pytest suite (test_*.py)
     spec/
       docs/              design documents (source of truth; see index.md)

@@ -1,4 +1,4 @@
-"""A legacy `str` that was never readied is read by code point (ADR-0043).
+"""A legacy `str` that was never readied is read by code point.
 
 Before CPython 3.12 a `str` could exist in the old wchar_t layout, with no
 PEP 393 storage yet (`PyUnicode_FromUnicode(NULL, n)` makes one, and so

@@ -179,7 +179,7 @@ def test_scanner_match_with_pos_endpos():
 
 # --- work counts -----------------------------------------------------------
 #
-# The counters (ADR-0028) cannot see how far an engine call reads, so these
+# The counters cannot see how far an engine call reads, so these
 # tests pin the structure that bounds it: a miss asks the start-anchored
 # engine once, never the unanchored search engine that would scan on to the
 # next match or the end of the text.
@@ -194,7 +194,7 @@ FAILING_HAYSTACKS = {
         lambda n: warm_utf8_cache("é" + "a" * n),
     ),
     # The first call transcodes the tail; the repeat fills CPython's cache,
-    # so the call reads the string warm (ADR-0034).
+    # so the call reads the string warm.
     "non-ascii, cold": (rurex.compile(r"a+b"), lambda n: "é" + "a" * n),
 }
 

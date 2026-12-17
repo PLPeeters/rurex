@@ -3,7 +3,7 @@ regex-engine-divergences constructs, using exactly the operation the
 corpus encodes (finditer; i/m/s/x flags; everything else ignored).
 
 This is a hard comparison: a mismatch is a signal (bug or a ledgered
-by-design family), per the ADR-0011 discipline.
+by-design family).
 """
 
 from __future__ import annotations

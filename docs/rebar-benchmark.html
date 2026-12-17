@@ -210,7 +210,7 @@ three groups:</p>
 <ul>
 <li><strong>Compile time</strong> (3 points): <code>re</code>'s parser is
   cheaper than building the automata for these patterns. rurex parses an
-  accepted pattern once (ADR-0015), so what remains is the engine's own
+  accepted pattern once, so what remains is the engine's own
   compile: <code>03-date/compile-unicode</code> costs
   5.70 ms against <code>re</code>'s
   3.71 ms,
@@ -232,7 +232,7 @@ three groups:</p>
   45 ns per
   match for rurex, 40 for <code>re</code>, and
   12 for the engine's own loop. The
-  object is a <code>Match</code> per match (ADR-0016); the rest is the per-call
+  object is a <code>Match</code> per match; the rest is the per-call
   boundary.</li>
 <li><strong>Unicode word boundaries on non-ASCII text</strong> (2 points,
   <code>all-russian</code> and <code>long-russian</code>): the engine itself is slower than <code>re</code> here — <code>rust/regex</code>

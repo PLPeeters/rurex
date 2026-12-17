@@ -1,5 +1,5 @@
 """Mode L — live parity vs stdlib `re` on the vendored
-regex-engine-divergences corpus (ADR-0011).
+regex-engine-divergences corpus.
 
 Run explicitly (not collected by a plain `pytest`):
 

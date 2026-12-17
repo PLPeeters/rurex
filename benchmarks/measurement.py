@@ -97,7 +97,7 @@ def forget_last_cold_read():
 
     rurex fills a string's UTF-8 cache when a thread reads the same cold
     string through its end twice in a row, and it identifies that string
-    by address, length and storage width (ADR-0034). A document allocated
+    by address, length and storage width. A document allocated
     at the address of a freed string of the same length and width, which
     the allocator readily hands out, would be taken for that string and
     filled by its first call. Reading one short fresh string replaces
@@ -109,7 +109,7 @@ def forget_last_cold_read():
 
 
 def require_plain_build():
-    """Exit when the installed rurex is the counting test build (ADR-0028).
+    """Exit when the installed rurex is the counting test build.
 
     The counters add work to every call, so no benchmark may time that
     build. Every measured point picks its CPUs through

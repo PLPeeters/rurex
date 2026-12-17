@@ -1,9 +1,9 @@
 # Documentation Sync
 
-`spec/docs/` carries the current truth, an ADR carries the history of a
-decision, and `spec/report/` carries one session. A change is not done
-until every claim it touches is either verified or corrected: the code and
-the documents move in the same commit, never in a follow-up.
+`spec/docs/` carries the current truth, and `spec/report/` carries one
+session. A change is not done until every claim it touches is either
+verified or corrected: the code and the documents move in the same
+commit, never in a follow-up.
 
 `work.md` requires the sync at the finish point; this file is the
 procedure. The rules the procedure applies (how a claim must be written)
@@ -27,9 +27,6 @@ live in `spec/docs/conventions.md`, "Claims"; the mechanical half is
    true for an exact `str` and became false for a subclass.
 4. **Correct the topical document in this commit**, and the records that
    depend on it:
-   - a revised or superseded ADR: annotate the *old* record's `Status:`
-     paragraph with this record's number (`adr_tracking.md`);
-   - a new ADR: add it to `spec/docs/index.md`;
    - `testing.md` or `dev.md` when the steps they describe changed;
    - `api.md` when the public contract changed, `architecture.md` when a
      path changed.
@@ -53,9 +50,8 @@ until it can be, or say what would test it.
 
 `make docs-check` (inside `make check`) and `make docs-report` run
 `tools/check_docs.py`, which checks what prose cannot be trusted to carry:
-the 80-column wrap, relative links, the ADR index and numbering, ADR
-`Status:` annotations against the records that revise them, and the
-artifact count in `dev.md` against the release workflow. `docs-report`
+the 80-column wrap, relative links, and the artifact count in `dev.md`
+against the release workflow. `docs-report`
 adds the one check that needs the report to exist: a change touching
 `spec/docs/` must add a report with a `### Docs checked` section, compared
 against `BASE` (`origin/main` by default). It cannot check whether the

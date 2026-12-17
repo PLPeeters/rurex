@@ -15,7 +15,7 @@ module, `rurex`.
     src/prefilter.rs           lazily derived first-byte prefilter for cold str
     src/flags.rs               flag bit constants -> engine configuration
     src/error.rs               regex::Error -> rurex.error (Exception subclass)
-    src/counters.rs            test-only work counters (`counters` feature, ADR-0028)
+    src/counters.rs            test-only work counters (`counters` feature)
         |
     src/lib.rs  #[pymodule]    module init, module-level functions (compile, escape)
 
@@ -57,15 +57,13 @@ that differs from `re`'s. This is a known defect.
 
 One text rewrite follows those passes. In a `str` pattern, `\s` and `\S`
 become `[\s\x1C-\x1F]` and `[^\s\x1C-\x1F]` wherever Unicode matching is
-on (the engine's `\s` lacks the information separators that `re`'s has;
-[adr/0038-information-separators-in-whitespace.md](adr/0038-information-separators-in-whitespace.md)).
+on (the engine's `\s` lacks the information separators that `re`'s has).
 Where it is off (the `ASCII` flag, or a `(?-u:` group, which `(?a:`
 becomes and which a pattern may also hold as written) the
 engine refuses every construct that could match invalid UTF-8, so the
 rewrite turns each one into a Unicode island, `(?u-i:…)`: negated
 classes, `\S` `\W` `\D`, `.` and classes with a member above U+007F,
-with ASCII-only case folding spelled out in the island
-([adr/0039-ascii-str-patterns-use-unicode-islands.md](adr/0039-ascii-str-patterns-use-unicode-islands.md)).
+with ASCII-only case folding spelled out in the island.
 The scan follows scoped flag groups and verbose mode. The engine and
 everything derived from the pattern text (prefilter, empty-match test,
 retry engine) read the rewritten text, while the validator and the
@@ -77,19 +75,18 @@ what the engine still refuses in a class the rewrite leaves as written.
 `RegexSet` applies the same rewrite, builds the set first and runs the
 validator only on the first pattern that fails to compile alone.
 Parsing every accepted pattern twice is what made rurex 1.4–2.5× the
-engine's compile time; [adr/0015-single-parse-compile.md](adr/0015-single-parse-compile.md)
-records the ordering.
+engine's compile time; the ordering keeps that to one parse.
 
 Each thread also keeps a one-entry front for the module cache: the
 most recent (pattern bytes, flags, handle) is compared by slice, with
 no lock and no hash, and a generation counter bumped by `purge()`
 invalidates it everywhere. A call that misses the front writes its
 pattern into the front's own key buffer and asks the shared cache with
-it, so alternating between cached patterns allocates nothing
-([adr/0036-constant-per-call-costs.md](adr/0036-constant-per-call-costs.md)). Module functions call the same
-Rust implementation as the `Regex` methods instead of dispatching
-through Python, so a module call costs a handful of instructions more
-than a compiled-pattern call rather than a method lookup.
+it, so alternating between cached patterns allocates nothing. Module
+functions call the same Rust implementation as the `Regex` methods
+instead of dispatching through Python, so a module call costs a handful
+of instructions more than a compiled-pattern call rather than a method
+lookup.
 
 `rurex.compile_set` does the same for `regex::RegexSet`,
 storing one program that answers membership for all patterns in a
@@ -121,8 +118,7 @@ stored program.
   `regex` crate, same source and flags) for the match starting exactly
   at the window start, with the text before `pos` still visible to
   `^`/`\b`, so a miss costs what the pattern needs to fail there rather
-  than a scan to the next match
-  ([adr/0026-start-anchored-match.md](adr/0026-start-anchored-match.md)).
+  than a scan to the next match.
 - `pos`/`endpos` become byte bounds in one place (`text_window`) for
   `search`, `match`, `fullmatch`, `findall`, `finditer`, `count` and the
   scanners. ASCII `str` and `bytes` take the clamped indices as byte
@@ -136,9 +132,7 @@ stored program.
   reference to that string, which is why its address cannot be confused with
   another's. Any other view (a cold string is transcoded for the window
   only, below) walks characters; the scanner and `finditer` convert
-  incrementally
-  ([adr/0027-window-conversion.md](adr/0027-window-conversion.md),
-  [adr/0035-warm-pos-from-ucs-units.md](adr/0035-warm-pos-from-ucs-units.md)).
+  incrementally.
 - `sub`/`subn` take a whole-scan literal path when the parsed template
   has no group reference and the pattern cannot match empty text: one
   `find_iter` scan (spans only, no captures) appends each gap and the
@@ -148,14 +142,12 @@ stored program.
   general path's. "Can match empty" (`minimum_len() == Some(0)` of the
   engine source's HIR) is computed lazily on the first literal `sub`,
   like the prefilter and the retry engine, to keep the single-parse
-  compile (ADR-0015). Every other `sub` takes the general path, which
+  compile. Every other `sub` takes the general path, which
   expands templates directly into the output buffer and counts
-  characters only for a callable `repl` (see
-  [adr/0022-whole-scan-literal-sub.md](adr/0022-whole-scan-literal-sub.md)).
+  characters only for a callable `repl`.
   Parsed templates (with that pre-expanded literal) are cached per
   pattern, 16 entries FIFO, for `sub`, `subn` and `Match.expand`; a
-  template that fails to parse is not cached
-  ([adr/0036-constant-per-call-costs.md](adr/0036-constant-per-call-costs.md)).
+  template that fails to parse is not cached.
 - Results are converted back to Python objects (`Match`, tuples, lists)
   after the scan, under the GIL.
 - On free-threaded CPython a whole-scan `findall` is the one workload
@@ -165,24 +157,22 @@ stored program.
   shared reference-count paths. The engine does scale (`is_match`:
   1.04× at four workers), so the remaining lever is fewer Python objects
   per call, which is an open API question.
-- Every engine owns the caches it searches with (`src/engine_cache.rs`,
-  ADR-0030). A search takes a bundle (a lazy-DFA `meta::Cache` plus a
+- Every engine owns the caches it searches with (`src/engine_cache.rs`).
+  A search takes a bundle (a lazy-DFA `meta::Cache` plus a
   capture-location scratch) out of one of the engine's four
   cache-line-padded atomic slots, runs on it exclusively, and puts it
   back: no lock, no shared cache. A shared `regex::Regex` serves all
   threads but its owner through a mutex-guarded pool, which is what
   stopped short-haystack scans from scaling (134 ns per `is_match` at
-  four free-threaded workers against 89 ns with a cache the thread owns,
-  ADR-0019). A search that finds all four slots taken uses a bounded
+  four free-threaded workers against 89 ns with a cache the thread owns).
+  A search that finds all four slots taken uses a bounded
   per-thread table of 16 bundles keyed by a never-reused engine id (a
   stale entry of a dropped engine is never hit again). Storage is at most
   four bundles per engine, freed with the pattern, plus 16 per thread.
 - The capture scratch is part of that bundle, so a `search`, a
   `finditer` step, a scanner step, the loop of `sub`'s general path, a
   whole `split` loop or a grouped `findall` match fills scratch instead
-  of allocating a `Captures` (see
-  [adr/0017-thread-local-capture-locations.md](adr/0017-thread-local-capture-locations.md),
-  whose scratch location ADR-0030 changed). The `fullmatch` and
+  of allocating a `Captures`. The `fullmatch` and
   start-anchored engines are built on first use and own their own
   slots.
 - A `Match` holds its group spans inline for up to four groups (group 0
@@ -203,12 +193,11 @@ stored program.
   resizable. The abi3 build (no `Py_buffer` before 3.11) and any object
   that refuses the flat export use a memoryview slice instead. Only a
   strided memoryview, which has no byte layout to slice, is flattened
-  whole. See
-  [adr/0016-per-match-object-cost.md](adr/0016-per-match-object-cost.md).
+  whole.
 - `count` is the counting shape of the same whole-scan path: one Rust
   pass with `find_at` (group 0 only), no `Match`, no capture group and
   no result value, one integer at the end — the only entry point whose
-  cost does not grow with the number of matches (ADR-0020).
+  cost does not grow with the number of matches.
 - `findall` is a dedicated whole-scan path: every match's spans are
   collected in one flat buffer in a single Rust pass (no `Captures`
   object and no per-match `Vec`; patterns without groups use
@@ -246,20 +235,15 @@ is the only expected failure at the boundary and always maps to
 ## Memory and safety
 
 `unsafe` is confined to the `str` haystack fast path (`src/utf8.rs`,
-`src/utf8/simd.rs`, and the UCS scan in `src/prefilter.rs`), authorized
-by [adr/0012-simd-transcoder-and-detected-layout.md](adr/0012-simd-transcoder-and-detected-layout.md),
-[adr/0013-cold-str-required-prefix-prefilter.md](adr/0013-cold-str-required-prefix-prefilter.md),
-and [adr/0014-gil-released-transcode.md](adr/0014-gil-released-transcode.md);
-to the cache handoff in `src/engine_cache.rs` (one `Box::from_raw` in
+`src/utf8/simd.rs`, and the UCS scan in `src/prefilter.rs`); to the
+cache handoff in `src/engine_cache.rs` (one `Box::from_raw` in
 `Handoff::drop`, the dereference of a held slot pointer, one
-`ManuallyDrop::take`), authorized by
-[adr/0030-engine-cache-handoff.md](adr/0030-engine-cache-handoff.md),
-and to the `Py_buffer` export of a bytes-like object, `Export` in
-`src/regex.rs` (`PyObject_GetBuffer`, `PyBuffer_Release`, one
-`slice::from_raw_parts`) and the `bytes` allocation in `buffer_piece`,
-authorized by [adr/0031-borrow-bytes-like-one-shot.md](adr/0031-borrow-bytes-like-one-shot.md).
-A pyclass must not need more than 16-byte alignment, so over-aligned
-state (an `Engine`) sits behind a `Box` (ADR-0030).
+`ManuallyDrop::take`); and to the `Py_buffer` export of a bytes-like
+object, `Export` in `src/regex.rs` (`PyObject_GetBuffer`,
+`PyBuffer_Release`, one `slice::from_raw_parts`) and the `bytes`
+allocation in `buffer_piece`. A pyclass must not need more than
+16-byte alignment, so over-aligned state (an `Engine`) sits behind a
+`Box`.
 Everything else relies on PyO3 and the regex crates handling their own
 internals. Wrapper types own their data; nothing borrowed from Python
 outlives a call except through PyO3's checked lifetimes.
@@ -271,13 +255,12 @@ free-threaded object headers, `wstr_length` before 3.12, the widened
 and validated once per process** when the module is imported; if
 validation fails, a `str` is read one code point at a time through
 `PyUnicode_ReadChar` and transcoded like a UCS-4 string, so the answers
-are the fast path's, a lone surrogate included, only slower (ADR-0043).
+are the fast path's, a lone surrogate included, only slower.
 Never hard-code those offsets. The validation also builds `str` subclass
 instances to prove the non-compact `data` pointer. The cell is a
 `PyOnceLock`, so a thread waiting on it is detached and cannot deadlock
 a free-threaded stop-the-world collection; detection runs at import, so
-a finalizer that calls rurex cannot re-enter it during a first call
-(ADR-0032, decisions 6 and 7).
+a finalizer that calls rurex cannot re-enter it during a first call.
 
 ## Text transcoding
 
@@ -297,15 +280,15 @@ UTF-8, so a `str` haystack must be viewed as UTF-8, in three ways
    everywhere else (~0.48 GB/s). For a source of at least 32 KB the
    GIL is released around the transcode, so other Python threads can
    run during the encode; shorter sources stay GIL-held because the
-   handoff would cost more than the encode (ADR-0014).
+   handoff would cost more than the encode.
 
    A lone surrogate is mapped to the private-use stand-in block while
-   the engine reads the text (ADR-0023). A real block character would be
+   the engine reads the text. A real block character would be
    indistinguishable from a mapped one, so a haystack holding both
    raises; that is proven by one scan of the UCS-4 units being
    transcoded (the call's window, see below), run when the first
    surrogate is about to be mapped, so a haystack without a surrogate
-   pays nothing for the check (ADR-0033).
+   pays nothing for the check.
 
 Three paths make CPython fill that cache: the reuse fill described
 next; the first read of a `str` subclass instance through its end (see
@@ -317,7 +300,7 @@ cache or ASCII data, and `Match.endpos` is a stored field. One
 `finditer` step does not warm a string. The benchmark's warm encoding
 regime is built with two whole-string reads in a row, and its cold
 regime rotates over equal copies so that no string is read twice in a
-row (`docs/benchmarks.md`, ADR-0025).
+row (`docs/benchmarks.md`).
 
 A cold call transcodes, and runs the prefilter over, only the units it
 can read: `[pos - 1, endpos)` clamped to the string, because a UCS index
@@ -331,17 +314,14 @@ thread read the same way just before, fills CPython's cache with
 `PyUnicode_AsUTF8AndSize` instead (`fill_on_reuse`, keyed on a
 thread-local address record that holds no reference) and every later
 call borrows it. A lone-surrogate string cannot be filled and is not
-retried. Measured effect and the rejected alternatives:
-[adr/0034-window-bounded-transcode.md](adr/0034-window-bounded-transcode.md);
-the warm read that followed the fill, and the lexer loop it makes linear:
-[adr/0035-warm-pos-from-ucs-units.md](adr/0035-warm-pos-from-ucs-units.md).
+retried. The next section describes the warm read that followed the
+fill and the lexer loop it makes linear.
 
 A `str` subclass instance is not compact: its UCS data sits behind
 the `data` pointer that `PyUnicodeObject` appends to the compact
 fields. The validated layout covers that pointer too, so a subclass
 takes the same three routes as an exact `str` (lone surrogates and the
-prefilter included), and no overridden method is called, as in `re`;
-see [adr/0032-str-subclass-same-path.md](adr/0032-str-subclass-same-path.md).
+prefilter included), and no overridden method is called, as in `re`.
 One difference: after the prefilter, a cold non-ASCII subclass instance
 fills its own UTF-8 cache with `PyUnicode_AsUTF8AndSize` on its first
 read through the end, and borrows it, so a reused instance is encoded
@@ -351,19 +331,19 @@ transcode, so its cost does not follow the string length. An instance
 that holds a lone surrogate (found by one pass over its units, made on
 a read through the end only) skips the fill and takes the windowed Rust
 transcode. An exact `str` is filled only by the reuse fill. Both fills
-hold the GIL, so they do not get ADR-0014's GIL release. The legacy
+hold the GIL, so they do not get the transcode's GIL release. The legacy
 `Scanner.scan` takes CPython's `str` extraction before the layout.
 Otherwise only an object whose layout cannot be validated, or a
 pre-3.12 legacy string that was never readied, is read without the
 layout: `utf8_by_code_point` reads the call's window through
 `PyUnicode_ReadChar` and transcodes it as UCS-4 units, so it maps lone
 surrogates and applies the stand-in collision rule like the layout path.
-It fills no cache and applies no prefilter (ADR-0043).
+It fills no cache and applies no prefilter.
 
 The prefilter is derived from `regex-syntax`'s prefix-literal
 extractor on the first cold transcode, not at compile time, and cached
 on the pattern: a pattern that is only ever matched against ASCII or
-warm-cache strings never pays for the parse it would need (ADR-0015).
+warm-cache strings never pays for the parse it would need.
 When every possible match starts with one of at most three distinct
 ASCII bytes, that byte is searched in the raw UCS storage (with
 unit-alignment checks for UCS-2/UCS-4). Its absence means no match can
@@ -371,8 +351,7 @@ exist, so the query returns its no-match answer without transcoding;
 for `split`, `sub` and `subn` that answer is `re`'s own: the haystack
 itself (a plain `str` copy for a subclass instance) as the lone `split`
 element or the `sub` result, with a count of 0. The prefilter is only
-consulted on the cold path; see
-[adr/0013-cold-str-required-prefix-prefilter.md](adr/0013-cold-str-required-prefix-prefilter.md).
+consulted on the cold path.
 
 The detach is safe because `utf8_of_filtered` holds the
 `Bound<PyString>` for the whole call and `str` is immutable: the UCS
@@ -407,9 +386,7 @@ stays inside the allocation, because the export blocks the resize. `re`
 has the same exposure there. `finditer` and the scanners ask
 `extract_snapshot_hay` instead, which always copies, because the
 iterator outlives the call. The abi3 build copies everywhere:
-`Py_buffer` is stable-ABI only from 3.11 and the wheel targets 3.10
-(ADR-0005). See
-[adr/0031-borrow-bytes-like-one-shot.md](adr/0031-borrow-bytes-like-one-shot.md).
+`Py_buffer` is stable-ABI only from 3.11 and the wheel targets 3.10.
 
 The transcoded buffer lives for the duration of the call (`HayKeep`),
 so re-scans of a string only rurex touched re-transcode each time —

@@ -195,8 +195,8 @@ def test_surrogate_group_text_is_restored():
 
 
 # A subclass instance fills CPython's UTF-8 cache on its first use, as it
-# did before ADR-0032, so a reused instance is encoded once. An exact
-# `str` is filled only by a second read through its end (ADR-0034).
+# before, so a reused instance is encoded once. An exact
+# `str` is filled only by a second read through its end.
 # `sys.getsizeof` counts the cache.
 COLD = ["héllo c wörld", "مرحبا c م", "\U0001f600 c \U0001f600"]
 ENTRIES = {
@@ -255,7 +255,7 @@ def test_an_exact_str_is_transcoded_and_not_filled_by_its_first_call(
     counted, entry, text
 ):
     # Only a second read through the end fills an exact `str`
-    # (`fill_on_reuse`, ADR-0034); a subclass fills on its first one.
+    # (`fill_on_reuse`); a subclass fills on its first one.
     seen_elsewhere()
     hay = fresh_exact(text)
     pattern = rurex.compile("c")

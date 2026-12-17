@@ -1,4 +1,4 @@
-"""`Pattern.count`: a rurex extension (ADR-0020).
+"""`Pattern.count`: a rurex extension.
 
 The contract is exact: the count equals the number of items the same
 pattern's `finditer` yields over the same window, and the number of
@@ -121,7 +121,7 @@ def test_count_large_haystack_gil_released_path():
 
 
 def test_count_is_a_pattern_method_only():
-    # The surface decision (ADR-0020): the method exists on rurex.Pattern,
+    # The surface decision: the method exists on rurex.Pattern,
     # nothing is added to the module namespace, and `re` has no such name.
     assert not hasattr(stdre.Pattern, "count")
     assert hasattr(rurex.Pattern, "count")

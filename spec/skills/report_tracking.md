@@ -24,7 +24,7 @@ The report opens with what was done, then the suggestions:
   command, the test). Required when the change touches `spec/docs/`:
   `make docs-report` fails a change that edits `spec/docs/` without a new
   report carrying this section. See `doc_sync.md`.
-- `### Spec/ADR amendments` — spec/doc/ADR changes suggested.
+- `### Spec amendments` — spec/doc changes suggested.
 - `### Future-task notes` — reminders for work that later tasks must do.
 - `### Tooling/process` — environment, toolchain, or workflow learnings.
 

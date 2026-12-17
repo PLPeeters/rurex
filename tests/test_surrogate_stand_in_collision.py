@@ -21,8 +21,8 @@ BLOCK_HIGH = chr(0xF07FF)
 
 
 class Sub(str):
-    """A `str` subclass reads through the same path as an exact `str`
-    (ADR-0032), so the collision check applies to it too."""
+    """A `str` subclass reads through the same path as an exact `str`,
+    so the collision check applies to it too."""
 
 
 # Characters between the two, chosen to cross the 8-unit SIMD chunk, the
@@ -120,7 +120,7 @@ def test_opted_out_pattern_block_character_alone_matches(gap):
 
 
 def test_the_block_scan_is_counted_and_needs_a_surrogate(counted):
-    """ADR-0033: the collision check is one scan, run only with a surrogate."""
+    """The collision check is one scan, run only with a surrogate."""
     ucs4 = chr(0x1F600) + " " + "мир " * 400
     work = counted(lambda: rurex.search(".", ucs4))
     # `scanned == 0` only means something if the string was transcoded:

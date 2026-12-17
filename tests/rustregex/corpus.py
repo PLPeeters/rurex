@@ -1,4 +1,4 @@
-"""Loader for the vendored rust-regex testdata corpus (ADR-0010).
+"""Loader for the vendored rust-regex testdata corpus.
 
 Normalizes the TOML `[[test]]` entries (see PROVENANCE.md for the
 pinned tag) into flat `Case` records consumed by the two harness

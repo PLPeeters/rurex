@@ -167,7 +167,7 @@ def test_clamping_cases_equal_re(pattern, text):
 
 # --- work counts -----------------------------------------------------------
 #
-# The counters (ADR-0028) count the characters rurex walks and transcodes
+# The counters count the characters rurex walks and transcodes
 # and the engine calls it makes, so the tests pin the work, not the time.
 
 

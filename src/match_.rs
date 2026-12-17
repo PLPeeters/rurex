@@ -477,7 +477,7 @@ impl Match {
             }
         } else {
             // A template holding a lone surrogate is read through its
-            // surrogate-pass bytes (ADR-0023); `to_str()` alone would
+            // surrogate-pass bytes; `to_str` alone would
             // reject it as "invalid template".
             let text = template
                 .cast::<PyString>()
@@ -601,5 +601,5 @@ impl Match {
     }
 }
 
-// A pyclass must not need more than 16-byte alignment (ADR-0030).
+// A pyclass must not need more than 16-byte alignment.
 const _: () = assert!(std::mem::align_of::<Match>() <= 16);

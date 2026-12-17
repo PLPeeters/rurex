@@ -1,4 +1,4 @@
-"""Speed of a cold `str` read with and without the PEP 393 layout (ADR-0043).
+"""Speed of a cold `str` read with and without the PEP 393 layout.
 
 Needs the `counters` build, which carries the `_layout_off` hook:
 

@@ -1,5 +1,5 @@
 """Compatibility tests for `rurex.Pattern` against `re.Pattern`
-(ADR-0008): value equality, weakrefs, typing subscription, read-only
+: value equality, weakrefs, typing subscription, read-only
 `groupindex`, and `scanner` semantics."""
 
 import re as stdre

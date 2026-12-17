@@ -114,8 +114,8 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
         }
     }
 
-    // The engine sees the patterns as `str` patterns are rewritten for it
-    // (ADR-0038, ADR-0039). A rejected set is explained from the text as
+    // The engine sees the patterns as `str` patterns are rewritten for it.
+    // A rejected set is explained from the text as
     // written, which keeps positions (`rejected`).
     let rewritten: Vec<Option<String>> = texts
         .iter()
@@ -275,5 +275,5 @@ impl RegexSet {
     }
 }
 
-// A pyclass must not need more than 16-byte alignment (ADR-0030).
+// A pyclass must not need more than 16-byte alignment.
 const _: () = assert!(std::mem::align_of::<RegexSet>() <= 16);

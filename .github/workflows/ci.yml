@@ -30,7 +30,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy -- -D warnings
       - run: cargo clippy --features counters -- -D warnings
-      # The abi3-py310 fallback wheel (ADR-0005) compiles a different set
+      # The abi3-py310 fallback wheel compiles a different set
       # of code (no `Py_buffer` before 3.11).
       - run: cargo clippy --all-targets --features abi3 -- -D warnings
       - run: cargo test
@@ -39,7 +39,7 @@ jobs:
 
   docs:
     # The documentation checks (spec/docs/conventions.md, spec/skills/doc_sync.md):
-    # wrap, links, ADR index and annotations, counts, and the report's
+    # wrap, links, counts, and the report's
     # `Docs checked` section against the base branch. Standard-library Python
     # only, so there is nothing to install and a failure is named instead of
     # hiding inside another job's log.
@@ -107,7 +107,7 @@ jobs:
       - name: Build extension and run tests
         env:
           # The cost tests read the `counters` build's work counters
-          # (ADR-0028); a build without them fails instead of skipping.
+          # counters; a build without them fails instead of skipping.
           RUREX_REQUIRE_COUNTERS: "1"
         run: |
           # Free-threaded cells arrive with .venv already created from
@@ -132,7 +132,7 @@ jobs:
             tests/rustregex/vendored_corpus_parity.py \
             tests/divergences/vendored_divergences_live.py \
             tests/divergences/vendored_divergences_engine.py -q
-      - name: abi3 build (3.10 floor, ADR-0005)
+      - name: abi3 build (3.10 floor)
         # The abi3-py310 wheel reads bytes-like haystacks through the
         # memoryview route, which the default build never compiles.
         # `counters` is on because the cost tests need it under

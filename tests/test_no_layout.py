@@ -1,8 +1,8 @@
 """A `str` keeps `re` parity when the PEP 393 layout was not validated.
 
-If the import-time layout detection fails (ADR-0012, ADR-0032), rurex
+If the import-time layout detection fails, rurex
 reads a `str` through CPython's C API one code point at a time and maps
-lone surrogates like the transcoder does (ADR-0043). Before that, such a
+lone surrogates like the transcoder does. Before that, such a
 build sent every `str` through CPython's strict UTF-8 encoder, and a lone
 surrogate raised `UnicodeEncodeError` where `re` matches.
 

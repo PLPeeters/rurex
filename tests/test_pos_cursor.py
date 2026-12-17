@@ -1,11 +1,11 @@
-"""The per-thread `pos` cursor on large warm non-ASCII strings (ADR-0035).
+"""The per-thread `pos` cursor on large warm non-ASCII strings.
 
 A call on a warm non-ASCII `str` finds the byte offset of `pos` by counting
 UCS units from the nearer of the text start and the thread's cursor. The
 cursor holds a strong reference to the string it points into, so its
 address cannot name another string. These tests check that the answers
 equal `re`'s wherever the cursor stands, and that the reference is held
-and released as the ADR states.
+and released as described.
 """
 
 import gc

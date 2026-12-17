@@ -22,7 +22,7 @@ import pytest
 import rurex
 from support import borrows_bytes_like, gil_enabled
 
-# The abi3 build copies a bytes-like haystack (ADR-0031): nothing is held.
+# The abi3 build copies a bytes-like haystack: nothing is held.
 needs_borrow = pytest.mark.skipif(
     not borrows_bytes_like(), reason="abi3 build copies bytes-like haystacks"
 )
@@ -385,7 +385,7 @@ def test_gil_is_released_only_while_scanning_bytes_data(counted, writable, make)
 @pytest.mark.parametrize("kind", ["bytes", "bytearray"])
 def test_gil_handling_of_a_regex_set_scan(counted, kind):
     # `RegexSet` scans from the 4 KB gate up follow the same rule (the
-    # gate itself is ADR-0036's).
+    # gate itself is the same).
     data = b"a" * 8192
     hay = data if kind == "bytes" else bytearray(data)
     rs = rurex.compile_set([rb"a", rb"zz"])

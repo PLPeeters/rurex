@@ -36,7 +36,7 @@ an ASCII text is not walked, a loop does one engine call per step, a
 `Match` read copies only its piece of a bytes-like haystack, a one-shot
 call reads one in place, only `bytes` data releases the GIL, a rotation
 through many patterns builds no new search state) assert counts, not
-wall-clock time (ADR-0028). They use the `counted(fn)` fixture from
+wall-clock time. They use the `counted(fn)` fixture from
 `tests/conftest.py`, which runs `fn` and returns the `rurex._counters()`
 dict (`walked`, `transcoded`, `anchored`, `searched`, `copied`, `caches`,
 `detached`, `scanned`).
@@ -46,7 +46,7 @@ skip becomes a failure. CI and `make test-all` set it. Do not add
 `perf_counter` ratios to `tests/`; time belongs in `benchmarks/`.
 
 The same build carries `rurex._layout_off(bool)`, which makes the PEP 393
-layout detection answer "failed" (ADR-0043), so the path a `str` takes
+layout detection answer "failed", so the path a `str` takes
 without it is tested on an interpreter where detection succeeds. The
 `layout_off` fixture in `tests/conftest.py` sets and clears it, and the
 skip and `RUREX_REQUIRE_COUNTERS` rules above apply to it.
@@ -68,10 +68,10 @@ CPython 3.10 and 3.11, so the test skips elsewhere.
    more, which leaves the installed extension benchmark-ready; the
    work-counting tests skip in that last run.
 4. `make docs-check` — the documentation checks: the 80-column wrap,
-   relative links, the ADR index and its annotations, and the artifact
-   count in `dev.md`. Once the report exists, `make docs-report` adds the
-   gate that the change's report carries a `Docs checked` section (see
-   `skills/doc_sync.md`). The tree-wide run is item 4, not `pytest`: the
+   relative links, and the artifact count in `dev.md`. Once the report
+   exists, `make docs-report` adds the gate that the change's report
+   carries a `Docs checked` section (see `skills/doc_sync.md`). The
+   tree-wide run is item 4, not `pytest`: the
    unit tests read no document contents (one of them lists the tracked
    files to check the exclusion list), so an interpreter cell cannot fail
    for a document.
@@ -90,9 +90,9 @@ CI runs the same checks on every push and PR to `main`
 --features counters` (as `make build-test` does), runs `pytest` with
 `RUREX_REQUIRE_COUNTERS=1` (item 3), and
 runs the conformance suites (below) on every matrix cell, Python
-3.10–3.15 plus the free-threaded builds (ADR-0021). The `docs` job runs
-`tools/check_docs.py` (item 4): the wrap rule, links, the ADR index and
-its annotations, the artifact count, and the `Docs checked` section of the
+3.10–3.15 plus the free-threaded builds. The `docs` job runs
+`tools/check_docs.py` (item 4): the wrap rule, links, the artifact
+count, and the `Docs checked` section of the
 change's report (`skills/doc_sync.md`). The 3.13 and 3.14t cells then
 build the release wheel, install it from the built file, check that it
 carries no `_counters` and that its metadata still names the declared
@@ -105,7 +105,7 @@ a push to `main` that touches `src/`, `tests/` or a build file, on a
 release tag, and on `workflow_dispatch`; never on a pull request. A
 hosted arm64 macOS job that cannot acquire a runner within about 15
 minutes is cancelled before its first step, so a per-PR cell would be red
-at random (ADR-0037). The workflow runs the `rust` steps above plus the
+at random. The workflow runs the `rust` steps above plus the
 3.10, 3.13 and 3.14t cells of the `python` job, and 3.13 also builds the
 release wheel. Both build the extension with `maturin develop --release
 --features counters`, as `make build-test` does. It tests the source
@@ -140,7 +140,7 @@ Run:
     .venv/bin/python -m pytest tests/cpython/vendored_test_re.py -q
 
 CPython's own `test_re.py` (plus its `re_tests.py` data), vendored
-verbatim from the `v3.13.5` tag with a provenance header (ADR-0009).
+verbatim from the `v3.13.5` tag with a provenance header.
 `tests/cpython/conftest.py` installs a shim so `import re` resolves
 to rurex (`__name__="re"`, `Pattern`/`Match`/`Scanner`, module
 functions, `_compile`) and stubs the `test.support` helpers the file
@@ -151,10 +151,11 @@ and never in the same pytest process as an oracle-based suite (see
 The vendored file is 3.13's, so a test that fails only because the
 running interpreter's stdlib lacks the behavior it probes is skipped
 outside the versions that have it (`INTERPRETER_VERSIONS` in the
-conftest, one reason each; ADR-0021).
+conftest, one reason each).
 
 Every other test either passes or is listed in the `EXPECTED` ledger in
-the conftest with a bucketed reason: by-design (citing ADR/api.md),
+the conftest with a bucketed reason: by-design (citing
+`spec/docs/api.md`),
 CPython internals, harness artifacts, or a named follow-up task
 (error-message parity, buffer-protocol haystacks). Closing a gap
 means removing the ledger entry in the same commit. When bumping the
@@ -170,7 +171,7 @@ Run:
 
 rust-lang/regex's own `testdata/` corpus (1,203 TOML cases), vendored
 verbatim at the tag matching the `Cargo.lock` regex version — see
-`tests/rustregex/PROVENANCE.md` and ADR-0010. Not collected by a
+`tests/rustregex/PROVENANCE.md`. Not collected by a
 plain `pytest` run. Two layers:
 
 - **A — binding conformance** (`vendored_corpus_engine.py`): rurex's
@@ -192,8 +193,8 @@ directions. Regenerate the ledger with
 corpus re-vendoring, then re-review the diff. When `Cargo.lock`'s
 regex version bumps, re-vendor the corpus at the matching tag and
 re-triage, and also re-check the two engine-config values `Engine::new`
-copies from the crate (`src/engine_cache.rs:107-115`, ADR-0030
-decision 5) against the new `regex::builders`: the 10 MiB
+copies from the crate (`src/engine_cache.rs:107-115`) against the
+new `regex::builders`: the 10 MiB
 `nfa_size_limit` and the 2 MiB `hybrid_cache_capacity`. The size limit
 is pinned by `engine_agrees_with_the_regex_crate` (the `\pL{1000}`
 case trips it); the cache capacity is observable from no test at all,
@@ -204,8 +205,8 @@ only on 3.13. The live-`re` oracle answers some cases differently on
 other versions (3.10 lacks possessive quantifiers and atomic groups;
 3.14 added `\z` and `\B` on the empty haystack). Those cases are
 listed in the `DRIFT` table of `tests/rustregex/expected.py` and
-`tests/divergences/red_expected.py`, applied by `tests/oracle_drift.py`
-(ADR-0021). Add an entry when a new Python version changes an oracle
+`tests/divergences/red_expected.py`, applied by `tests/oracle_drift.py`.
+Add an entry when a new Python version changes an oracle
 answer; the suite fails on a missing or stale entry.
 
 ## regex-engine-divergences corpus (two modes)
@@ -220,7 +221,7 @@ Run:
 `Kristofp/regex-engine-divergences` (MIT, pinned snapshot — see
 `tests/divergences/PROVENANCE.md`), each chosen because real engines
 disagree on it. Not collected by a plain `pytest` run. The tests are
-**inputs, not oracles** (ADR-0011):
+**inputs, not oracles**.
 
 - **Mode L — live parity:** each construct through rurex and
   stdlib `re` on this interpreter (finditer; i/m/s/x flags). Hard

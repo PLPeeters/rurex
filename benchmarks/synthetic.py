@@ -33,7 +33,7 @@ Two properties the driver relies on:
   documents and time a rotation over them, so a call never reads the
   object the previous call read. CPython caches the UTF-8 form per `str`
   object, and rurex fills that cache when one thread reads a string
-  through its end twice in a row (ADR-0034); one reused object would be
+  through its end twice in a row; one reused object would be
   warm from its second call on. Every other form is warmed once with
   `suite.warm_utf8_cache` before the timer starts. The warmer is the
   engine-independent one on purpose: both A/B sides must start from the
@@ -60,7 +60,7 @@ MARKER = "@user"
 ROUNDS = 5
 TARGET_S = 0.25
 # Documents a cold round rotates over. At least 2: a string read twice in
-# a row has its UTF-8 cache filled (ADR-0034).
+# a row has its UTF-8 cache filled.
 COLD_STRINGS = 36
 # Patterns one `rotating-32` round rotates through, and calls one
 # `bytes-like-match` round makes.
@@ -96,7 +96,7 @@ class Form(NamedTuple):
 
 FORMS = {
     # Literal replacement template: one `find_iter` scan that collects
-    # spans only (ADR-0022), on a document whose storage is zero-copy.
+    # spans only, on a document whose storage is zero-copy.
     "literal-str": Form(storage="ascii", pattern=r"\s+", repl=" "),
     "literal-bytes": Form(storage="bytes", pattern=rb"\s+", repl=b" "),
     # Group-reference template: the replacement has to expand captures,
@@ -108,7 +108,7 @@ FORMS = {
     "zero-width": Form(storage="ascii", pattern=r"x*", repl="-"),
     # A document that can never have its UTF-8 cached: lone surrogates
     # are not encodable, so every call transcodes and every result gap
-    # goes through the surrogate-preserving decode (ADR-0023).
+    # goes through the surrogate-preserving decode.
     "mapped-sub": Form(
         storage="surrogate", pattern=r"\s+", repl="-", fresh=True
     ),
@@ -119,14 +119,14 @@ FORMS = {
     ),
     # A windowed search on a cold string: `search(s, len - 8, len)`. The
     # point is that the call reads eight characters, so its cost must not
-    # follow the document length (ADR-0034); before that ADR the whole
-    # string was transcoded and the prefilter scanned all of it.
+    # follow the document length; before this change the whole string was
+    # transcoded and the prefilter scanned all of it.
     "window-search": Form(
         storage="ucs2", pattern=r"\w", op="search", repl=None, fresh=True,
         window=(8, 0),
     ),
-    # A sequential rotation over 32 compiled patterns, one document each
-    # (ADR-0030): on the old four-slot table every call missed and rebuilt
+    # A sequential rotation over 32 compiled patterns, one document each:
+    # on the old four-slot table every call missed and rebuilt
     # a cold lazy DFA, and the handoff keeps each engine's four bundles
     # with the engine, so this round reuses one and rebuilds nothing. It
     # does not reach the 16-entry busy path, which needs more than four
@@ -140,14 +140,14 @@ FORMS = {
         ),
         op="search",
     ),
-    # A `match(buf, pos)` call on a bytearray (ADR-0031): before the
+    # A `match(buf, pos)` call on a bytearray: before the
     # borrow, every call copied the whole buffer, so this is where a
     # quadratic loop showed up as a per-call cost.
     "bytes-like-match": Form(
         storage="bytes", pattern=rb"\S+", op="match", mutable=True
     ),
     # One `split` call on a document with a separator everywhere: the
-    # per-piece cost (`Engine::with` around each piece, ADR-0030) is a
+    # per-piece cost (`Engine::with` around each piece) is a
     # per-call cost here, which the corpus run cannot show (its posts
     # hold about one piece each, and the call overhead dominates).
     "split-str": Form(storage="ascii", pattern=r"\s+", op="split"),

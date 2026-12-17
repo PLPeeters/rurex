@@ -1,9 +1,8 @@
 # Python API
 
 The module is `rurex`. Names mirror Python's `re` module where the
-engines share semantics; deliberate deviations are listed at the bottom
-and recorded in ADR-0004 (revised). This document is the contract the
-implementation is written against.
+engines share semantics; deliberate deviations are listed at the bottom.
+This document is the contract the implementation is written against.
 
 ## Module attributes and functions
 
@@ -19,7 +18,7 @@ implementation is written against.
 - `rurex.error` — exception raised for pattern errors; subclasses
   `Exception`, exactly like `re.error`.
 - `rurex.PossessiveQuantifierWarning` — `UserWarning` subclass emitted
-  when a pattern uses a possessive quantifier (ADR-0041).
+  when a pattern uses a possessive quantifier.
 
 Flags are a `RegexFlag` `IntFlag` mirroring `re`'s (Python 3.11+):
 same members and values, short names (`I`, `M`, `S`, `U`, `X`, `A`,
@@ -44,9 +43,9 @@ keyed by pattern type, text, and flags; at most 512 entries with FIFO
 eviction. Each thread additionally keeps its most recent hit in front
 of the shared cache (compared by pattern type and bytes, no lock and
 no hashing), and `purge()` clears that front cache as well. All error paths are
-identical to `rurex.compile` since they share it (ADR-0006;
-ADR-0002's compile-once advice still applies to hot loops, though a
-module call is now within a few percent of a compiled pattern's).
+identical to `rurex.compile` since they share it. The compile-once
+advice still applies to hot loops, though a module call is now within a
+few percent of a compiled pattern's.
 
 ## Flags
 
@@ -76,21 +75,21 @@ bits (`unknown flag bits: 0x…`). `ASCII` on `bytes` is a no-op, as in
 
 In a Unicode `str` pattern `\s` and `\S` follow `str.isspace()`, like
 `re`: `\s` includes U+001C-U+001F, which the engine's own `\s` (the
-Unicode `White_Space` property) does not. The compile step rewrites them
-(ADR-0038); `Pattern.pattern` still returns the text you passed. `bytes`
+Unicode `White_Space` property) does not. The compile step rewrites them;
+`Pattern.pattern` still returns the text you passed. `bytes`
 patterns and `ASCII` mean `[ \t\n\r\f\v]`, as in `re`.
 
 `ASCII` (and a scoped `(?a:`) limits `\w` `\d` `\s` `\b` `\B` and case
 folding to ASCII and nothing else, as in `re`: `\S` `\W` `\D`, `[^a]`,
 `.` and non-ASCII characters or `\xe9` escapes still match any code point,
 and `IGNORECASE` folds only the ASCII letters (not `K` with U+212A, nor
-`é` with `É`). The compile step arranges this (ADR-0039) in any
-non-Unicode region of a `str` pattern: the `ASCII` flag, `(?a:`, and the
+`é` with `É`). The compile step arranges this in any non-Unicode
+region of a `str` pattern: the `ASCII` flag, `(?a:`, and the
 engine's own `(?-u:`, which `re` rejects but rurex accepts. `(?-u:.)`
 matches any code point and `(?-u:\xFF)` matches U+00FF.
 
 There is no `SWAP_GREED` flag: swapped greediness is pattern syntax,
-`(?U)a+?` (ADR-0004, revised).
+`(?U)a+?`.
 
 ## Pattern objects
 
@@ -125,7 +124,7 @@ translated to engine byte offsets internally.
 - `prefixmatch(text, pos=0, endpos=None) -> Match | None` — match
   anchored at the start of the window. The Python 3.15 preferred
   name; `match(...)` is the historic soft-deprecated name for the
-  same method, exactly as in `re` (ADR-0007).
+  same method, exactly as in `re`.
 - `fullmatch(text, pos=0, endpos=None) -> Match | None` — the whole
   window must match.
 - `is_match(text) -> bool` — cheap existence check, no Match built.
@@ -135,8 +134,7 @@ translated to engine byte offsets internally.
   `re.split` is the method that yields `None`).
 - `finditer(text, pos=0, endpos=None) -> FindIter` — a lazy iterator
   of `Match`; each step scans with the GIL held (`per_step`: a step
-  ends just past the previous match, so a handoff would not be repaid,
-  ADR-0014).
+  ends just past the previous match, so a handoff would not be repaid).
 - `count(text, pos=0, endpos=None) -> int` — the number of matches in
   the window, exactly `len(finditer(text, pos, endpos))` and therefore
   `len(findall(...))`: same window, same left-to-right advancement,
@@ -144,7 +142,7 @@ translated to engine byte offsets internally.
   value is built — one Rust pass over the window with the GIL released
   for a large one. **A rurex extension:** `re` has no equivalent, and
   `len(findall(text))` materialises one value per match for a number
-  the caller usually discards (ADR-0020).
+  the caller usually discards.
 - `split(text, maxsplit=0) -> list` — splits on zero-width matches
   per Python 3.7+ `re` semantics.
 - `sub(repl, text, count=0) -> str` — `repl` may be a string using
@@ -157,8 +155,7 @@ translated to engine byte offsets internally.
   `.search()` (next unanchored match) and `.match()` (next match
   anchored at the cursor).
   `SRE_Scanner` parity quirk preserved: a `match()` miss ends the
-  scanner — every later `match()` and `search()` returns `None`
-  (ADR-0026).
+  scanner — every later `match()` and `search()` returns `None`.
 
 `Pattern` supports `copy`/`deepcopy` and pickling via `__reduce__`
 (recompiles from `pattern` + `flags`; a compiled program is not
@@ -184,7 +181,7 @@ there (`re.findall(r'(a*)*', 'aaa')` is `['', '']` in `re`,
 
 ## Scanner objects
 
-`rurex.Scanner(lexicon, flags=0)` mirrors `re.Scanner` (ADR-0009):
+`rurex.Scanner(lexicon, flags=0)` mirrors `re.Scanner`:
 `lexicon` is a sequence of `(pattern, action)` pairs combined into
 one compound pattern `"(p1)|(p2)|..."`. `scan(string)` walks
 anchored matches and applies the action of the branch that matched
@@ -254,10 +251,10 @@ it does not read outside the buffer, because the export prevents a
 resize. Unlike `re`, which raises
 `TypeError` for a non-contiguous buffer (for example
 `memoryview(b"abcd")[::2]`), rurex accepts it and reads a copy of its
-bytes in C order. The abi3 fallback wheel (ADR-0005)
-copies every bytes-like input, because the stable ABI has no buffer
-access before Python 3.11. `finditer` and `scanner` copy once at creation —
-iteration sees a snapshot, so unlike `re` (which locks the buffer and raises
+bytes in C order. The abi3 fallback wheel copies every bytes-like
+input, because the stable ABI has no buffer access before Python 3.11.
+`finditer` and `scanner` copy once at creation — iteration sees a
+snapshot, so unlike `re` (which locks the buffer and raises
 `BufferError` on resize during iteration), mutation is simply invisible
 to the iterator.
 
@@ -269,7 +266,7 @@ pass; the flags value applies to every pattern. The first pattern's
 type sets the mode (`str` or `bytes`); a later pattern of the other
 type raises `TypeError: patterns must be all str or all bytes`. An
 empty pattern list is allowed and never matches. The v0 surface is
-membership only (ADR-0004):
+membership only:
 
 - `is_match(text) -> bool` — true if any pattern matches.
 - `matches(text) -> list[bool]` — one boolean per pattern, in order.
@@ -300,6 +297,9 @@ Methods and accessors:
 - `expand(template) -> str` — expand an `re`-style template
   (`\1`, `\g<name>`, `\g<0>`) against this match.
 
+A group covering the whole haystack returns that object itself for an
+exact `str`/`bytes`, and a plain copy for a subclass.
+
 `repr(m)` renders like `<rurex.Match span=(0, 2), match='aa'>`.
 
 ## Template errors
@@ -314,7 +314,7 @@ CPython quirk is preserved: an unknown name in `\g<name>` raises
 A template that parses is cached on its pattern (16 per pattern, oldest
 dropped first), so repeating `sub`, `subn` or `expand` with it does not
 parse it again; a template that fails is never cached and raises the same
-error on every call (ADR-0036).
+error on every call.
 
 ## Errors
 
@@ -331,8 +331,7 @@ failed), `pos`, `lineno`, `colno`. `rurex.error` and `rurex.PatternError`
 are one class. Its `__name__` and `__qualname__` follow the running
 interpreter's `re`: `error` before Python 3.13, `PatternError` from 3.13.
 (Stdlib `re` has no `PatternError` attribute before 3.13; rurex exposes
-it on every version; see
-[adr/0024-pattern-error-name-by-version.md](adr/0024-pattern-error-name-by-version.md).)
+it on every version.)
 Positions are
 character indices for
 `str` patterns and byte indices for `bytes` patterns, exactly as in
@@ -380,12 +379,12 @@ the Rust extension and never leaks (the rure-python lesson).
   character before `pos`), contrary to its own docs; rurex does not
   reproduce that quirk.
 - `prefixmatch` is the preferred name for `re.match`, which also
-  ships as `match` (soft deprecated, like Python 3.15; ADR-0007).
+  ships as `match` (soft deprecated, like Python 3.15).
 - `Pattern.count(text, pos=0, endpos=None)` is an addition, not a
   divergence in behaviour: there is no `re.Pattern.count`, nothing in
   `re`'s surface changes, and the module namespace stays `re`'s (no
   module-level `rurex.count`). Use it where `re` code writes
-  `len(re.findall(...))`; ADR-0020 records why.
+  `len(re.findall(...))`.
 - `fullmatch` with `pos > 0` on patterns containing an explicit
   `^`/`\A` anchors at the window start instead of failing (the
   anchored fallback variant operates on the window); plain
@@ -395,7 +394,7 @@ the Rust extension and never leaks (the rure-python lesson).
   U+007F) and that holds an unescaped `[`, `&&`, `--` or `~~`, or, with
   `VERBOSE`, whitespace before its `^`, fails to compile, although `re`
   accepts it: the engine reads those as nested classes and set
-  operators, so the rewrite leaves the class alone (ADR-0039). Examples:
+  operators, so the rewrite leaves the class alone. Examples:
   `[^a&&b]`, `[^+--]`, `[a[^b]]`, `(?x)[ ^a]`. Escape the character
   (`[^a\&&b]`, `[^+\-\-]`, `[a\[^b]]`) or write the `^` right after the
   `[`. Without `ASCII` such a class compiles, with the engine's meaning.
@@ -430,7 +429,7 @@ the Rust extension and never leaks (the rure-python lesson).
   semantics are unsupported. Each possessive
   modifier (`*+`, `++`, `?+`, `{m,n}+`) emits one
   `rurex.PossessiveQuantifierWarning` at compile time, naming the
-  operator, its position and the nested repetition (ADR-0041). That
+  operator, its position and the nested repetition. That
   holds for every pattern of `compile_set` too, with the position in
   that pattern and the pattern's index in the list ("at position 1 of
   the pattern at index 3"). A `Scanner` lexicon warns the same way, with
@@ -444,7 +443,7 @@ the Rust extension and never leaks (the rure-python lesson).
   `python -W error::rurex.PossessiveQuantifierWarning` works only when
   `rurex` is importable at interpreter start (Python ignores the option
   otherwise). The scan reads the `VERBOSE` flag and scoped
-  `(?x:`/`(?-x:` groups as `re` does (ADR-0040): the modifier must
+  `(?x:`/`(?-x:` groups as `re` does: the modifier must
   directly follow its quantifier, so under `VERBOSE`, `a* +` and `a* ?`
   are a second repeat and raise `multiple repeat`, as in `re`, while
   `a *+` warns.
@@ -489,18 +488,17 @@ the Rust extension and never leaks (the rure-python lesson).
   transcodes it on every call, as for an exact `str`. A read through the
   end first makes one pass over its
   units to find the surrogate (about 3% of a search at the end of a
-  600K-character haystack; ADR-0032); a call with an earlier `endpos`
+  600K-character haystack); a call with an earlier `endpos`
   skips the pass and reads its window only. The fill holds the GIL, so
   a large subclass instance does not release it during the encode, as a
-  windowed transcode does (ADR-0014). The answers do not depend on
+  windowed transcode does. The answers do not depend on
   the import-time layout detection: if it fails, rurex reads each `str`
   (a subclass instance included) one code point at a time, which is
-  slower and gives the same answers (ADR-0043). `sub`/`subn` restore
+  slower and gives the same answers. `sub`/`subn` restore
   only text taken from the haystack (the gaps and group copies); a `str`
   `repl` or callable result is used as given, lone surrogates and
   stand-in-block characters included. Adjacent lone surrogates in a
-  result stay two code points, as in `re` (see
-  [adr/0023-surrogate-pass-utf8-results.md](adr/0023-surrogate-pass-utf8-results.md)).
+  result stay two code points, as in `re`.
 - **A `str` read through its end twice in a row keeps a UTF-8 copy.** A
   non-ASCII `str` is matched as UTF-8. The first call reads only the
   window it needs (`[pos, endpos)` and the character before `pos`) and
@@ -510,9 +508,8 @@ the Rust extension and never leaks (the rure-python lesson).
   lives as long as the string and shows in `sys.getsizeof` (up to 4
   bytes per character, typically 1 to 3). A call with an `endpos`
   before the end never fills it, and a string holding a lone surrogate is
-  never filled (ADR-0034). An instance of a `str` subclass is the one
-  exception: its first read through the end that passes the prefilter
-  fills it (ADR-0032).
+  never filled. An instance of a `str` subclass is the one exception: its
+  first read through the end that passes the prefilter fills it.
 - **The last large warm non-ASCII `str` a thread searched stays alive.**
   A call with `pos > 0` or an `endpos` on a non-ASCII `str` of at least
   16,384 characters whose UTF-8 copy exists (see above) leaves a reference to
@@ -523,7 +520,7 @@ the Rust extension and never leaks (the rure-python lesson).
   at the next rurex call from any thread, or never if there is none (a
   `__del__` or weak-reference callback on a `str` subclass instance runs
   then, not at `del`). The cursor holds one string per thread and nothing per
-  call (ADR-0035).
+  call.
 - Capture groups inside an unbounded loop report the engine's last
   successful iteration; `re` can re-enter a loop body for a final
   empty iteration (`^((x|y)*)*` group 1 is `""` in `re`, `"xyy"`

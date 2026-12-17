@@ -1,5 +1,5 @@
 """Loader for the vendored regex-engine-divergences corpus
-(ADR-0011). See PROVENANCE.md for the pinned snapshot and the exact
+. See PROVENANCE.md for the pinned snapshot and the exact
 operation the corpus encodes: compile with i/m/s/x flag mapping
 (everything else ignored), finditer over the whole test text, report
 (match text, start index) per match plus a compile-verdict flag.

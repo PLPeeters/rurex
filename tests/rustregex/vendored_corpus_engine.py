@@ -1,5 +1,5 @@
 """Layer A — binding conformance: rurex vs the vendored rust-regex
-corpus expectations (ADR-0010).
+corpus expectations.
 
 Run explicitly (not collected by a plain `pytest`):
 

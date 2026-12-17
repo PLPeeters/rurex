@@ -3,7 +3,7 @@ name: macOS retry
 # A hosted arm64 macOS job can be cancelled before its first step when the
 # runner pool has no machine to hand it (`runner_name` null, `steps`
 # empty). That is capacity, not a regression, and `macOS` cannot tell the
-# difference in its own conclusion (ADR-0037). This workflow re-runs the
+# difference in its own conclusion. This workflow re-runs the
 # failed jobs of such a run, and never re-runs one that has a real
 # failure.
 on:

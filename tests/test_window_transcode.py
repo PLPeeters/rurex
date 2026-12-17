@@ -1,6 +1,6 @@
 """A cold non-ASCII `str` is transcoded for the `[pos, endpos)` window only.
 
-Ticket 07 / ADR-0034. Three behaviors are under test:
+Three behaviors are under test:
 
 - results at the window edges still equal `re` (`\\b`, `^`/`$`, multiline,
   astral characters, lone surrogates), because the window keeps one
@@ -162,7 +162,7 @@ def test_collision_outside_the_window_is_not_seen():
 
 @pytest.mark.parametrize("make", [cold, lambda t: Sub(cold(t))], ids=["str", "subclass"])
 def test_the_collision_scan_covers_the_window_only(counted, make):
-    # ADR-0033 scans for the stand-in block once, at the first lone
+    # The collision check scans for the stand-in block once, at the first lone
     # surrogate; the units it covers are the window being transcoded. A real
     # U+F0000 at the start and a lone surrogate at unit 100.
     text = "\U000f0000" + "\U0001f600" * 99 + "\ud800" + "\U0001f600" * 99

@@ -1,5 +1,5 @@
 """The stacked-quantifier scan reads a pattern the way `re` does
-(ADR-0040): `VERBOSE` space, braced escapes, counted quantifiers and
+: `VERBOSE` space, braced escapes, counted quantifiers and
 flag groups. `compile_set` runs the same scan on each pattern."""
 
 import re as stdre
@@ -180,7 +180,7 @@ def test_unterminated_brace_does_not_hide_a_later_repeat():
     ],
 )
 def test_a_later_repeat_hides_the_first_error(pattern, ours, theirs):
-    # The scan runs before the engine and the validator (ADR-0040), so it
+    # The scan runs before the engine and the validator, so it
     # reports the later stacked quantifier when `re` reports an earlier
     # error. These pin the order for `compile` and for a pattern of a set.
     with pytest.raises(rurex.PatternError) as single:

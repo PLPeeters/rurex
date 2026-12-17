@@ -77,7 +77,7 @@ def _run(case):
     bytes_mode = case.unescape
     flags = IGNORECASE if case.opt("case-insensitive") else 0
 
-    # ---- multi-pattern cases: RegexSet membership only (ADR-0004) ----
+    # ---- multi-pattern cases: RegexSet membership only ----
     if case.multi and (
         case.opt("match-kind") == "leftmost-first"
         or case.opt("search-kind") == "leftmost"

@@ -2,7 +2,7 @@
 """Check the documentation rules that can be checked mechanically.
 
 The rules live in `spec/docs/conventions.md` (width, claims) and in
-`spec/skills/` (`doc_sync.md`, `adr_tracking.md`, `report_tracking.md`).
+`spec/skills/` (`doc_sync.md`, `report_tracking.md`).
 This script is the enforcement, and it is a lint, not a formatter: it
 reports what is wrong and never rewrites text, so it cannot fight a
 hand-formatted table or split a link.
@@ -11,14 +11,10 @@ Checks, all on by default:
 
 - **wrap**: prose wraps at 80 columns. Exempt: fenced code, indented code
   blocks (a run of lines indented four or more columns that starts after a
-  blank line), table rows, ATX headings, an ADR `Status:` line, a link or
-  image target, and a line with no space in its first 80 columns.
+  blank line), table rows, ATX headings, a link or image target, and a
+  line with no space in its first 80 columns.
   `spec/report/` is out of scope: reports quote archived task text.
 - **links**: relative markdown links resolve.
-- **adrs**: every record is listed once in `spec/docs/index.md`, numbers
-  are unique and contiguous from 0000, and a record that says
-  "revises"/"supersedes ADR-NNNN" is named back in NNNN's `Status:`
-  paragraph (and the other way round for "revised by").
 - **counts**: the artifact count in `spec/docs/dev.md` matches the release
   workflow's matrix rows plus its sdist jobs.
 - **report**, only with `--base`: a change that touches `spec/docs/` adds a
@@ -42,8 +38,6 @@ import sys
 REPO = pathlib.Path(__file__).resolve().parent.parent
 
 LIMIT = 80
-ADR_DIR = REPO / "spec/docs/adr"
-ADR_INDEX = REPO / "spec/docs/index.md"
 DEV_DOC = REPO / "spec/docs/dev.md"
 RELEASE_WORKFLOW = REPO / ".github/workflows/release.yml"
 
@@ -55,17 +49,10 @@ AUTOLINK = re.compile(r"<https?://[^>]*>")
 BARE_URL = re.compile(r"https?://\S+")
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)#]+)(#[^)]*)?\)")
-ADR_INDEX_NAME = re.compile(r"adr/\d{4}-[^)#]+\.md$")
 
 FENCE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 HEADING = re.compile(r"#{1,6}(?:[ \t]|$)")
 TABLE_ROW = re.compile(r"\|.*\|")
-
-ADR_ACTIVE = re.compile(r"\b(?:revises|supersedes)\s+ADR-(\d{4})", re.I)
-ADR_PASSIVE = re.compile(
-    r"\b(?:revised|superseded)\s+(?:in part\s+)?by\s+ADR-(\d{4})", re.I
-)
-INLINE_CODE = re.compile(r"`[^`]*`")
 DOCS_CHECKED = re.compile(r"(?m)^#{2,4} Docs checked\b")
 
 
@@ -157,17 +144,15 @@ def without_fenced_code(text):
     return "\n".join(out)
 
 
-def is_exempt(line, adr=False):
+def is_exempt(line):
     """True when the prose rule does not apply to this line at all."""
     stripped = line.lstrip()
     if not stripped:
         return True
-    if HEADING.match(stripped) or TABLE_ROW.match(stripped):
-        return True
-    return adr and line.startswith("Status: ")
+    return bool(HEADING.match(stripped) or TABLE_ROW.match(stripped))
 
 
-def violations(text, limit=LIMIT, adr=False):
+def violations(text, limit=LIMIT):
     """(line number, width, text) for every line that breaks the rule."""
     out = []
     fence = None
@@ -196,7 +181,7 @@ def violations(text, limit=LIMIT, adr=False):
                     in_code = bool(stripped) and indent >= 4
                 elif indent >= 4 and boundary_before:
                     in_code = True
-                skip = in_code or is_exempt(line, adr)
+                skip = in_code or is_exempt(line)
                 boundary_after = boundary_after or bool(HEADING.match(stripped))
         if not skip:
             width = measured_width(line)
@@ -210,8 +195,7 @@ def check_wrap(limit=LIMIT):
     findings = []
     for path in markdown_files():
         name = path.relative_to(REPO).as_posix()
-        adr = path.parent.name == "adr"
-        for number, width, _ in violations(path.read_text(encoding="utf-8"), limit, adr=adr):
+        for number, width, _ in violations(path.read_text(encoding="utf-8"), limit):
             findings.append(f"{name}:{number}:{limit + 1}: {width} columns")
     return findings
 
@@ -235,125 +219,6 @@ def link_findings(root, names):
 
 def check_links():
     return link_findings(REPO, list(tracked_markdown()))
-
-
-# --- ADRs ----------------------------------------------------------------
-
-
-def status_paragraph(text):
-    """The `Status:` paragraph of an ADR: from `Status:` to the next blank."""
-    out = []
-    collecting = False
-    for line in text.splitlines():
-        if line.startswith("Status:"):
-            collecting = True
-        elif collecting and not line.strip():
-            break
-        if collecting:
-            out.append(line)
-    return "\n".join(out)
-
-
-ADR_NAME = re.compile(r"\d{4}-[\w.-]+\.md$")
-
-
-def label(path):
-    """A path as the findings print it: repo-relative when possible."""
-    try:
-        return path.relative_to(REPO).as_posix()
-    except ValueError:
-        return path.name
-
-
-def adr_records(adr_dir=ADR_DIR):
-    """(records, strays): `(number, path)` pairs, and files that are not ADRs."""
-    records, strays = [], []
-    for path in sorted(adr_dir.glob("*.md")):
-        if not ADR_NAME.match(path.name):
-            strays.append(path)
-            continue
-        records.append((int(path.name[:4]), path))
-    return records, strays
-
-
-def adr_findings(index_text, records):
-    """Findings for `(number, name, text)` records and the index text."""
-    findings = []
-    linked = set()
-    listed = {}
-    for match in LINK.finditer(index_text):
-        target = match.group(1).strip().removeprefix("./")
-        if not ADR_INDEX_NAME.match(target):
-            continue
-        linked.add(target)
-        listed[target] = listed.get(target, 0) + 1
-    for number, name, _ in records:
-        if f"adr/{name}" not in linked:
-            findings.append(f"spec/docs/adr/{name}: not listed in spec/docs/index.md")
-    numbers = [number for number, _, _ in records]
-    expected = list(range(numbers[-1] + 1)) if numbers else []
-    for missing in sorted(set(expected) - set(numbers)):
-        findings.append(f"spec/docs/adr: numbering gap at ADR-{missing:04d}")
-
-    by_number = {}
-    for number, name, _ in records:
-        by_number.setdefault(number, []).append(name)
-    duplicated = set()
-    for number in sorted(by_number):
-        names = sorted(by_number[number])
-        if len(names) > 1:
-            duplicated.add(number)
-            findings.append(
-                f"spec/docs/adr: ADR-{number:04d} is used by {', '.join(names)}; "
-                "numbers must be unique"
-            )
-
-    for target in sorted(listed):
-        if listed[target] > 1:
-            findings.append(
-                f"spec/docs/index.md: {target} listed {listed[target]} times"
-            )
-
-    status = {}
-    body = {}
-    for number, _, text in records:
-        if number in duplicated:
-            continue
-        status[number] = status_paragraph(text)
-        body[number] = INLINE_CODE.sub("", without_fenced_code(text))
-
-    for number, text in body.items():
-        for match in ADR_ACTIVE.finditer(text):
-            cited = int(match.group(1))
-            if cited in duplicated:
-                continue
-            if cited != number and f"ADR-{number:04d}" not in status.get(cited, ""):
-                findings.append(
-                    f"spec/docs/adr: ADR-{number:04d} revises or supersedes "
-                    f"ADR-{cited:04d}, whose Status: paragraph does not name it"
-                )
-        for match in ADR_PASSIVE.finditer(text):
-            successor = int(match.group(1))
-            if successor in duplicated:
-                continue
-            if successor != number and f"ADR-{successor:04d}" not in status.get(number, ""):
-                findings.append(
-                    f"spec/docs/adr: ADR-{number:04d} says it was revised by "
-                    f"ADR-{successor:04d} but its Status: paragraph does not say so"
-                )
-    return findings
-
-
-def check_adrs(adr_dir=ADR_DIR, index=ADR_INDEX):
-    pairs, strays = adr_records(adr_dir)
-    findings = [
-        f"{label(path)}: not an ADR record (expected NNNN-name.md)" for path in strays
-    ]
-    records = [
-        (number, path.name, path.read_text(encoding="utf-8")) for number, path in pairs
-    ]
-    findings += adr_findings(index.read_text(encoding="utf-8"), records)
-    return findings
 
 
 # --- counts --------------------------------------------------------------
@@ -467,7 +332,6 @@ def main(argv=None):
     groups = [
         ("wrap", check_wrap(args.limit)),
         ("links", check_links()),
-        ("adrs", check_adrs()),
         ("counts", check_counts()),
         ("report", check_report(args.base)),
     ]
@@ -482,7 +346,7 @@ def main(argv=None):
     files = sum(1 for _ in markdown_files())
     print(
         f"ok: {files} markdown files wrapped at {args.limit}, links resolve, "
-        "ADRs indexed, unique and annotated, counts match"
+        "counts match"
     )
     return 0
 

@@ -1,12 +1,12 @@
-//! The matching engine and the search state it runs with (ADR-0030).
+//! The matching engine and the search state it runs with.
 //!
 //! An [`Engine`] is a compiled `regex-automata` program plus the state a
 //! search needs and that is expensive to rebuild: a [`meta::Cache`] (the
 //! lazy DFA, the PikeVM scratch, ...) and a capture-group scratch,
 //! together a `Bundle`. The `regex` crate keeps such caches in a pool
 //! whose fast path belongs to one owner thread, so a pattern shared
-//! across threads serves every thread but its owner through a mutex
-//! (ADR-0019). The engine owns its bundles instead.
+//! across threads serves every thread but its owner through a mutex.
+//! The engine owns its bundles instead.
 //!
 //! - **Handoff.** The engine has `SLOTS` cache-line-padded `AtomicPtr`
 //!   slots, each holding at most one boxed bundle. A search takes a
@@ -31,10 +31,10 @@
 //!
 //! `Engine` is over-aligned (128-byte slots). A `#[pyclass]` lives in a
 //! `tp_alloc` object that is 16-byte aligned at best, so a pyclass must
-//! hold an `Engine` behind a `Box` (ADR-0030).
+//! hold an `Engine` behind a `Box`.
 //!
 //! A pattern owns up to three engines: the main one, the anchored
-//! `fullmatch` variant, and the start-anchored one (ADR-0026). The
+//! `fullmatch` variant, and the start-anchored one. The
 //! latter two are built lazily, so a pattern that never uses them pays
 //! nothing for them.
 
@@ -109,7 +109,7 @@ impl Engine {
                 // `engine_agrees_with_the_regex_crate`; the hybrid cache
                 // capacity is observable from no test at all. Re-check both
                 // lines by hand on a crate bump, as `testing.md`'s re-check
-                // step says (ADR-0030 decision 5).
+                // step says.
                 meta::Config::new()
                     .nfa_size_limit(Some(10 * (1 << 20)))
                     .hybrid_cache_capacity(2 * (1 << 20))

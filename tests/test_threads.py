@@ -39,7 +39,7 @@ def test_concurrent_long_scan_is_parallelizable():
         assert len(spinner.result()) == 10_000
 
 
-# The engine cache (ADR-0030): more live patterns than a thread's busy-path
+# The engine cache: more live patterns than a thread's busy-path
 # table holds, a shared pattern used by more threads than it has slots, and
 # patterns dropped while other threads search.
 

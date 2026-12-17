@@ -8,7 +8,7 @@ once-cell initialisation unspecified: it can hang or panic, or do
 neither. Without the import-time call this case hangs on 3.15. On 3.11
 and 3.14t it passes either way, so it discriminates on 3.15 only.
 Detecting at import, before user code can call back into rurex, avoids
-the re-entry (ADR-0032). The test runs in a subprocess because the
+the re-entry. The test runs in a subprocess because the
 layout is detected once per process.
 """
 

@@ -66,7 +66,7 @@ def fmt_time(seconds):
 
 
 def forms_chart(test, sweeps, out_name, logx=False, logy=True):
-    """One chart for a sweep measured on two forms (ADR-0025).
+    """One chart for a sweep measured on two forms.
 
     Four lines: `re` and rurex, each as `str` (solid) and as `bytes`
     (dashed). The documents are ASCII, so the two forms are the same

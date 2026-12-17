@@ -23,7 +23,7 @@ require_stdlib_re()
 
 def require_test_hooks():
     """Import `rurex` and skip, or fail under `RUREX_REQUIRE_COUNTERS=1`,
-    when the build has no test hooks (the `counters` feature, ADR-0028)."""
+    when the build has no test hooks (the `counters` feature)."""
     import rurex
 
     if not hasattr(rurex, "_counters"):
@@ -35,7 +35,7 @@ def require_test_hooks():
 
 @pytest.fixture
 def layout_off():
-    """Run the test as if the PEP 393 layout detection had failed (ADR-0043).
+    """Run the test as if the PEP 393 layout detection had failed.
 
     The hook belongs to the `counters` build, like `counted`.
     """
@@ -50,7 +50,7 @@ def counted():
     """`counted(fn)` runs `fn` and returns the work counters it caused.
 
     The counters exist only in an extension built with the `counters`
-    feature (ADR-0028). Without it the test skips, unless
+    feature. Without it the test skips, unless
     `RUREX_REQUIRE_COUNTERS=1` (CI and `make test-all` set it), where
     a build without them is a failure rather than a silent skip.
     """
