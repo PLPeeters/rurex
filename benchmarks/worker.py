@@ -80,7 +80,12 @@ class Bursts:
 
     def _threads(self, work, between=None):
         """Run `work(i)` on every thread; `between` runs on this one while
-        the threads are inside their work."""
+        the threads are inside their work.
+
+        An exception on this thread, Ctrl-C included, breaks the barriers of
+        `between`: threads left waiting on them would never be joined, and
+        the process would not exit.
+        """
         errors = []
 
         def body(i):
@@ -94,12 +99,17 @@ class Bursts:
 
         threads = [threading.Thread(target=body, args=(i,))
                    for i in range(self.nthreads)]
-        for th in threads:
-            th.start()
-        if between is not None:
-            between.follow()
-        for th in threads:
-            th.join()
+        try:
+            for th in threads:
+                th.start()
+            if between is not None:
+                between.follow()
+            for th in threads:
+                th.join()
+        except BaseException:
+            if between is not None:
+                between.abort()
+            raise
         if errors:
             raise errors[0]
 

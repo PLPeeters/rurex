@@ -234,12 +234,14 @@ start together and load in parallel. Every burst follows a short warm-up
 
 The runner reports the median paired ratio and a bootstrap 95% confidence
 interval. It takes at least `--samples` pairs (8) and stops as soon as the
-interval is at most `--ci` percent (0.5) either side, or at
-`--max-samples` pairs (30, or `--samples` if that is larger)
-(`ab.py:stop_reason`). A row marked `(cap)` stopped at the maximum, with
-an interval wider than asked. `--max-samples` equal to `--samples` fixes
-the count. `--aa` runs the same extension on both sides to calibrate the
-noise floor.
+half-width of the interval, (high - low) / 2, is at most `--ci` percent
+(0.5), or at `--max-samples` pairs (30, or `--samples` if that is larger)
+(`ab.py:stop_reason`). An asymmetric interval can therefore reach further
+than `--ci` from the median on one side. Stopping when the interval looks
+narrow also makes the reported 95% interval cover somewhat less than 95%. A
+row marked `(cap)` stopped at the maximum, with a half-width above `--ci`.
+`--max-samples` equal to `--samples` fixes the count. `--aa` runs the same
+extension on both sides to calibrate the noise floor.
 
 `--bench telegram` also takes `--op findall|split|sub|subn` and
 `--pattern REGEX` (default: findall with the published `@username`

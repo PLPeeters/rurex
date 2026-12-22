@@ -202,11 +202,11 @@ def governor(cpus):
 
 class _RusageInfoV4(ctypes.Structure):
     """`struct rusage_info_v4` of macOS `<sys/resource.h>`: the UUID and
-    then 64-bit counters, of which `ri_instructions` is the 31st."""
+    then 64-bit counters, of which `ri_instructions` is the 30th."""
 
     _fields_ = [
         ("ri_uuid", ctypes.c_uint8 * 16),
-        ("before_instructions", ctypes.c_uint64 * 30),
+        ("before_instructions", ctypes.c_uint64 * 29),
         ("ri_instructions", ctypes.c_uint64),
         ("after_instructions", ctypes.c_uint64 * 5),
     ]

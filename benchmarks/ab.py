@@ -36,9 +36,12 @@ skips the work — would read as a speedup. The corpus modules report no
 checksum, so they are never compared.
 
 A cell takes at least `--samples` pairs and stops at the first pair after
-that where the 95% interval of the median ratio is no wider than
-`--ci` percent either side, or at `--max-samples` pairs; `--max-samples`
-equal to `--samples` fixes the count.
+that where the half-width, (high - low) / 2, of the 95% interval of the
+median ratio is at most `--ci` percent, or at `--max-samples` pairs;
+`--max-samples` equal to `--samples` fixes the count. An asymmetric
+interval can therefore reach further than `--ci` from the median on one
+side, and because the run stops when the interval looks narrow, the
+reported 95% interval covers somewhat less than 95%.
 
 Two floors, because they bound different things. `--aa` runs the same
 extension on both sides, which bounds the noise of one build. A real A/B
@@ -111,6 +114,9 @@ CHECK_FIELD = "check"
 MIN_PAIRS = 8
 MAX_PAIRS = 30
 SIDES = ("baseline", "candidate")
+# How long a worker may take to exit once its input has ended: it may still
+# be loading a corpus or finishing a burst.
+CLOSE_TIMEOUT_S = 30
 
 
 def parse_csv(text, cast=str):
@@ -239,9 +245,18 @@ class Worker:
         return self._reply()
 
     def close(self):
-        """End the input, which ends the worker."""
-        if not self.process.stdin.closed:
-            self.process.communicate()
+        """End the input, which ends the worker, and kill one that stays:
+        the driver holds the core lock and must not wait for ever."""
+        if self.process.stdin.closed:
+            return
+        try:
+            self.process.communicate(timeout=CLOSE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            # Not `communicate()`: under `perf` the worker itself outlives
+            # the killed wrapper and still holds the pipe.
+            self.process.stdout.close()
+            self.process.wait()
 
 
 class Side:
@@ -344,8 +359,8 @@ def bootstrap_ci(samples, rounds=2000, seed=1234):
 def stop_reason(ratios, min_pairs, max_pairs, target):
     """Why a cell needs no further pair, else None.
 
-    "ci": at least `min_pairs` are in and the 95% interval of their median
-    is at most `target` either side. "cap": `max_pairs` are in.
+    "ci": at least `min_pairs` are in and the half-width of the 95% interval
+    of their median is at most `target`. "cap": `max_pairs` are in.
     """
     if len(ratios) >= min_pairs:
         lo, hi = bootstrap_ci(ratios)
@@ -601,8 +616,10 @@ def main():
                     help="maximum pairs per row (default: "
                          f"{MAX_PAIRS}, or --samples if that is larger)")
     ap.add_argument("--ci", type=float, default=0.5,
-                    help="stop a row when the 95%% interval of its median "
-                         "ratio is this many percent either side")
+                    help="stop a row when the half-width, (high - low) / 2, "
+                         "of the 95%% interval of its median ratio is at most "
+                         "this many percent; stopping on the interval makes "
+                         "it cover somewhat less than 95%%")
     ap.add_argument("--burst", type=float, default=0.25,
                     help="seconds a calibrated burst lasts at least")
     ap.add_argument("--warmup", type=float, default=1.0,

@@ -8,12 +8,15 @@ and that the regime list and the tests agree.
 """
 
 import contextlib
+import ctypes
 import itertools
 import json
 import os
 import pathlib
 import random
+import signal
 import sys
+import time
 
 import pytest
 
@@ -947,6 +950,50 @@ def test_a_worker_that_cannot_build_its_form_ends_the_run():
 
 @pytest.mark.skipif(hasattr(rurex, "_counters"),
                     reason="a worker refuses to time the counting build")
+def test_an_interrupt_in_the_middle_of_a_burst_ends_the_worker(monkeypatch):
+    """Ctrl-C reaches the worker while its main thread waits for the
+    measuring threads. A worker that stays leaves the driver waiting for it
+    with the core lock held."""
+    import ab
+
+    monkeypatch.setenv("RUREX_MIN_EFFICIENCY", "0")
+    # A shell that runs the tests in the background ignores SIGINT, and a
+    # child inherits that; a handled signal is reset to the default.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        worker = ab.Worker(
+            sys.executable, "synthetic", 2, "literal-str", "", warmup=0)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    try:
+        worker.wait_ready()
+        count = worker.request(cmd="calibrate", target_s=0.05)["iterations"]
+        # A burst of about three seconds, interrupted well inside it.
+        worker.process.stdin.write(json.dumps(
+            {"cmd": "burst", "iterations": 60 * count, "warmup_s": 0}) + "\n")
+        worker.process.stdin.flush()
+        time.sleep(0.5)
+        worker.process.send_signal(signal.SIGINT)
+        assert worker.process.wait(timeout=20) != 0
+    finally:
+        worker.process.kill()
+        worker.close()
+
+
+def test_closing_a_worker_that_does_not_end_kills_it(monkeypatch):
+    import ab
+
+    monkeypatch.setattr(ab, "CLOSE_TIMEOUT_S", 0.2, raising=False)
+    # A stand-in that never reads its input, in place of a stuck worker.
+    worker = ab.Worker(
+        sys.executable, "synthetic", 1, "literal-str", "", warmup=0,
+        wrapper=("sh", "-c", "exec sleep 8"))
+    worker.close()
+    assert worker.process.returncode == -signal.SIGKILL
+
+
+@pytest.mark.skipif(hasattr(rurex, "_counters"),
+                    reason="a worker refuses to time the counting build")
 def test_off_macos_a_counted_worker_runs_under_perf(
         monkeypatch, tmp_path):
     """The Linux path, with a stand-in `perf` that writes a fixed count."""
@@ -972,6 +1019,16 @@ def test_off_macos_a_counted_worker_runs_under_perf(
         side.close()
     assert (reply["instructions"], reply["calls"]) == (1234, 2)
     assert side.worker.process.returncode == 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS struct")
+def test_the_instruction_field_sits_where_the_sdk_puts_it():
+    """`<sys/resource.h>`: after the 16-byte UUID `ri_instructions` is the
+    30th of the 35 64-bit counters of `rusage_info_v4`. One further is
+    `ri_cycles`, which also grows with the work."""
+    layout = measurement._RusageInfoV4
+    assert layout.ri_instructions.offset == 16 + 29 * 8
+    assert ctypes.sizeof(layout) == 16 + 35 * 8
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS counter")

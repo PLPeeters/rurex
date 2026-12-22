@@ -6,9 +6,9 @@
   processes and times one burst in each, instead of one child per point
   with five rounds, warm-ups and calibrations. Iterations are calibrated
   once per row and shared by both sides.
-- Pairs stop when the bootstrap 95% interval of the median ratio is
-  within `--ci` percent (0.5), between `--samples` (8) and
-  `--max-samples` (30).
+- Pairs stop when the half-width of the bootstrap 95% interval of the
+  median ratio is at most `--ci` percent (0.5), between `--samples` (8)
+  and `--max-samples` (30).
 - `--instructions` works on macOS through `proc_pid_rusage`, around the
   burst only. Linux keeps `perf stat` over the whole worker.
 - `synthetic.py`, `telegram.py` and `frontend_html.py` each give the
@@ -20,6 +20,13 @@
   +1.5% (homepage `bytes`), with intervals that did not overlap. With a
   new pair per sample, five A/A repeats of 12 pairs stayed within 0.7%
   and every interval covered zero.
+- Review fixes: the macOS counter read `ri_cycles`, one field past
+  `ri_instructions`, and now reads the right one (94.19 G for a Python
+  loop against 94.21 G instructions retired from `/usr/bin/time -l`, which
+  also reported 13.4 G cycles). A Ctrl-C during a burst left the worker,
+  and so the driver with the core lock, waiting for ever; the worker now
+  breaks its barriers, and the driver kills a worker that does not exit
+  within 30 s.
 
 ### Old and new driver
 
@@ -45,8 +52,21 @@ Ratios are percent, candidate over baseline.
 The standard matrix (`literal-str`, `group-str`, `zero-width`,
 `cold-ucs4`, `rotating-32`, `split-str` at 1, 4 and 8 threads, default
 options) took 568 s at a load average near 5; 12 of its 18 rows ran to the
-cap. The matrices above ran before the last change, which starts the two
-workers of a row's first pair one after the other instead of together.
+cap. With `--max-samples 8`, 8 pairs in every row, it took 216 s at a load
+average of 3.8 to 5.6; 16 rows ended with a half-width above `--ci`. The
+matrices above and the 568 s run were timed before the first pair of a row
+started its workers one after the other and before the review fixes; the
+216 s run includes both.
+
+### Instruction counts on macOS
+
+`--instructions` at 50 iterations, `literal-str` and `group-str` at 1 and 4
+threads, the same two builds. A/B and A/A each ran 8 pairs per row.
+
+| form | per call | burst from its side's median | A/B | A/A |
+| --- | --- | --- | --- | --- |
+| `literal-str` | 34.0 M | at most 0.04% | -0.00% to +0.00% | -0.00% |
+| `group-str` | 0.65 M | at most 0.8% | +0.02% to +0.09% | -0.4% to +0.1% |
 
 ### Docs checked
 
@@ -59,11 +79,12 @@ workers of a row's first pair one after the other instead of together.
   `worker.py:Bursts.calibrate` and the three `workload` functions.
 - `spec/docs/dev.md:235` — stopping rule and `--aa` — read
   `ab.py:stop_reason` and `ab.py:main`; stopping tests.
-- `spec/docs/dev.md:280` — `check` field per burst — read
+- `spec/docs/dev.md:282` — `check` field per burst — read
   `worker.py:Bursts.run` and `ab.py:check_mismatch`.
-- `spec/docs/dev.md:302` — instruction counts per host — read
+- `spec/docs/dev.md:304` — instruction counts per host — read
   `measurement.py:instructions_retired` and `ab.py:Side`; ran
-  `--instructions` on macOS; the Linux path ran only against a stand-in
+  `--instructions` on macOS and checked the counter against
+  `/usr/bin/time -l`; the Linux path ran only against a stand-in
   `perf`.
 - `spec/docs/testing.md:59` — what the harness tests cover — ran
   `pytest tests/test_bench_harness.py` and `make check`.
@@ -84,5 +105,8 @@ workers of a row's first pair one after the other instead of together.
   first workers one after the other for this reason.
 - [open] Under `--instructions` the row stops on the instruction ratio but
   prints only the wall interval, so a `(cap)` row does not show how wide
-  the instruction interval was. Short forms such as `group-str` spread
-  about 2% per burst at 50 iterations.
+  the instruction interval was.
+- [open] At 50 iterations a `group-str` burst lasts about 2 ms. At a load
+  average near 5 the efficiency check rejected three such pairs in a row
+  once, which aborted the run; the same command passed on the next try. A
+  higher `--iterations`, or a floor on the burst length, would avoid it.
