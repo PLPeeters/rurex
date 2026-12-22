@@ -14,7 +14,8 @@ per loop). Local development-machine numbers, not benchmark-host numbers.
 
 The same rows are a paired A/B bench for `benchmarks/ab.py`, which loads
 the baseline and candidate extensions in `worker.py` processes, compares the
-result checksums and reports the instruction ratio under `--instructions`:
+result checksums and under `--instructions` reports the instruction ratio
+alone:
 
     python benchmarks/ab.py --bench small_call --threads 1 \
         --baseline var/baseline-so --candidate var/candidate-so \
@@ -56,10 +57,12 @@ LEXER_UNITS = {
 }
 DEFAULT_CALLS = 200_000
 DEFAULT_REPEAT = 7
-# Calls of a short-search row in one iteration of an `ab.py` burst: enough
-# that the calls outweigh process start-up in the whole-process instruction
-# count that `--instructions` takes on Linux.
+# Calls of a short-search row in one iteration of an `ab.py` burst, which
+# repeats the iteration until it lasts `--burst` seconds.
 BURST_CALLS = 20_000
+# The most iterations of a lexer burst. Each holds its own string until the
+# burst is over, under half a MiB with its UTF-8 form.
+LEXER_MAX_STRINGS = 512
 
 
 def lexer_text(row):
@@ -178,21 +181,28 @@ def lexer_workload(row):
     """One iteration lexes one new string."""
     match = rurex.compile(r"\w+|.").match
 
-    def run(text, iterations):
-        for _ in range(iterations):
-            # A string that was lexed before keeps its UTF-8 form. The slice
-            # is one memory copy, so making the new string inside the timed
-            # window costs well under 1% of the loop.
-            fresh = (" " + text)[1:]
-            measurement.forget_last_cold_read()
-            lex(match, fresh)
+    def prepare(index, nthreads, iterations):
+        if iterations > LEXER_MAX_STRINGS:
+            raise SystemExit(
+                f"{row} takes at most {LEXER_MAX_STRINGS} iterations")
+        text = lexer_text(row)
+        # A string that was lexed before keeps its UTF-8 form, so every
+        # iteration gets its own. They are alive together and share no
+        # address, so one reset covers them all.
+        fresh = [(" " + text)[1:] for _ in range(iterations)]
+        measurement.forget_last_cold_read()
+        return text, fresh
+
+    def run(state, iterations):
+        for text in state[1]:
+            lex(match, text)
 
     return worker.Workload(
-        prepare=lambda index, nthreads: lexer_text(row),
+        prepare=prepare,
         run=run,
         calls=1,
-        check=lambda text: result_check(lex(match, text)),
-        clock=time.process_time,
+        check=lambda states: result_check(lex(match, states[0][0])),
+        max_iterations=LEXER_MAX_STRINGS,
     )
 
 
@@ -204,12 +214,11 @@ def workload(row):
         return lexer_workload(row)
     function, arguments = ROWS[row].make(rurex)
     return worker.Workload(
-        prepare=lambda index, nthreads: None,
+        prepare=lambda index, nthreads, iterations: None,
         run=lambda _, iterations: run_calls(
             function, arguments, iterations * BURST_CALLS),
         calls=BURST_CALLS,
         check=lambda _: result_check(function(*arguments)),
-        clock=time.process_time,
     )
 
 

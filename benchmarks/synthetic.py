@@ -43,7 +43,6 @@ Two properties the driver relies on:
 
 import hashlib
 import json
-import time
 from typing import NamedTuple
 
 import measurement
@@ -368,11 +367,8 @@ def workload(name):
     form = FORMS[name]
     builder, _ = build(form)
     return worker.Workload(
-        prepare=lambda index, nthreads: builder(),
+        prepare=lambda index, nthreads, iterations: builder(),
         run=run_round,
         calls=len(builder()),
-        check=lambda calls: round_check(form, calls),
-        # Process time: threads that wait for the GIL are not stolen
-        # cores, so this asks whether the process kept a core busy.
-        clock=time.process_time,
+        check=lambda states: round_check(form, states[0]),
     )

@@ -23,6 +23,7 @@ window, identically for both engines. The whole matrix holds
 """
 
 import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -286,7 +287,7 @@ def workload(form):
     raw = load_docs("bytes", limit_bytes())
     rx = make_rx("rurex", form)
 
-    def prepare(index, nthreads):
+    def prepare(index, nthreads, iterations):
         size = (len(raw) + nthreads - 1) // nthreads
         part = raw[index * size:(index + 1) * size]
         if form == "str":
@@ -296,13 +297,16 @@ def workload(form):
         return part
 
     def run(part, iterations):
+        # The loop of `single_point`, so that the timed work is the same.
+        c = 0
         for doc in part:
-            rx.findall(doc)
+            c += len(rx.findall(doc))
 
-    return worker.Workload(
-        prepare=prepare, run=run, calls=None, check=None,
-        clock=time.thread_time,
-    )
+    def check(parts):
+        docs = itertools.chain.from_iterable(parts)
+        return {"kind": "results", "sha256": result_hash(rx, docs)}
+
+    return worker.Workload(prepare=prepare, run=run, calls=None, check=check)
 
 
 def single_point(nthreads, engine, form):

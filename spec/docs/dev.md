@@ -200,7 +200,24 @@ Points below `RUREX_MIN_EFFICIENCY` (default 0.90) or above
 `RUREX_MAX_LOAD` are rejected and retried up to `RUREX_RETRIES`
 (default 2). Repeated failure aborts instead of publishing a
 contaminated number. In the paired runner below, the thing rejected and
-retried is a pair of bursts (`ab.py:paired_bursts`).
+retried is a pair of bursts (`ab.py:paired_bursts`); under its
+`--instructions` nothing is rejected, because a count does not depend on
+efficiency or load.
+
+The paired runner scores its bursts from each thread's own CPU time
+(`worker.py:efficiency`): on a free-threaded build the lowest thread's CPU /
+wall. On a GIL build threads wait for one another by design, so it also asks
+how long they were ready to run but had no core. The score there is the
+lowest of: the CPU of all threads together / the longest wall; that CPU /
+(that CPU + the time lost); and, where the wait is known per thread, the
+lowest thread's 1 - lost / wall. Linux reports the wait per thread (field 2
+of `/proc/thread-self/schedstat`). macOS reports it for the whole process
+(`ri_runnable_time` less the CPU time, from `proc_pid_rusage`), so there one
+thread that loses less than about a tenth of the CPU time of all threads is
+not detected. Where neither is known, the rule of the published runs applies
+(`measurement.py:efficiency`): once the CPU sum shows that the threads ran
+in parallel, it takes the lowest thread's CPU / wall, and so rejects waits
+for the GIL too.
 
 Non-Python runners use the same lease through the wrapper:
 
@@ -213,33 +230,69 @@ runs:
         --forms str,bytes \
         --baseline var/baseline-so --candidate var/candidate-so
 
+A timed run needs one physical core per thread, because threads that share a
+core also time each other. The runner refuses a `--threads` list with a count
+above the cores the process can use, before it waits for the core lock
+(`ab.py:check_cores`, `measurement.py:usable_physical_cores`). On Linux these
+are the physical cores of the CPUs in the process's affinity, so SMT siblings
+count once. On macOS they are the performance cores. Where the host does not
+report its cores, each CPU counts as one. No option overrides the refusal.
+`--instructions` runs are exempt, because a count needs no free core.
+
 A pair is one timed burst of each side, in random order
-(`ab.py:paired_bursts`), each in a new worker process
-(`benchmarks/worker.py`, `ab.py:measure_cell`). A process keeps a timing
-offset of its own, which pairs taken from the same two processes cannot
-average out, so their interval would be too narrow. A pair's two workers
-load the bench and then run their bursts one at a time, asked and answered
-with one JSON line each on standard input and output. A row's first two
-workers start one after the other, so that only one builds a missing corpus
-cache, and warm up for `--warmup` seconds (1); the workers of a later pair
-start together and load in parallel. Every burst follows a short warm-up
-(`--burst-warmup`, 50 ms).
+(`ab.py:paired_bursts`), each in a new worker process (`benchmarks/worker.py`,
+`ab.py:measure_cell`). A process keeps a timing offset of its own, which pairs
+taken from the same two processes cannot average out, so their interval would
+be too narrow. A pair's two workers load the bench and then run their bursts
+one at a time, asked and answered with one JSON line each on standard input and
+output. The two load in parallel. A worker ends right after its burst, and the
+driver waits for that exit before the other side's burst (`ab.py:Side.burst`),
+so that exit work does not run beside a timed burst and the first side's corpus
+is freed before the second side decodes its own. A row's first two workers,
+which calibrate where the row calibrates, also warm up for `--warmup` seconds
+(1), and every burst follows a short warm-up (`--burst-warmup`, 50 ms). A
+missing corpus cache is built by the driver before the first worker starts
+(`ab.py:build_corpus_cache`), so no worker is counted while it builds one. A
+run that fails, or that Ctrl-C interrupts, kills its open workers at once
+(`ab.py:OpenSides`). A worker that stays for 30 s after its input ends is
+killed too (`ab.py:Worker.close`).
 
 - A `synthetic` or `small_call` burst repeats the form's calls for at least
-  `--burst` seconds (0.25). The row's first two workers calibrate, and every
+  `--burst` seconds: 0.25, or 0.05 under `--instructions`. `--iterations`
+  sets the count instead, and a count stops at the form's
+  `workload.max_iterations` even if the burst is then shorter
+  (`worker.py:Bursts.calibrate`). Both sides of a row calibrate, in two
+  workers of their own, which time no burst (`ab.py:measure_cell`). Every
   burst of the row then runs the baseline's iteration count, so all do
-  identical work.
+  identical work. `--json` records it as `iterations`.
+- A lexer row of `small_call` lexes one new string per iteration. They are
+  all made before the burst and freed after it, so a burst has at most 512
+  iterations (`small_call.py:LEXER_MAX_STRINGS`).
 - A corpus burst is one pass over the corpus, in a process that has not
   read it before (`telegram.py:workload`, `frontend_html.py:workload`).
 
+Both corpus benches load from a parsed cache in `var/bench-data/`. That of
+telegram, `tg-posts-*.bin` (`telegram.py:load_posts`), holds the posts as
+UTF-8, one file per source path, so an `RUREX_TG_DATA` override has its own;
+`RUREX_TG_CACHE` puts it in another directory. It is built again when the
+source's size or modification time, the pinned corpus checksum or the cache
+format changes, or when the file is not whole or its post lengths do not add
+up to its size (`telegram.py:read_posts`); a source that changes but keeps its
+size and modification time is not noticed. A published `telegram.py` run does
+not read it.
+
 The runner reports the median paired ratio and a bootstrap 95% confidence
-interval. It takes at least `--samples` pairs (8) and stops as soon as the
-interval is at most `--ci` percent (0.5) either side, or at
-`--max-samples` pairs (30, or `--samples` if that is larger)
-(`ab.py:stop_reason`). A row marked `(cap)` stopped at the maximum, with
-an interval wider than asked. `--max-samples` equal to `--samples` fixes
-the count. `--aa` runs the same extension on both sides to calibrate the
-noise floor.
+interval. It takes at least `--samples` pairs (8, or 5 under
+`--instructions`) and stops as soon as the
+half-width of the interval, (high - low) / 2, is at most `--ci` percent
+(0.5), or at `--max-samples` pairs (30, or `--samples` if that is larger)
+(`ab.py:stop_reason`). An asymmetric interval can therefore reach further
+than `--ci` from the median on one side. Stopping when the interval looks
+narrow also makes the reported 95% interval cover somewhat less than 95%. A
+line that ends in `NOT CONVERGED` stopped at the maximum, with a half-width
+above `--ci` (`ab.py:row_line`).
+`--max-samples` equal to `--samples` fixes the count. `--aa` runs the same
+extension on both sides to calibrate the noise floor.
 
 `--bench telegram` also takes `--op findall|split|sub|subn` and
 `--pattern REGEX` (default: findall with the published `@username`
@@ -288,7 +341,10 @@ look-ahead, which must not scan the suffix.
 A burst reports a `check` field — a checksum of its result — and
 the driver aborts when the two sides disagree, because a build that
 produces the wrong result, or skips the work, would otherwise read as a
-speedup; bursts without a checksum (the corpus modules) are not compared.
+speedup. The corpus modules digest the result of every document, which
+costs a full pass after the timed and counted one, so only the two bursts
+of a row's first accepted pair report it
+(`telegram.py:results_check`, `frontend_html.py:result_hash`).
 `synthetic.py` publishes nothing: its numbers are review evidence, not a
 page.
 
@@ -331,20 +387,69 @@ is byte-identical to the baseline (that would measure nothing but sampling
 noise). On a per-call row that costs microseconds, the layout floor is
 several percent.
 
-`--instructions` adds the layout-insensitive check: it counts instructions
-retired at a fixed iteration count (`--iterations`, 50), the row prints
-the instruction ratio beside the wall ratio, and the stopping rule reads
-the instruction ratio. Instructions do not move with layout, so they are
-what separates "does less work" from "lands in a better place". The ratio
-is per call for `synthetic` and `small_call` and per pass for the corpus
-runs. Where the count comes from depends on the host:
+`--instructions` is the layout-insensitive check: it counts instructions
+retired and reports only the instruction ratio and its interval, which the
+stopping rule reads. Instructions do not move with layout, so they are what
+separates "does less work" from "lands in a better place". Layout floors
+therefore do not apply, and `--layout-floor` and `--require-floor` are
+refused with it. The ratio is per call for `synthetic` and `small_call` and
+per pass for the corpus runs. The rows carry no wall times.
+
+A count needs neither a steady clock nor a free core, so the run does less
+than a timed one:
+
+- There is no warm-up, and no pair is rejected for efficiency or load.
+- A calibrated burst lasts 0.05 s. A count over a much shorter burst
+  varies more from one process to the next, so that a row needs more pairs.
+  A count also covers the fixed cost of the barriers and clocks around the
+  burst: on macOS about 0.3M instructions with 1 thread and 0.7M with 4. A
+  default burst of `finditer-words` counts about 1.07G, of which 0.3M is
+  0.03%, but a small `--iterations` can let the fixed cost dominate. On macOS
+  this prints the fixed cost for 1 and 4 threads, then that burst:
+
+      PYTHONPATH=benchmarks RUREX_WARMUP=0 .venv/bin/python -c '
+      import synthetic, worker
+      noop = worker.Workload(lambda *a: None, lambda *a: None, None, None)
+      print([worker.Bursts(n).run(noop, 1)["instructions"] for n in (1, 4)])
+      words, bursts = synthetic.workload("finditer-words"), worker.Bursts(1)
+      count = bursts.calibrate(words, 0.05)
+      print(bursts.run(words, count)["instructions"])'
+
+  No run needs `--iterations`, which sets the count by hand, or `--burst`.
+  `--iterations` is refused below 1, above 512 for the lexer rows, without
+  `--instructions`, and for a corpus bench, whose burst is one pass.
+- A row takes at least 5 pairs: the fewest whose full range covers the
+  median about 95% of the time (93.75%), and the bootstrap interval of 5
+  pairs is that range (`ab.py:MIN_COUNTED_PAIRS`).
+- Single-threaded rows run `--jobs` at a time (`ab.py:run_at_once`): by
+  default one per performance core on macOS, and one per locked core on
+  Linux, where each row is held to a core of its own that its workers
+  inherit (`ab.py:job_slots`), so `--jobs` cannot exceed the locked cores.
+  Rows with more threads run alone, after those, because GIL hand-offs and
+  lock waits depend on timing and change the count. Each row draws the order
+  of its pairs from `--seed` and its own name, and rows are printed as they
+  finish and stored in matrix order.
+
+The pairs of one row still run one after the other, so a matrix takes at
+least as long as its longest row. Where the count comes from depends on the
+host:
 
 - macOS: the worker reads its own `proc_pid_rusage` counter just outside
   its burst's timed window (`measurement.py:instructions_retired`), so
   start-up, warm-up and preparation are not in it.
-- Linux: the worker runs under `perf stat -e instructions`, with no
-  warm-up (`ab.py:Side`), so the count is the whole process, start-up
-  included, and a ratio is diluted by it. It needs `perf`.
+- Linux: the worker runs under `perf stat -e instructions` (`ab.py:perf_stat`),
+  which starts with counting disabled. The worker has `perf` enable it and
+  disable it at the two points where it reads its counter on macOS, over
+  `--control` FIFOs, and waits for each acknowledgement
+  (`worker.py:PerfControl`), so the same work is left out. It needs `perf`
+  5.10 or later. Before the matrix the driver runs it once on a process that
+  enables and disables the counting, and reads the count. It refuses a `perf`
+  that fails, does not finish within 30 s or cannot count instructions
+  (`ab.py:perf_required`). `perf` and its worker get a process group of their
+  own, so that a kill reaches both. A terminal's Ctrl-C then reaches the
+  driver only, which kills them. The two also share a standard error, which
+  the driver prints when it closes the worker, without the `Events enabled`
+  and `Events disabled` lines of `perf` (`ab.py:Side.close`).
 
 A new SIMD helper is confirmed the same way: build it and a build without
 it, and compare instruction counts on the benchmark host. A missing
@@ -378,10 +483,10 @@ A floor belongs to the host and the build recipe, not to a run, so it is
 measured once and recorded: `benchmarks/floors.py --record FILE` stores the
 `--layout-floor` rows of an `ab.py --json` payload in
 `benchmarks/floors.json` (keyed by host, bench, form and thread count), and
-every later run reads them back — `--floors PATH` points elsewhere. A row
-whose candidate delta is inside its stored floor says so (and says to add
-`--instructions` when the work was not counted); a row with no floor at all
-says that too. `--require-floor` turns either gap into an error, and the
+every later timed run reads them back — `--floors PATH` points elsewhere. A
+row whose candidate delta is inside its stored floor says so and says to run
+with `--instructions`; a row with no floor at all says that too.
+`--require-floor` turns either gap into an error, and the
 published runs gate on it: `make bench`, `make bench-telegram` and
 `make bench-html` start with `floors.py --require`, so a host that never
 measured its floor cannot produce a page.
