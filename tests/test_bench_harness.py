@@ -205,6 +205,12 @@ SYNTHETIC_FORMS = (
     "rotating-32",
     "bytes-like-match",
     "split-str",
+    "finditer-words",
+    "finditer-markers",
+    "finditer-first",
+    "scanner-words",
+    "early-stop-finditer",
+    "early-stop-scanner",
 )
 
 
@@ -229,6 +235,11 @@ def test_a_form_document_is_the_shape_it_declares(name):
 
     form = synthetic.FORMS[name]
     doc = synthetic.make_document(form)
+    if form.document is not None:
+        # The early-stop forms carry their own document, which has no
+        # marker token.
+        assert doc == form.document()
+        return
     if form.storage == "bytes":
         expected = suite.regime_text(
             "bytes", synthetic.DOC_CHARS, token=form.token
@@ -263,6 +274,8 @@ def test_every_form_document_carries_the_same_marker_density():
 
     counts = {}
     for name, form in synthetic.FORMS.items():
+        if form.document is not None:
+            continue
         doc = synthetic.make_document(form)
         token = form.token
         needle = token.encode() if isinstance(doc, (bytes, bytearray)) else token
@@ -270,6 +283,18 @@ def test_every_form_document_carries_the_same_marker_density():
     values = list(counts.values())
     assert min(values) > 1000, counts
     assert max(values) / min(values) < 1.02, counts
+
+
+@pytest.mark.parametrize("name", ["early-stop-finditer", "early-stop-scanner"])
+def test_an_early_stop_form_pulls_the_last_match_and_stops(name):
+    """The reviewer's repro: 2,100 matches, then a suffix with none."""
+    import synthetic
+
+    builder, check = synthetic.build(synthetic.FORMS[name])
+    (call,) = builder()
+    assert len(call.doc) == 2 * synthetic.EARLY_STOP_PULLS + 8 * 1024 * 1024
+    assert call.fn().span() == (2 * 2099, 2 * 2099 + 1)
+    assert check == {"kind": "match", "span": [2 * 2099, 2 * 2099 + 1]}
 
 
 def test_the_window_form_times_a_windowed_search():
@@ -338,7 +363,9 @@ def test_a_point_reports_the_same_checksum_for_the_same_result():
         else:
             again = synthetic.result_check(calls[0].fn())
         assert again == check, name
-        assert check["kind"] in ("str", "bytes", "match", "miss", "many", "list")
+        assert check["kind"] in (
+            "str", "bytes", "match", "miss", "many", "list", "count"
+        )
 
 
 def test_a_rotation_round_runs_every_pattern_on_one_document():
