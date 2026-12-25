@@ -247,11 +247,12 @@ the buffer is exported for the call: while it runs, resizing the object
 (from a callable `repl`, or another thread on a free-threaded build) raises
 `BufferError`, for objects that honor exports (`bytearray`, `memoryview`,
 `array.array`, `mmap`; `ctypes.resize` does not). Writes to the contents
-are not blocked. A ctypes-style exporter that ignores exports is
-unsupported during a scan: holding the export does not stop its resize,
-so the bytes rurex reads can be moved or freed while the call runs. An
-exception raised by a haystack's `__buffer__` is
-reported as the same `TypeError` `re` raises, and the exporter is asked
+are not blocked. A haystack whose backing memory owner ignores exports
+is unsupported during a scan: a ctypes array, or a memoryview over one,
+can still be resized while the export is held, so the bytes rurex reads
+can be moved or freed while the call runs. An exception raised by a
+haystack's `__buffer__` is reported as the same `TypeError` `re` raises,
+and the exporter is asked
 once; a template `repl`'s exception keeps its own type and message, as
 in `re`. A callable's returned exporter still takes rurex's `TypeError`
 message, matching `re`'s type but not its wording. A one-shot scan
@@ -264,12 +265,13 @@ they can release the GIL over any bytes-like input. A callable `repl` can
 still write the buffer between steps.
 On a free-threaded build a thread that writes the buffer during a scan
 can make its results wrong or inconsistent. That is formally undefined
-behavior in Rust terms and the same exposure as `re` there; for an
-exporter that honors exports, the scan does not read outside the buffer,
-because the export prevents a resize. A ctypes-style exporter can still
-move or free it, from another thread there or from a callable `repl` in
-`sub`/`subn` on a GIL build, so the scan can read freed memory. Unlike
-`re`, which raises
+behavior in Rust terms and the same exposure as `re` there; for a
+haystack whose backing memory owner honors exports, the scan does not
+read outside the buffer, because the export prevents a resize. A ctypes
+array, or a memoryview over one, can still move or free it, from a
+callable `repl` in `sub`/`subn` on any build or from another thread on a
+free-threaded build, so the scan can read freed memory. Unlike `re`,
+which raises
 `TypeError` for a non-contiguous buffer (for example
 `memoryview(b"abcd")[::2]`), rurex accepts it and reads a copy of its
 bytes in C order. The abi3 fallback wheel copies every bytes-like

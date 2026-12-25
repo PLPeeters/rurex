@@ -953,8 +953,8 @@ pub(crate) enum HayKeep<'py> {
         copied: bool,
     },
     /// A C-contiguous bytes-like object, read in place. The export is
-    /// held until this value drops, so an exporter that honors exports
-    /// is not resized or freed while a scan runs.
+    /// held until this value drops, so a haystack whose backing memory
+    /// owner honors exports is not resized or freed while a scan runs.
     ///
     /// `immutable` is true only for a memoryview of a `bytes` object
     /// (`borrow_buffer` decides), which is when a scan may release the GIL.
@@ -1048,10 +1048,11 @@ impl<'py> HayKeep<'py> {
 /// itself (`PyBuffer_FillInfo` aims `shape` at the struct's own `len` only
 /// when the consumer asks for a shape).
 ///
-/// An exporter that honors exports (bytearray, memoryview, array, mmap)
-/// does not resize or free the memory while the export is held;
-/// `ctypes.resize` ignores exports, so this is not universal. An exporter
-/// that ignores exports is unsupported during a scan.
+/// A haystack whose backing memory owner honors exports (bytearray,
+/// array, mmap) does not resize or free the memory while the export is
+/// held; a ctypes array, or a memoryview over one, ignores exports
+/// (`ctypes.resize`), so this is not universal. Such a haystack is
+/// unsupported during a scan.
 #[cfg(not(feature = "abi3"))]
 pub(crate) struct Export(pyo3::ffi::Py_buffer);
 
@@ -1095,13 +1096,13 @@ impl Export {
     /// race in Rust terms (undefined behavior). A scan with the GIL held
     /// is exposed to a callable `repl` writing the buffer between steps
     /// and, on a free-threaded build, to another thread; in practice the
-    /// data race changes what is read, and for an exporter that honors
-    /// exports the blocked resize keeps the read inside the allocation.
-    /// An exporter that ignores exports (`ctypes.resize`) can still move
-    /// or free the buffer and is unsupported during a scan. A scan with
-    /// the GIL released runs only over `bytes` data
-    /// (`HayKeep::detachable`), so on a GIL build no thread writes the
-    /// buffer during a scan.
+    /// data race changes what is read, and when the backing memory owner
+    /// honors exports the blocked resize keeps the read inside the
+    /// allocation. A ctypes array, or a memoryview over one, ignores
+    /// exports (`ctypes.resize`) and can still move or free the buffer;
+    /// such a haystack is unsupported during a scan. A scan with the GIL
+    /// released runs only over `bytes` data (`HayKeep::detachable`), so
+    /// on a GIL build no thread writes the buffer during a scan.
     fn bytes(&self) -> &[u8] {
         let len = self.0.len as usize;
         if len == 0 {

@@ -547,11 +547,13 @@ not `Ungil`; the scratch still comes from the calling thread's pool.
 A bytes-like haystack (bytearray, memoryview, array, mmap, ...) of a one-shot
 call is borrowed the same way. `extract_hay` exports its `Py_buffer` (`Export`,
 a `PyBUF_SIMPLE` request) and keeps it in `HayKeep::Buffer` until the call
-returns, so an exporter that honors exports (`ctypes.resize` does not) cannot be
+returns, so a haystack whose backing memory owner honors exports cannot be
 resized or freed while a scan runs: CPython raises `BufferError` on a resize
-meanwhile, as in `re`. A C-contiguous export is read where it lies; anything
-else (a strided memoryview, which `re` rejects) takes the old `bytes(obj)` copy,
-which also raises `re`'s `TypeError` for non-buffers.
+meanwhile, as in `re`. A ctypes array, or a memoryview over one, does not
+qualify, because `ctypes.resize` ignores the export. A C-contiguous export
+is read where it lies; anything else (a strided memoryview, which `re`
+rejects) takes the old `bytes(obj)` copy, which also raises `re`'s `TypeError`
+for non-buffers.
 
 The export stops a resize, not a write, so the GIL rule differs from
 `str` and `bytes`: `HayKeep::detachable` is true for `str`, `bytes`,
@@ -564,16 +566,17 @@ returning a read-only view of a bytearray). Every
 writable buffer keeps the thread attached. On a GIL build no other Python
 thread can then write the buffer during the scan; a callable `repl` can
 still write it between steps, which is formally a data race and benign
-for an exporter that honors exports. On a free-threaded build no attach
-state excludes writers, and the scan can read bytes another thread
-writes: results can be wrong or inconsistent. That is formally undefined
-behavior. For an exporter that honors exports, the read stays inside the
-allocation because the export blocks the resize; `re` has the same
-exposure there. A ctypes-style exporter that ignores exports
-(`ctypes.resize`) can still move or free the buffer while the export is
-held: from a callable `repl` in `sub`/`subn` on a GIL build (not benign)
-or from another thread on a free-threaded build. Such an exporter is
-unsupported during a scan, and the read can touch freed memory.
+when the backing memory owner honors exports. On a free-threaded build
+no attach state excludes writers, and the scan can read bytes another
+thread writes: results can be wrong or inconsistent. That is formally
+undefined behavior. When the backing memory owner honors exports, the
+read stays inside the allocation because the export blocks the resize;
+`re` has the same exposure there. A ctypes array, or a memoryview over
+one, can still move or free the buffer while the export is held, because
+`ctypes.resize` ignores exports: from a callable `repl` in `sub`/`subn`
+on any build or from another thread on a free-threaded build. Such a
+haystack is unsupported during a scan, and the read can touch freed
+memory.
 `finditer` and the scanners ask
 `extract_snapshot_hay` instead, which always copies, because the
 iterator outlives the call. The abi3 build copies everywhere:

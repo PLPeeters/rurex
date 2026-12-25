@@ -272,12 +272,19 @@ class _StopScan(Exception):
 
 
 @needs_borrow
-def test_ctypes_resize_ignores_the_export_and_a_bytearray_refuses():
-    # ctypes.resize ignores buffer exports, so a ctypes-array haystack can
-    # be moved or freed while `sub` holds its export. The sentinel stops
-    # the call before the scan can read the moved block. A bytearray with
-    # the same call shape raises BufferError instead.
+@pytest.mark.parametrize(
+    "haystack_kind", ["ctypes array", "memoryview of ctypes array"]
+)
+def test_ctypes_resize_ignores_the_export_and_a_bytearray_refuses(
+    haystack_kind,
+):
+    # ctypes.resize ignores buffer exports, including a memoryview's export,
+    # so a ctypes array, or a memoryview over one, can be moved or freed
+    # while `sub` holds its export. The sentinel stops the call before the
+    # scan can read the moved block. A bytearray with the same call shape
+    # raises BufferError instead.
     buf = (ctypes.c_ubyte * len(LONG)).from_buffer_copy(LONG)
+    hay = buf if haystack_kind == "ctypes array" else memoryview(buf).cast("B")
     moved = []
 
     def resize_ctypes(m):
@@ -286,7 +293,7 @@ def test_ctypes_resize_ignores_the_export_and_a_bytearray_refuses():
         raise _StopScan
 
     with pytest.raises(_StopScan):
-        rurex.compile(rb"zz").sub(resize_ctypes, buf)
+        rurex.compile(rb"zz").sub(resize_ctypes, hay)
     assert len(moved) == 1
 
     control = bytearray(LONG)

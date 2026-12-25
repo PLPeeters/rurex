@@ -3,51 +3,55 @@
 ### Done
 
 - Recorded the issue 16 decision (option 1): documentation only, no
-  runtime change. A `ctypes`-style exporter that ignores buffer exports
-  can resize or free a haystack while rurex holds its `Py_buffer` export,
-  so it is unsupported during a scan.
-- `spec/docs/api.md`: named the `ctypes`-style exporter as unsupported in
-  the buffer-pinning paragraph and qualified the free-threaded paragraph
-  so the read-inside-allocation guarantee covers only exporters that
-  honor exports; named the callable-`repl` vector on GIL builds.
-- `spec/docs/architecture.md`: qualified the write-race sentence to
-  exporters that honor exports; replaced the unqualified "benign" and
-  "stays inside the allocation" claims with the `ctypes`-style
-  exception for both GIL and free-threaded builds.
-- `src/regex.rs`: updated the `Export` and `Export::bytes` comments to
-  state the same rule.
+  runtime change. A haystack whose backing memory owner ignores buffer
+  exports can resize or free the memory while rurex holds its
+  `Py_buffer` export, so it is unsupported during a scan; this includes
+  a ctypes array and a memoryview over one.
+- `spec/docs/api.md`: named the ctypes-array and memoryview-over-ctypes
+  haystack as unsupported in the buffer-pinning paragraph and scoped the
+  free-threaded read-inside-allocation guarantee to haystacks whose
+  backing memory owner honors exports; named the callable-`repl` vector
+  on any build.
+- `spec/docs/architecture.md`: qualified the write-race wording to the
+  backing memory owner; replaced the unqualified "benign" and "stays
+  inside the allocation" claims with the ctypes/memoryview exception for
+  both GIL and free-threaded builds; named callable `repl` on any build.
+- `src/regex.rs`: updated the `HayKeep::Buffer`, `Export`, and
+  `Export::bytes` comments to state the same rule.
 - `tests/test_one_shot_bytes_like.py`: added
   `test_ctypes_resize_ignores_the_export_and_a_bytearray_refuses`, a
-  `@needs_borrow` test that calls `ctypes.resize` from a callable `repl`,
+  parameterized `@needs_borrow` test over a direct ctypes array and a
+  memoryview over one that calls `ctypes.resize` from a callable `repl`,
   stops the scan with a sentinel before it can read the moved block, and
   keeps the `bytearray` `BufferError` control.
 - Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
   (plain and `--features counters`), `cargo test` (126 passed),
   `pytest tests/test_one_shot_bytes_like.py -k 'ctypes or
-  resizing_inside_a_callable'` (4 passed), `make test-all`,
+  resizing_inside_a_callable'` (5 passed), `make test-all`,
   `make docs-check`, `make docs-report BASE=origin/main`.
 
 ### Docs checked
 
-- `spec/docs/api.md:250` — "A ctypes-style exporter that ignores exports
-  is unsupported during a scan: holding the export does not stop its
-  resize, so the bytes rurex reads can be moved or freed while the call
-  runs" — read against `src/regex.rs:1051-1054` (`Export`) and the new
-  test `tests/test_one_shot_bytes_like.py:274`.
-- `spec/docs/api.md:267` — the free-threaded guarantee limited to
-  exporters that honor exports, with `ctypes`-style exporters named as
-  able to move or free the buffer from another thread or a callable
-  `repl` on a GIL build — read against `src/regex.rs:944-958`
-  (`HayKeep::Buffer`) and `tests/test_one_shot_bytes_like.py:247`.
-- `spec/docs/architecture.md:566` — the write-between-steps race is
-  benign only for exporters that honor exports; `ctypes`-style exporters
-  can resize or free the buffer while the export is held (not benign) on
-  both build kinds — read against `src/regex.rs:1092-1104`
-  (`Export::bytes`) and the two vectors in the issue (`sub` callback and
-  free-threaded thread).
-- `spec/docs/architecture.md:570` — the read stays inside the allocation
-  only for exporters that honor exports; `ctypes.resize` can move or free
-  it and the read can touch freed memory — read against
-  `src/regex.rs:1051-1054` and `tests/test_one_shot_bytes_like.py:274`.
-- `spec/docs/conventions.md:11` — wrap at 80; `tools/check_docs.py`
-  passes.
+- `spec/docs/api.md:250-253` — "A haystack whose backing memory owner
+  ignores exports is unsupported during a scan: a ctypes array, or a
+  memoryview over one, can still be resized while the export is held, so
+  the bytes rurex reads can be moved or freed while the call runs" —
+  read against `src/regex.rs:1051-1055` (`Export`) and the new test
+  `tests/test_one_shot_bytes_like.py:274-307` (both haystack kinds).
+- `spec/docs/api.md:267-273` — the free-threaded guarantee scoped to a
+  haystack whose backing memory owner honors exports; a ctypes array or
+  memoryview over one can move or free it from a callable `repl` on any
+  build or another thread on a free-threaded build — read against
+  `src/regex.rs:955-957` (`HayKeep::Buffer`), `1051-1055` (`Export`), and
+  the new test.
+- `spec/docs/architecture.md:550-553` — the export prevents a resize or
+  free only when the backing memory owner honors exports; a ctypes array
+  or memoryview over one does not qualify — read against
+  `src/regex.rs:1051-1055` and the new test.
+- `spec/docs/architecture.md:568-578` — the write-between-steps race is
+  benign only when the backing memory owner honors exports; the
+  free-threaded guarantee is scoped likewise; a ctypes array or
+  memoryview over one can move or free the buffer from a callable `repl`
+  on any build or another thread on a free-threaded build — read against
+  `src/regex.rs:1095-1105` (`Export::bytes`) and the new test.
+- `spec/docs/conventions.md:13` — wrap at 80; `make docs-check` passes.
