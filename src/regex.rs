@@ -1050,7 +1050,8 @@ impl<'py> HayKeep<'py> {
 ///
 /// An exporter that honors exports (bytearray, memoryview, array, mmap)
 /// does not resize or free the memory while the export is held;
-/// `ctypes.resize` ignores exports, so this is not universal.
+/// `ctypes.resize` ignores exports, so this is not universal. An exporter
+/// that ignores exports is unsupported during a scan.
 #[cfg(not(feature = "abi3"))]
 pub(crate) struct Export(pyo3::ffi::Py_buffer);
 
@@ -1094,10 +1095,13 @@ impl Export {
     /// race in Rust terms (undefined behavior). A scan with the GIL held
     /// is exposed to a callable `repl` writing the buffer between steps
     /// and, on a free-threaded build, to another thread; in practice the
-    /// data race changes what is read, and the blocked resize keeps the
-    /// read inside the allocation. A scan with the GIL released runs only
-    /// over `bytes` data (`HayKeep::detachable`), so on a GIL build no
-    /// thread writes the buffer during a scan.
+    /// data race changes what is read, and for an exporter that honors
+    /// exports the blocked resize keeps the read inside the allocation.
+    /// An exporter that ignores exports (`ctypes.resize`) can still move
+    /// or free the buffer and is unsupported during a scan. A scan with
+    /// the GIL released runs only over `bytes` data
+    /// (`HayKeep::detachable`), so on a GIL build no thread writes the
+    /// buffer during a scan.
     fn bytes(&self) -> &[u8] {
         let len = self.0.len as usize;
         if len == 0 {

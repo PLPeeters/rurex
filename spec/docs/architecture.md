@@ -563,12 +563,18 @@ returning a read-only view of a bytearray). Every
 `maybe_detach` site and `RegexSet`'s scans take it, and a scan over a
 writable buffer keeps the thread attached. On a GIL build no other Python
 thread can then write the buffer during the scan; a callable `repl` can
-still write it between steps, which is formally a data race and benign.
-On a free-threaded build no attach state excludes writers, and the scan
-can read bytes another thread writes: results can be wrong or
-inconsistent. That is formally undefined behavior; in practice the read
-stays inside the allocation, because the export blocks the resize. `re`
-has the same exposure there. `finditer` and the scanners ask
+still write it between steps, which is formally a data race and benign
+for an exporter that honors exports. On a free-threaded build no attach
+state excludes writers, and the scan can read bytes another thread
+writes: results can be wrong or inconsistent. That is formally undefined
+behavior. For an exporter that honors exports, the read stays inside the
+allocation because the export blocks the resize; `re` has the same
+exposure there. A ctypes-style exporter that ignores exports
+(`ctypes.resize`) can still move or free the buffer while the export is
+held: from a callable `repl` in `sub`/`subn` on a GIL build (not benign)
+or from another thread on a free-threaded build. Such an exporter is
+unsupported during a scan, and the read can touch freed memory.
+`finditer` and the scanners ask
 `extract_snapshot_hay` instead, which always copies, because the
 iterator outlives the call. The abi3 build copies everywhere:
 `Py_buffer` is stable-ABI only from 3.11 and the wheel targets 3.10.
