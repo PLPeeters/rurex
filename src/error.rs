@@ -74,6 +74,19 @@ pub(crate) fn line_col_bytes(pattern: &[u8], byte_pos: usize) -> (usize, usize) 
     (lineno, colno)
 }
 
+/// The `pos`, `lineno` and `colno` `re` reports for byte offset `at` of
+/// `pattern`: a `bytes` pattern counts bytes, a `str` pattern characters.
+pub(crate) fn position(pattern: &str, at: usize, bytes_mode: bool) -> (usize, usize, usize) {
+    if bytes_mode {
+        let (lineno, colno) = line_col_bytes(pattern.as_bytes(), at);
+        (at, lineno, colno)
+    } else {
+        let pos = byte_offset_to_char(pattern, at);
+        let (lineno, colno) = line_col_text(pattern, pos);
+        (pos, lineno, colno)
+    }
+}
+
 /// Build a `rurex.error` carrying `re.error`-style attributes:
 /// `msg`, `pattern`, `pos`, `lineno`, `colno`.
 ///

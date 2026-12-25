@@ -783,19 +783,10 @@ pub(crate) fn validate_pattern(
             _ => (err.to_string(), None),
         };
         // The offset is in `text`; the position is in the pattern as written.
-        let (pos, lineno, colno) = match offset.map(|at| flags::original_offset(shifts, at)) {
-            Some(off) if bytes_mode => {
-                let (l, c) = error::line_col_bytes(original.as_bytes(), off);
-                (Some(off), Some(l), Some(c))
-            }
-            Some(off) => {
-                let p = error::byte_offset_to_char(original, off);
-                let (l, c) = error::line_col_text(original, p);
-                (Some(p), Some(l), Some(c))
-            }
-            None => (None, None, None),
-        };
-        return Err(error::make_error(py, &msg, pattern, pos, lineno, colno)?);
+        return Err(match offset {
+            Some(at) => scan_error(py, &msg, pattern, (original, bytes_mode), shifts, at)?,
+            None => error::make_error(py, &msg, pattern, None, None, None)?,
+        });
     }
     Ok(())
 }
@@ -1278,19 +1269,21 @@ fn names_of<'a, I: Iterator<Item = Option<&'a str>>>(it: I) -> Option<Arc<Vec<Op
 pub(crate) type Possessives = Vec<(usize, String)>;
 
 /// The pattern error for `msg` at byte offset `at` of `inline_adjust`'s
-/// output. `pos` (a character index), `lineno` and `colno` are counted in
-/// `original`, the pattern as written, which `shifts` maps `at` to.
+/// output. `pos`, `lineno` and `colno` are counted in `original`, the
+/// pattern as written, which `shifts` maps `at` to: in bytes for a `bytes`
+/// pattern, in characters for a `str` pattern. The textual scans, the
+/// global-flags check and `validate_pattern` report through here.
 fn scan_error(
     py: Python<'_>,
     msg: &str,
     pattern: &Bound<'_, PyAny>,
-    original: &str,
+    (original, bytes_mode): (&str, bool),
     shifts: &flags::Shifts,
     at: usize,
 ) -> PyResult<PyErr> {
-    let pos = error::byte_offset_to_char(original, flags::original_offset(shifts, at));
-    let (l, c) = error::line_col_text(original, pos);
-    error::make_error(py, msg, pattern, Some(pos), Some(l), Some(c))
+    let at = flags::original_offset(shifts, at);
+    let (pos, lineno, colno) = error::position(original, at, bytes_mode);
+    error::make_error(py, msg, pattern, Some(pos), Some(lineno), Some(colno))
 }
 
 /// Run the stacked-quantifier scan over `adjusted`, the text the scan
@@ -1322,7 +1315,7 @@ pub(crate) fn scan_repeats(
             py,
             "multiple repeat",
             pattern,
-            original,
+            (original, bytes_mode),
             shifts,
             at,
         )?),
@@ -1415,24 +1408,20 @@ impl Regex {
         let adjusted = |text: &str| -> PyResult<(String, u32, flags::Shifts, Possessives)> {
             let (rewritten, extra, shifts) =
                 flags::inline_adjust(text, flags & flags::VERBOSE != 0).map_err(|at| {
-                    let pos = error::byte_offset_to_char(text, at);
-                    let (l, c) = error::line_col_text(text, pos);
-                    error::make_error(
+                    // `at` is already an offset in `text`: nothing to map.
+                    scan_error(
                         py,
                         "global flags not at the start of the expression",
                         pattern,
-                        Some(pos),
-                        Some(l),
-                        Some(c),
+                        (text, bytes_mode),
+                        &flags::Shifts::default(),
+                        at,
                     )
-                    .unwrap_or_else(|_| {
-                        error::PatternError::new_err(
-                            "global flags not at the start of the expression",
-                        )
-                    })
+                    .unwrap_or_else(|err| err)
                 })?;
             if let Some((msg, at)) = flags::group_name_check(py, &rewritten, bytes_mode) {
-                return Err(scan_error(py, &msg, pattern, text, &shifts, at)?);
+                let original = (text, bytes_mode);
+                return Err(scan_error(py, &msg, pattern, original, &shifts, at)?);
             }
             let possessive = scan_repeats(
                 py,
@@ -1445,7 +1434,8 @@ impl Regex {
             // but an *invalid* one must fail with CPython's message and
             // position rather than the engine's "unknown extension ?(".
             if let Some((msg, at)) = flags::conditional_check(&rewritten) {
-                return Err(scan_error(py, &msg, pattern, text, &shifts, at)?);
+                let original = (text, bytes_mode);
+                return Err(scan_error(py, &msg, pattern, original, &shifts, at)?);
             }
             Ok((rewritten, extra, shifts, possessive))
         };

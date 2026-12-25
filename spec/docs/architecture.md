@@ -54,12 +54,13 @@ The scans and the validator read the output of one earlier pass,
 and the others) into the flag bits, drops the verbose space and comments
 around them, and rewrites `(?a:` to `(?-u:`. These changes move offsets,
 so the pass records each move, and `flags::original_offset` maps an
-offset back before it becomes a `pos`, `lineno` or `colno`. The mapping
-is in three places of `src/regex.rs`: `scan_error` (the errors of the
-textual scans), `scan_repeats` (the possessive warning) and
-`validate_pattern` (the `regex-syntax` pass). The global-flags error of
-`inline_adjust` counts in the pattern as written from the start.
-`compile_set` does not run `inline_adjust`.
+offset back before it becomes a `pos`, `lineno` or `colno`. The textual
+scans, the global-flags check of `inline_adjust` and the `regex-syntax`
+pass (`validate_pattern`) report through `src/regex.rs:scan_error`. It
+maps the offset, then `src/error.rs:position` counts bytes for a `bytes`
+pattern and characters for a `str` pattern. The global-flags offset is
+already in the pattern as written. `scan_repeats` maps the offsets of the
+possessive warning itself. `compile_set` does not run `inline_adjust`.
 
 Two text rewrites follow those passes (`flags::engine_text`).
 

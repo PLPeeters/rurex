@@ -43,19 +43,22 @@
   reported positions use the text from before the rewrite" was stale and is
   corrected; read `src/flags.rs:engine_text`.
 - `spec/docs/api.md:359` — "Errors" — "Positions are character indices for `str`
-  patterns and byte indices for `bytes` patterns" is not true for every
-  `bytes` pattern (first item below); left as the intended contract.
+  patterns and byte indices for `bytes` patterns" was not true for every
+  `bytes` pattern (first item below); left as the intended contract. It is
+  checked again in report-1798204756-byte-positions-in-bytes-pattern-errors.
 - `README.md` — searched for `position`, `(?a:`, `flag`; no claim about the
   old defect.
 
 ### Spec amendments
 
-- [open] A `bytes` pattern with non-ASCII bytes before an error reports a
+- [acted] A `bytes` pattern with non-ASCII bytes before an error reports a
   character index, not a byte offset, when the error comes from
   `group_name_check`, `scan_repeats`, `conditional_check` or the
   global-flags check: `b"\xc3\xa9**"` says 2 and `re` says 3. The
   `regex-syntax` path is right. `src/regex.rs:scan_error` is the one place
   for the first three.
+  (Fixed in 2026/12/25
+  report-1798204756-byte-positions-in-bytes-pattern-errors.)
 
 ### Future-task notes
 

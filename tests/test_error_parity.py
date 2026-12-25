@@ -486,9 +486,9 @@ def test_incomplete_escape_at_end_of_pattern_matches_re():
 # pattern as written.
 
 
-def _raised(module, pattern, flags=0):
-    with pytest.raises(module.error) as caught:
-        module.compile(pattern, flags)
+def _raised(compile_, pattern, flags=0):
+    with pytest.raises((stdre.error, rurex.error)) as caught:
+        compile_(pattern, flags)
     e = caught.value
     return (str(e), e.msg, e.pos, e.lineno, e.colno, e.pattern)
 
@@ -506,8 +506,8 @@ def _raised(module, pattern, flags=0):
     ],
 )
 def test_position_after_a_moved_offset(pattern, pos, encode):
-    ours = _raised(rurex, encode(pattern))
-    assert ours == _raised(stdre, encode(pattern))
+    ours = _raised(rurex.compile, encode(pattern))
+    assert ours == _raised(stdre.compile, encode(pattern))
     assert ours[2:] == (pos, 1, pos + 1, encode(pattern))
 
 
@@ -531,9 +531,9 @@ SHIFTS = [
     ("# note\n[ # ](?a:[ ])", stdre.VERBOSE),
 ]
 
-# One error for each place that reports a position: the group-name,
-# stacked-quantifier and conditional scans, then the `regex-syntax` pass
-# over a pattern the engine rejected.
+# One error for each place that reports a position: the global-flags
+# check, the group-name, stacked-quantifier and conditional scans, then the
+# `regex-syntax` pass over a pattern the engine rejected.
 ERRORS = [
     "(?P<1>x)",
     "x**",
@@ -566,6 +566,18 @@ ERRORS = [
     # reach past if the two maps were undone in the wrong order.
     "[    ][z-a](?a:a)(?a:b)",
     "é漢[ #](?a:é)[z- a]",
+    # Non-ASCII text before the error: a `str` pattern counts characters,
+    # a `bytes` pattern counts bytes.
+    "é**",
+    "é\n漢(?P<1>x)",
+    "é(?(0)x)",
+    "é\n(x)(?(1)a|b|c)",
+    "é\né(",
+    # `re` before 3.11 only warns about a global flag that does not lead.
+    pytest.param(
+        "é\né(?i)",
+        marks=pytest.mark.skipif(sys.version_info < (3, 11), reason="3.11+ rule"),
+    ),
 ]
 
 
@@ -576,7 +588,7 @@ def test_position_of_each_error_source_after_a_moved_offset(
     prefix, flags, error, encode
 ):
     pattern = encode(prefix + error)
-    assert _raised(rurex, pattern, flags) == _raised(stdre, pattern, flags)
+    assert _raised(rurex.compile, pattern, flags) == _raised(stdre.compile, pattern, flags)
 
 
 # Character positions, not byte positions, for a `str` pattern.
@@ -592,14 +604,27 @@ def test_position_of_each_error_source_after_a_moved_offset(
     ],
 )
 def test_position_counts_characters_after_a_moved_offset(pattern):
-    assert _raised(rurex, pattern) == _raised(stdre, pattern)
+    assert _raised(rurex.compile, pattern) == _raised(stdre.compile, pattern)
 
 
-# Byte positions for a `bytes` pattern that the engine rejects.
-@pytest.mark.parametrize("pattern", ["(?i)é(", "(?a:é)\né["])
-def test_position_counts_bytes_after_a_moved_offset(pattern):
+# Byte offsets for a `bytes` pattern, from the scans and the engine's path.
+@pytest.mark.parametrize(
+    "pattern, pos",
+    [("é**", 3), ("(?i)é**", 7), ("(?i)é(", 6), ("(?a:é)\né[", 10)],
+)
+def test_position_counts_bytes_in_a_bytes_pattern(pattern, pos):
     pattern = pattern.encode()
-    assert _raised(rurex, pattern) == _raised(stdre, pattern)
+    ours = _raised(rurex.compile, pattern)
+    assert ours == _raised(stdre.compile, pattern)
+    assert ours[2] == pos
+
+
+@pytest.mark.parametrize("pattern", ["é**", "é\né**", "é\né["])
+def test_compile_set_counts_bytes_in_a_bytes_pattern(pattern):
+    pattern = pattern.encode()
+    ours = _raised(rurex.compile_set, [pattern])
+    assert ours[:5] == _raised(stdre.compile, pattern)[:5]
+    assert ours[5] == pattern
 
 
 @pytest.mark.parametrize("pattern", ["(?i)(?m)ab", "(?x) # c\n(?a:a)", b"(?a:a)"])
