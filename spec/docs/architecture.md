@@ -106,7 +106,10 @@ stored program.
   scans stay GIL-held, matching `re`'s own behavior and avoiding a
   lock convoy across threads. This gates single-window scans
   (`search`, `fullmatch`, `findall`, `is_match`, and `RegexSet`'s
-  `is_match`/`matches`); `finditer` and the scanner's `search` scan
+  `is_match`/`matches`) on the size of the window the call scans, not on
+  the text before `pos`: `search_from` and both branches of
+  `fullmatch_from` (the anchored engine and the plain-search fallback) pass
+  `eb - pb` to `maybe_detach`; `finditer` and the scanner's `search` scan
   ahead instead (next bullet). `split`, the general path of `sub` and the
   anchored `match` (also the scanner's `match`) hold the GIL per step,
   because a step normally ends a few bytes past the previous match (or,
@@ -208,14 +211,30 @@ stored program.
   offsets directly, so a call costs the same at any `pos`. A non-ASCII
   `str` reports the character index of the window start, and span
   conversion counts from there, never from the text start. For a warm
-  string (`view_window`, when the view is the string's own UTF-8 cache) the
+  string (`locate_window`, when the view is the string's own UTF-8 cache) the
   byte offsets come from a vectorized count over the string's UCS units,
   starting at a per-thread cursor when the string has at least 16,384 units
-  (`WarmText`, `Cursor` in `src/utf8.rs`); the cursor holds a strong
-  reference to that string, which is why its address cannot be confused with
-  another's. Any other view (a cold string is transcoded for the window
-  only, below) walks characters; the scanner and `finditer` convert
-  incrementally.
+  (`WarmText`, `CURSOR_AT` and `CURSOR_HOLD` in `src/utf8.rs`). The
+  cursor is two thread-locals: `CURSOR_AT` is plain data (string address,
+  character index, byte offset), read on every call with no destructor
+  check, and `CURSOR_HOLD` owns the strong reference that keeps that
+  address from naming another string, and is touched only when the cursor
+  moves to another string. `CURSOR_AT` names a string only while
+  `CURSOR_HOLD` holds it: the hold's destructor clears `CURSOR_AT` first,
+  and the old string is released after both cells hold the new entry,
+  because its release can run a `str` subclass's `__del__`, which may call
+  back in. The last call with `pos > 0` or an `endpos` leaves the cursor at
+  its window start, or, if it was a `match` that matched, at the end of the
+  match. Any other call does not move it. A loop that feeds `m.end()` back
+  as `pos` then counts each match once, for its span, and not again to find
+  the next `pos`. The exception is a first `match` at `pos` 0 with no
+  `endpos`: the call after it counts from the text start or from an older
+  cursor. `locate_window` reads the string's header once (`utf8::probe`, a
+  `StrProbe`) and answers from it the window, whether byte and character
+  offsets coincide, and the `endpos` a `Match` reports; `text_view` is
+  `locate_window` plus the cursor move to the window start. Any other view
+  (a cold string is transcoded for the window only, below) walks characters;
+  the scanner and `finditer` convert incrementally.
 - `sub`/`subn` take a whole-scan literal path when the parsed template
   has no group reference and the pattern cannot match empty text: one
   `find_iter` scan (spans only, no captures) appends each gap and the
@@ -297,10 +316,20 @@ stored program.
   names are shared `Arc` data, and `pos`/`endpos` window conversion
   walks nothing for ASCII `str` or `bytes`, and at most once, only as
   far as the indices given, for other `str`.
+- A pattern without capture groups reads its match from `find_at`
+  (`find_anchored_at` for the anchored `match`) instead of the captures
+  path: `spans_at_text`, `spans_at_bytes` and `anchored_spans` in
+  `src/regex.rs` build the one span with `single_span` when
+  `Search::groupless()` (the pattern's group count, not the scratch's:
+  `Locs::len()` is 0 while the scratch holds no match), and fill no
+  capture slot. Callers: `search`, `match`, `fullmatch`,
+  `finditer` and the scanner's `search`, the scanner's `match`, `sub`,
+  `subn` and `split`.
 - Byte-to-character span conversion runs per returned `Match`, so it
   is in place: the group spans the engine filled are rewritten with a
   single sorted-offset walk into a stack buffer (heap only above 16
-  groups), with no hash map and no second vector. For a compact ASCII
+  groups), with no hash map and no second vector; a match without groups
+  has one span and takes two counts (`to_py_spans`). For a compact ASCII
   `str` the PEP 393 `state.ascii` bit already tells the result path
   that byte offsets equal character offsets, and conversion is
   skipped outright (`utf8::is_ascii_obj`). Per-match loops pass the
@@ -317,19 +346,49 @@ is the only expected failure at the boundary and always maps to
 
 ## Memory and safety
 
-`unsafe` is confined to the `str` haystack fast path (`src/utf8.rs`,
-`src/utf8/simd.rs`, and the UCS scan in `src/prefilter.rs`); to the
-cache handoff in `src/engine_cache.rs` (one `Box::from_raw` in
-`Handoff::drop`, the dereference of a held slot pointer, one
-`ManuallyDrop::take`); and to the `Py_buffer` export of a bytes-like
-object, `Export` in `src/regex.rs` (`PyObject_GetBuffer`,
-`PyBuffer_Release`, one `slice::from_raw_parts`) and the `bytes`
-allocation in `buffer_piece`. A pyclass must not need more than
-16-byte alignment, so over-aligned state (an `Engine`) sits behind a
-`Box`.
+Outside tests, `unsafe` is confined to:
+
+- `src/utf8.rs`, `src/utf8/simd.rs` and the UCS scan in
+  `src/prefilter.rs`: reading and transcoding `str` haystacks.
+- `src/engine_cache.rs`, the cache handoff: one `Box::from_raw` in
+  `Handoff::drop`, the dereference of a held slot pointer, one
+  `ManuallyDrop::take`.
+- `src/regex.rs`: the `Py_buffer` export of a bytes-like object, `Export`
+  (`PyObject_GetBuffer`, `PyBuffer_Release`, one `slice::from_raw_parts`),
+  and C API calls in `buffer_piece`, `decode_surrogatepass`,
+  `str_surrogatepass`, `WindowIdx::extract` and `unmatched_text`.
+- `src/match_.rs`: `PyUnicode_Substring` in `Match::group_value`, and the
+  method descriptors of `Match.start` and `Match.end` (`offset_call`,
+  below); and `impl Drop for Match` (two `ManuallyDrop::take` and
+  `Python::assume_attached`), which releases `re` and `string` without
+  `Py::drop`'s attach check. So a `Match` is dropped only while attached,
+  which a debug build asserts, and is never built, moved into or dropped
+  inside a detached `py.detach` or `maybe_detach` closure.
+
+A pyclass must not need more than 16-byte alignment, so over-aligned state
+(an `Engine`) sits behind a `Box`.
 Everything else relies on PyO3 and the regex crates handling their own
 internals. Wrapper types own their data; nothing borrowed from Python
 outlives a call except through PyO3's checked lifetimes.
+
+`offset_call` replaces PyO3's method descriptors of `Match.start` and
+`Match.end` when the module is imported. The replacements answer the call
+with no argument, which a lexer loop makes once per token, and pass every
+other call unchanged to the function PyO3 generated. The `#[pymethods]`
+definition thus stays the only place for arguments, errors, signature and
+docs. The raw functions rely on what the interpreter guarantees for a call
+through a method descriptor: an attached thread, and a receiver that is a
+`Match`. They must not panic or drop a Python reference, because PyO3
+does not know that the thread is attached; the only error they raise is
+the `MemoryError` of the result's allocation. The `Match` type is one
+object per process, also for a sub-interpreter that shares the GIL, so one
+set of statics is enough, and a repeated import leaves the type as it is.
+CPython refuses to load the module in an isolated sub-interpreter. The
+`abi3` build keeps PyO3's methods, because the limited API does not
+expose the descriptor's layout. A replacement is recorded only after its
+`setattr` succeeds, so a retry after a failed import still installs the
+method that failed; a repeated successful import leaves the type as the
+caller left it.
 
 The `str` fast path reads PEP 393 fields through raw pointers, so it
 depends on an object layout that differs between interpreters (GIL vs
