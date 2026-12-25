@@ -57,12 +57,17 @@ that differs from `re`'s. This is a known defect.
 
 Two text rewrites follow those passes (`flags::engine_text`).
 
-The first is for `str` and `bytes` patterns. Under `VERBOSE` the engine
+The first is for `str` and `bytes` patterns (`flags::spell_as_re`). It
+spells what `re` reads as text and the engine does not. A `{` that starts
+no counted quantifier gets a backslash, and `{,n}` gets its `0`. The
+counted-quantifier rule is `flags::counted_end`, which the
+stacked-quantifier scan uses too. Both passes skip the braces that belong
+to an engine escape (`flags::escape_end`). Under `VERBOSE` the engine also
 skips whitespace and `#` comments inside a class, where `re` reads them
-as members, so `flags::spell_verbose_members` spells each such member,
-range endpoints included, as an escape (`\x20`, `\x23`, `\u00A0` for
-the Unicode whitespace the engine skips; a `bytes` pattern gets the ASCII
-ones only). It follows scoped `(?x:` and `(?-x:` groups and `(?x)`. A
+as members, so the rewrite spells each such member, range endpoints
+included, as an escape (`\x20`, `\x23`, `\u00A0` for the Unicode
+whitespace the engine skips; a `bytes` pattern gets the ASCII ones only).
+It follows scoped `(?x:` and `(?-x:` groups and `(?x)`. A
 class that the engine reads differently from `re` for another reason (it
 nests `[` and reads `&&`, `--`, `~~` as set operators) is left as written,
 and the scan resumes where the engine's class ends
@@ -87,16 +92,16 @@ reported positions use the text from before the rewrite, and
 engine's UTF-8 check off first, so an invalid-UTF-8 error from a
 rewritten-away construct does not hide a real one, then with it on, for
 what the engine still refuses in a class the rewrite leaves as written.
-It parses the text with the verbose class members spelled
-(`regex::validate_pattern`), because the engine skips them: otherwise a
-class such as `[#]` would take the blame for an error after it, an
-unclosed group for one.
+It parses the text that `flags::spell_as_re` spells
+(`regex::validate_pattern`), because the engine does not read that text as
+written: otherwise a class such as `[#]`, or a lone `{`, would take the
+blame for an error after it, an unclosed group for one.
 It maps the error's offset back through `flags::original_offset`, and
 builds the message from the text as written.
 The engine can stop at a range that is not the first one `re` rejects in
 a class. `flags::bad_range` uses the engine's offset only to find the
 class, reads it again as `re` does, through the same walk as the member
-spelling (`flags::classes`), and gives the ends of its first bad range.
+spelling (`flags::constructs`), and gives the ends of its first bad range.
 `re` words and positions the error from them.
 `RegexSet` applies the same rewrite, builds the set first and runs the
 validator only on the first pattern that fails to compile alone.

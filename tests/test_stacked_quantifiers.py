@@ -133,8 +133,7 @@ def test_repeat_after_a_look_around_opener_gets_the_engines_rejection(pattern):
 )
 def test_counted_quantifier_may_omit_its_minimum(pattern):
     # `re` reads `{,n}` as `{0,n}`, so a quantifier after it is a second
-    # repeat. A lone `a{,3}` is not tested: the engine reads that `{`
-    # differently from `re` and answers with its own error.
+    # repeat.
     with pytest.raises(stdre.error) as theirs:
         stdre.compile(pattern)
     assert theirs.value.msg == "multiple repeat"
@@ -151,13 +150,9 @@ def test_counted_quantifier_may_omit_its_minimum(pattern):
 def test_brace_that_re_reads_as_text_is_no_quantifier(pattern, flags):
     # `re` reads `{` as a quantifier only up to a closing `}` of digits and
     # a comma, with no space even under `VERBOSE`. Anything else is a
-    # literal `{`, so the scan finds no second repeat. What the engine
-    # says about such a brace is its own answer.
+    # literal `{`, so the scan finds no second repeat and both compile.
     stdre.compile(pattern, int(flags))
-    try:
-        rurex.compile(pattern, flags)
-    except rurex.PatternError as raised:
-        assert raised.msg != "multiple repeat"
+    rurex.compile(pattern, flags)
 
 
 def test_unterminated_brace_does_not_hide_a_later_repeat():

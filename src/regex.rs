@@ -714,11 +714,10 @@ pub(crate) enum Hay<'a> {
 /// still refuses in the text as written (a class that the rewrite leaves
 /// alone). If both accept it, the engine hit a limit.
 ///
-/// The parse reads the text with the verbose class members spelled out
-/// (`flags::spell_verbose_members`), as the engine does, so that a class
-/// whose members the engine would skip does not take the blame for an
-/// error elsewhere. An error's offset is mapped back into `text`, and the
-/// message is built from `text`.
+/// The parse reads the text that `flags::spell_as_re` spells, as the
+/// engine does, so that a verbose class member or a literal `{` does not
+/// take the blame for an error elsewhere. An error's offset is mapped back
+/// into `text`, and the message is built from `text`.
 pub(crate) fn validate_pattern(
     py: Python<'_>,
     pattern: &Bound<'_, PyAny>,
@@ -727,7 +726,7 @@ pub(crate) fn validate_pattern(
     bytes_mode: bool,
 ) -> PyResult<()> {
     let checks: &[bool] = if bytes_mode { &[false] } else { &[false, true] };
-    let spelled = flags::spell_verbose_members(text, cfg, bytes_mode);
+    let spelled = flags::spell_as_re(text, cfg, bytes_mode);
     let (parsed, shifts) = match &spelled {
         Some((spelled, shifts)) => (spelled.as_str(), Some(shifts)),
         None => (text, None),
@@ -1469,11 +1468,11 @@ impl Regex {
 
         // The error-path validator sees the adjusted source (`src`), not
         // the user-visible pattern. The engine gets the rewrite of it
-        // (`flags::engine_text`: the verbose class members of a `str` or a
-        // `bytes` pattern, and the rest for a `str` pattern). The rewrite
-        // moves offsets, so the validator keeps the text before it, and
-        // every later reader of the pattern (prefilter, retry engine)
-        // sees the engine's text.
+        // (`flags::engine_text`: the verbose class members and the braces of
+        // a `str` or a `bytes` pattern, and the rest for a `str` pattern).
+        // The rewrite moves offsets, so the validator keeps the text before
+        // it, and every later reader of the pattern (prefilter, retry
+        // engine) sees the engine's text.
         let text: &str = match &src {
             Pattern::Text(s) => s,
             Pattern::Bytes(b) => std::str::from_utf8(b).expect("checked above"),

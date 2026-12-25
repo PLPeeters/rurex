@@ -30,7 +30,6 @@ directions. Mode E (vs the recorded Rust answers) currently has zero
 | edge-go-no-whitespace-prop | by-design: engine superset syntax (p) |
 | edge-java-binary-prop | by-design: engine superset syntax (p) |
 | edge-java-intersection | by-design: engine class-set syntax (&&) re parses as literals |
-| edge-perl-gcb-boundary | by-design: unknown \b{...} extension errors in the engine; re reads \b + literal |
 | edge-python-Z-trailing-newline | by-design: re-only syntax (Z) |
 | edge-re2-vs-rust-octal | by-design: re-only syntax (octal escape) |
 | elixir-named-group | by-design: engine superset syntax ((?<) |
@@ -128,7 +127,6 @@ directions. Mode E (vs the recorded Rust answers) currently has zero
 | l3-edge-zero-width-quantified | by-design: re-only syntax ((?=) |
 | l3-flag-multiline-lookahead | by-design: re-only syntax ((?=) |
 | l3-flavor-csharp-subtraction-anchor | by-design: engine nested-class syntax re parses as literals |
-| l3-flavor-perl-unicode-boundary | by-design: unknown \b{...} extension errors in the engine; re reads \b + literal |
 | l3-flavor-python-conditional | by-design: re-only syntax ((?() |
 | l3-flavor-python-flag-scope | by-design: re-only syntax (1) |
 | l3-flavor-python-nested-named | by-design: re-only syntax ((?P=) |

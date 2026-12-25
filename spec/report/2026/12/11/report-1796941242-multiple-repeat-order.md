@@ -83,6 +83,8 @@
   old defect (`(?x)a* +` reports 3 where `re` reports 7), and the engine's
   lone-brace answers (`a{,3}`, `a{2,3*`, `a{}`) are unchanged. Both remain
   tracked by the originating report's existing `[open]` items.
+  The lone-brace half is acted (report-1798192964-literal-braces); the
+  position half stays open.
 
 ### Tooling/process
 

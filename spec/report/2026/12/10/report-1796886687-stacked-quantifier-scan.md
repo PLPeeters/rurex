@@ -233,10 +233,12 @@ predate six later cases for #43 (`((?i)a)`, `(?:(?i)foo)` and
   adjusted text (the defect that `architecture.md` records), so it
   differs from `re` after a leading `(?i)` or `(?x)`: `(?x)a* +` says
   position 3 where `re` says 7. ADR-0040 names the example.
-- [open] The engine reads a lone `{` differently from `re` (`a{,3}`, `a{}`
+- [acted] The engine reads a lone `{` differently from `re` (`a{,3}`, `a{}`
   and `a{2,3*` get the engine's error where `re` compiles them). The scan
   only decides stacking; making those patterns compile needs a reading of
   the brace before the engine sees it.
+  Acted: `flags::spell_as_re` escapes such a `{` and writes `{,n}` as
+  `{0,n}` (report-1798192964-literal-braces).
 - [acted] The scan runs before the engine and the validator, so a later
   stacked quantifier is reported when the pattern's first error is another
   one (`?[a]{2,3}{2}`); reporting the first error needs the positional

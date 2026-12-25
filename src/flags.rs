@@ -99,8 +99,8 @@ pub fn translate(flags: u32, bytes_mode: bool) -> Result<Config, String> {
 /// moves for [`original_offset`]. The validator still reads the result,
 /// so an error after either change reports a wrong position (a known
 /// defect, `architecture.md`); only the possessive warning maps back. (The
-/// validator maps back the moves of `spell_verbose_members`, which it runs
-/// itself on this result.)
+/// validator maps back the moves of `spell_as_re`, which it runs itself on
+/// this result.)
 pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32, Shifts), usize> {
     let b = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
@@ -226,8 +226,8 @@ pub fn inline_adjust(text: &str, verbose_arg: bool) -> Result<(String, u32, Shif
 /// How a rewrite moved offsets: at each recorded offset of its output, the
 /// text before it was shorter (or longer) than its input by the recorded
 /// amount. `inline_adjust` records the text it strips and the `(?a:` it
-/// lengthens; `spell_verbose_members` records each member it spells as a
-/// longer escape.
+/// lengthens; `spell_as_re` records each member it spells as a longer
+/// escape and each byte it adds to a `{`.
 #[derive(Default)]
 pub struct Shifts(Vec<(usize, isize)>);
 
@@ -246,9 +246,9 @@ impl Shifts {
     }
 }
 
-/// The offset in the input of a rewrite (`inline_adjust` or
-/// `spell_verbose_members`) of the byte at `at` in its output, given the
-/// [`Shifts`] that rewrite returned.
+/// The offset in the input of a rewrite (`inline_adjust` or `spell_as_re`)
+/// of the byte at `at` in its output, given the [`Shifts`] that rewrite
+/// returned.
 pub fn original_offset(shifts: &Shifts, at: usize) -> usize {
     let moved: isize = shifts
         .0
@@ -296,28 +296,33 @@ struct Mode {
 /// The text the engine compiles for a validated pattern. Returns `None`
 /// when it is the pattern as written.
 ///
-/// Under `VERBOSE` the engine ignores whitespace and `#` comments inside a
-/// class, where `re` reads them as members. [`spell_verbose_members`] spells
-/// each as an escape, in a `str` and in a `bytes` pattern. A `str` pattern
-/// then gets the rewrite of [`rewrite_str`], which a `bytes` pattern, with
-/// no Unicode to match and no `re` meaning to restore, never gets.
+/// [`spell_as_re`] first spells what the engine would read differently from
+/// `re` (verbose class members and braces), in a `str` and in a `bytes`
+/// pattern. A `str` pattern then gets the rewrite of [`rewrite_str`], which
+/// a `bytes` pattern, with no Unicode to match, never gets.
 ///
 /// The result is for the engine only. Error positions come from the text
 /// before the rewrite, because the rewrite moves offsets.
 pub fn engine_text(text: &str, cfg: &Config, bytes_mode: bool) -> Option<String> {
-    let spelled = spell_verbose_members(text, cfg, bytes_mode).map(|(spelled, _)| spelled);
+    let spelled = spell_as_re(text, cfg, bytes_mode).map(|(spelled, _)| spelled);
     if bytes_mode {
         return spelled;
     }
     rewrite_str(spelled.as_deref().unwrap_or(text), cfg).or(spelled)
 }
 
-/// Spell every unescaped whitespace character and `#` that `re` reads as a
-/// class member, in a region where `VERBOSE` is on, as an escape the engine
-/// reads as that member: `\x20`, and `\u00A0` for the Unicode whitespace
-/// that the engine skips too (a `bytes` pattern gets the ASCII ones). A
-/// range endpoint is a member like any other (`[ -#]`). The text outside a
-/// class keeps the engine's verbose rules.
+/// Spell what `re` reads as text and the engine does not, so that the
+/// engine reads it as `re` does:
+///
+/// - Where `VERBOSE` is on, every unescaped whitespace character and `#`
+///   that is a class member becomes an escape: `\x20`, and `\u00A0` for the
+///   Unicode whitespace that the engine skips too (a `bytes` pattern gets
+///   the ASCII ones). A range endpoint is a member like any other (`[ -#]`).
+///   The text outside a class keeps the engine's verbose rules.
+/// - A `{` that starts no counted quantifier ([`counted_end`]) is escaped:
+///   the engine reads `{ 2}` as repetition and rejects a lone `{`. A missing
+///   minimum is written out (`{,3}` as `{0,3}`), which the engine needs.
+///   The braces of an engine escape are part of it ([`escape_end`]).
 ///
 /// A class that the engine reads differently from `re` for another reason
 /// (`engine_reads_differently`) is left as written, with everything the
@@ -325,21 +330,34 @@ pub fn engine_text(text: &str, cfg: &Config, bytes_mode: bool) -> Option<String>
 /// ends (`engine_class_end`). Returns `None` when nothing was spelled,
 /// otherwise the text and the offsets it moved ([`original_offset`] maps
 /// an offset in it back).
-pub fn spell_verbose_members(
-    text: &str,
-    cfg: &Config,
-    bytes_mode: bool,
-) -> Option<(String, Shifts)> {
+pub fn spell_as_re(text: &str, cfg: &Config, bytes_mode: bool) -> Option<(String, Shifts)> {
     let b = text.as_bytes();
     let mut out: Vec<u8> = Vec::new();
     let mut shifts = Shifts::new();
     // Where the part of `text` not yet in `out` starts.
     let mut copied = 0usize;
-    for (span, class, verbose) in classes(text, cfg) {
-        if verbose && !class.engine_differs {
-            out.extend_from_slice(&b[copied..span.start]);
-            copied = span.end;
-            spell_members(text, span, bytes_mode, &mut out, &mut shifts);
+    for construct in constructs(text, cfg) {
+        match construct {
+            Construct::Class(span, class, verbose) => {
+                if verbose && !class.engine_differs {
+                    out.extend_from_slice(&b[copied..span.start]);
+                    copied = span.end;
+                    spell_members(text, span, bytes_mode, &mut out, &mut shifts);
+                }
+            }
+            Construct::Brace(at) => {
+                if counted_end(b, at).is_none() {
+                    out.extend_from_slice(&b[copied..at]);
+                    out.push(b'\\');
+                    copied = at;
+                    shifts.add(out.len(), -1);
+                } else if b[at + 1] == b',' {
+                    out.extend_from_slice(&b[copied..=at]);
+                    out.push(b'0');
+                    copied = at + 1;
+                    shifts.add(out.len(), -1);
+                }
+            }
         }
     }
     // Only ASCII bytes were inserted, and the copied slices keep their
@@ -353,14 +371,19 @@ pub fn spell_verbose_members(
     })
 }
 
-/// The classes of `text` outside comments, in order: the span the engine
-/// reads for each, its scan as `re` reads it, and whether `VERBOSE` is on
-/// there. The span of a class that the engine reads differently from `re`
-/// is the engine's (`engine_class_end`).
-fn classes<'a>(
-    text: &'a str,
-    cfg: &Config,
-) -> impl Iterator<Item = (std::ops::Range<usize>, Class, bool)> + 'a {
+/// What [`constructs`] finds in a pattern.
+enum Construct {
+    /// A class: the span the engine reads, its scan as `re` reads it, and
+    /// whether `VERBOSE` is on there. The span of a class that the engine
+    /// reads differently from `re` is the engine's (`engine_class_end`).
+    Class(std::ops::Range<usize>, Class, bool),
+    /// The offset of a `{` that is no part of a class or of an engine escape
+    /// ([`escape_end`]).
+    Brace(usize),
+}
+
+/// The classes and braces of `text` outside comments, in order.
+fn constructs<'a>(text: &'a str, cfg: &Config) -> impl Iterator<Item = Construct> + 'a {
     let b = text.as_bytes();
     let mut cur = Mode {
         unicode: cfg.unicode,
@@ -372,7 +395,7 @@ fn classes<'a>(
     std::iter::from_fn(move || {
         while i < b.len() {
             match b[i] {
-                b'\\' => i += 2,
+                b'\\' => i = escape_end(text, i, cur.verbose),
                 b'#' if cur.verbose => {
                     i = b[i..]
                         .iter()
@@ -387,7 +410,11 @@ fn classes<'a>(
                     } else {
                         class.end
                     };
-                    return Some((start..i, class, cur.verbose));
+                    return Some(Construct::Class(start..i, class, cur.verbose));
+                }
+                b'{' => {
+                    i += 1;
+                    return Some(Construct::Brace(i - 1));
                 }
                 b'(' => i = open_group(b, i, &mut cur, &mut stack),
                 b')' => {
@@ -463,7 +490,10 @@ pub(crate) fn bad_range(
     bytes_mode: bool,
     at: usize,
 ) -> Option<[RangeEnd; 2]> {
-    let (span, ..) = classes(text, cfg).find(|(span, ..)| span.contains(&at))?;
+    let span = constructs(text, cfg).find_map(|construct| match construct {
+        Construct::Class(span, ..) => span.contains(&at).then_some(span),
+        Construct::Brace(_) => None,
+    })?;
     // `re` reads a `bytes` pattern byte by byte, so its class is scanned
     // with one character for each byte.
     let rest: Cow<str> = if bytes_mode {
@@ -528,8 +558,8 @@ fn spell_members(
     }
 }
 
-/// Rewrite a validated `str` pattern, in which `spell_verbose_members` has
-/// already spelled the class members, into the text the engine compiles.
+/// Rewrite a validated `str` pattern, which `spell_as_re` has already
+/// spelled, into the text the engine compiles.
 ///
 /// - Where Unicode matching is on, `\s` and `\S` include and exclude
 ///   U+001C-U+001F as `re` does: `\s` becomes `[\s\x1C-\x1F]` and `\S`
@@ -557,7 +587,7 @@ fn spell_members(
 /// where the original must fail. So is a class that the engine reads
 /// differently from `re` (it nests `[` and reads `&&`, `--`, `~~` as set
 /// operators), together with everything the engine reads inside it. Such
-/// a class, which `spell_verbose_members` left as written, is scanned as
+/// a class, which `spell_as_re` left as written, is scanned as
 /// the engine reads it under `VERBOSE` (whitespace and comments skipped),
 /// so it gets the text it got before verbose members were spelled.
 /// Returns `None` when nothing was rewritten.
@@ -781,9 +811,9 @@ struct Class {
 /// Scan the class that opens at `start` (a `[`).
 ///
 /// With `verbose` off this is how `re` reads a class, and how
-/// `spell_verbose_members` reads one: whitespace and `#` are members.
+/// `spell_as_re` reads one: whitespace and `#` are members.
 /// `rewrite_str` passes the verbose mode in effect, which makes no
-/// difference to a class `spell_verbose_members` spelled (it holds no
+/// difference to a class `spell_as_re` spelled (it holds no
 /// whitespace or `#`) and reads a class it left as written the way the
 /// engine does: it skips whitespace and comments between items, around a
 /// range `-` and after the `[` or `^`. `X-Y` is a range unless the `-`
@@ -823,7 +853,7 @@ fn parse_class(text: &str, start: usize, verbose: bool) -> Class {
 
 /// Whether the engine reads the class `text[start..end]` (it opens with a
 /// `[`) differently from `re`, setting aside the whitespace and `#` that
-/// `spell_verbose_members` spells out. The engine nests classes
+/// `spell_as_re` spells out. The engine nests classes
 /// (`[a[b]]`) and reads `&&`, `--` and `~~` as set operators; `re` reads
 /// `[` and the doubled characters as members. A rewrite of such a class
 /// would give it the meaning `re` has, which the engine does not give the
@@ -1020,6 +1050,46 @@ fn item_len(text: &str, at: usize) -> usize {
     }
 }
 
+/// The offset after the escape at `at` (a backslash), with the braces that
+/// the engine reads as part of it: `\x{..}`, `\u{..}`, `\U{..}`, `\p{..}`,
+/// `\P{..}` and the four special word boundaries, such as `\b{start}`. Under
+/// `VERBOSE` the engine skips whitespace and comments before and inside
+/// those braces, but not between `\b` and `{`. Any other escape is two
+/// bytes, so the `{` in `\b{x}` is read on its own.
+fn escape_end(text: &str, at: usize, verbose: bool) -> usize {
+    let b = text.as_bytes();
+    let short = (at + 2).min(b.len());
+    let boundary = b.get(at + 1) == Some(&b'b');
+    let open = match b.get(at + 1) {
+        Some(b'x' | b'u' | b'U' | b'p' | b'P') => skip_verbose_space(text, short, verbose),
+        Some(b'b') => short,
+        _ => return short,
+    };
+    if b.get(open) != Some(&b'{') {
+        return short;
+    }
+    // Only a word boundary reads its name, and no name holds a `\`, so
+    // the scan of one `\b{` stops before the next: a run of unclosed ones
+    // costs linear time.
+    let in_braces = |c: char| match boundary {
+        true => c.is_ascii_alphabetic() || c == '-',
+        false => c != '}',
+    };
+    let mut name = String::new();
+    let mut i = skip_verbose_space(text, open + 1, verbose);
+    while let Some(c) = text[i..].chars().next().filter(|&c| in_braces(c)) {
+        if boundary {
+            name.push(c);
+        }
+        i = skip_verbose_space(text, i + c.len_utf8(), verbose);
+    }
+    let named = matches!(name.as_str(), "start" | "end" | "start-half" | "end-half");
+    if boundary && !(named && b.get(i) == Some(&b'}')) {
+        return short;
+    }
+    (i + 1).min(b.len())
+}
+
 /// The offset of the first byte at or after `at` that the engine's
 /// parser reads as pattern text rather than as whitespace or a `#`
 /// comment (`regex-syntax`'s `bump_space`). `at` itself when `verbose`
@@ -1095,16 +1165,9 @@ pub fn check_repeats(pattern: &str, verbose: bool) -> Result<Vec<Possessive>, us
             continue;
         }
         if c == b'\\' {
-            // `\x{41}`, `\u{2603}` and `\U{1F600}` are one atom, braces
+            // `\x{41}`, `\p{L}` and `\b{start}` are one atom, braces
             // included.
-            i = if matches!(b.get(i + 1), Some(b'x' | b'u' | b'U')) && b.get(i + 2) == Some(&b'{') {
-                b[i..]
-                    .iter()
-                    .position(|&c| c == b'}')
-                    .map_or(b.len(), |n| i + n + 1)
-            } else {
-                i + 2
-            };
+            i = escape_end(pattern, i, cur.verbose);
             (quantified, modifier_used) = (false, false);
             atom_seen = true;
             continue;
@@ -1187,6 +1250,7 @@ pub fn check_repeats(pattern: &str, verbose: bool) -> Result<Vec<Possessive>, us
 /// `re` reads one there: digits, an optional comma and digits, then `}`,
 /// with no space allowed, even under `VERBOSE`. The minimum may be missing
 /// (`{,3}`, `{,}`). Any other `{`, `{}` included, is literal text.
+/// [`check_repeats`] and [`spell_as_re`] both follow this rule.
 fn counted_end(b: &[u8], at: usize) -> Option<usize> {
     let digits = |from: usize| from + b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
     let mut end = digits(at + 1);
@@ -1774,15 +1838,74 @@ mod tests {
         );
     }
 
-    /// `text` with the members of its verbose classes spelled, for a `str`
-    /// pattern (`bytes` is `false`) or a `bytes` pattern.
+    /// `text` as `spell_as_re` spells it, for a `str` pattern (`bytes` is
+    /// `false`) or a `bytes` pattern.
     fn spelled(text: &str, verbose: bool, bytes_mode: bool) -> Option<String> {
         let cfg = Config {
             unicode: !bytes_mode,
             ignore_whitespace: verbose,
             ..Config::default()
         };
-        spell_verbose_members(text, &cfg, bytes_mode).map(|(spelled, _)| spelled)
+        spell_as_re(text, &cfg, bytes_mode).map(|(spelled, _)| spelled)
+    }
+
+    #[test]
+    fn a_brace_that_starts_no_counted_quantifier_is_escaped() {
+        for (text, want) in [
+            ("a{", r"a\{"),
+            ("a{}", r"a\{}"),
+            ("a{1,", r"a\{1,"),
+            ("a{ 2}", r"a\{ 2}"),
+            ("a{2, 3}+", r"a\{2, 3}+"),
+            ("{{2}", r"\{{2}"),
+            ("a{,3}?", "a{0,3}?"),
+            ("a{,}", "a{0,}"),
+            (r"\b{x}", r"\b\{x}"),
+            (r"\B{start}", r"\B\{start}"),
+            (r"\b {start}", r"\b \{start}"),
+            (r"\b{,3}", r"\b{0,3}"),
+            (r"\b{start", r"\b\{start"),
+            (r"\b{start-halfs}", r"\b\{start-halfs}"),
+            (r"\b{\b{end}", r"\b\{\b{end}"),
+        ] {
+            assert_eq!(spelled(text, false, false).unwrap(), want, "{text}");
+            assert_eq!(spelled(text, true, true).unwrap(), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn braces_of_other_constructs_are_left_alone() {
+        for text in [
+            "a{2}b{2,}c{2,3}",
+            "[{,3}]",
+            r"\{,3}",
+            r"\x{41}\u{2603}\U{1F600}\p{Greek}\P{L}",
+            r"\b{start}\b{end}\b{start-half}\b{end-half}",
+        ] {
+            assert_eq!(spelled(text, false, false), None, "{text}");
+        }
+        for text in [
+            "a # {,3} {\n",
+            "\\x {41}",
+            "\\x # }\n{ 4 # }\n1 }",
+            "\\p {L}",
+            r"\b{ start }",
+            "\\b{ st # }\nart - ha lf }",
+        ] {
+            assert_eq!(spelled(text, true, false), None, "{text}");
+        }
+        // Outside verbose mode `\x ` takes no brace.
+        assert_eq!(spelled("\\x {", false, false).unwrap(), "\\x \\{");
+    }
+
+    #[test]
+    fn a_rewritten_brace_keeps_offsets() {
+        let cfg = Config::default();
+        let (spelled, shifts) = spell_as_re("{a{,3}(", &cfg, false).unwrap();
+        assert_eq!(spelled, r"\{a{0,3}(");
+        for (at, original) in [(0, 0), (1, 0), (2, 1), (3, 2), (5, 3), (8, 6), (9, 7)] {
+            assert_eq!(original_offset(&shifts, at), original, "{at}");
+        }
     }
 
     #[test]
@@ -1899,7 +2022,7 @@ mod tests {
             ..Config::default()
         };
         let text = "[a #][\u{a0}]x(";
-        let (spelled, shifts) = spell_verbose_members(text, &cfg, false).unwrap();
+        let (spelled, shifts) = spell_as_re(text, &cfg, false).unwrap();
         assert_eq!(spelled, "[a\\x20\\x23][\\u00A0]x(");
         // The offsets of `x`, of `(`, and of the end of the text.
         for (at_spelled, at_text) in [(spelled.rfind('x').unwrap(), 9), (spelled.len() - 1, 10)] {
@@ -2118,8 +2241,6 @@ mod tests {
 
     #[test]
     fn a_modifier_after_a_counted_quantifier_without_a_minimum_is_possessive() {
-        // The engine has no `{,n}`, so no pattern reaches the warning with
-        // one; the scan reads `re`'s grammar all the same.
         assert_eq!(possessive("a{,3}+"), Ok(vec![(1, "{,3}+".to_string())]));
         assert_eq!(possessive("a{,}+"), Ok(vec![(1, "{,}+".to_string())]));
         assert_eq!(possessive("a{,3}*+"), Err(5));
