@@ -112,9 +112,10 @@ pub(crate) fn make_error(
 
 /// Rewrite a `regex-syntax` parse error to the message and byte offset
 /// CPython's `re` reports, for the kinds where they differ. Returns
-/// `None` to keep the engine's own wording. `pattern` is the (already
-/// inline-flag-adjusted) source, `cfg` the flags it is read under, and `at`
-/// the offset in it where the engine's error starts.
+/// `None` to keep the engine's own wording. `pattern` is the source after
+/// `flags::inline_adjust`, `cfg` the flags it is read under, and `at` the
+/// offset in it where the engine's error starts. The returned offset is
+/// also one in it; the caller maps it to the pattern as written.
 pub(crate) fn cppythonize_ast(
     kind: &regex_syntax::ast::ErrorKind,
     at: usize,

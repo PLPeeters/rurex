@@ -477,3 +477,131 @@ def test_incomplete_escape_at_end_of_pattern_matches_re():
         rurex.compile_set(["(", "\\"])
     with pytest.raises(rurex.error, match="multiple repeat"):
         rurex.compile_set(["a**", "\\"])
+
+
+# The compile step strips leading global flag groups (and the verbose
+# space and comments around them) and lengthens `(?a:` to `(?-u:` before
+# it reads the pattern. The validator also spells the whitespace and `#`
+# members of a verbose class as longer escapes. Positions count in the
+# pattern as written.
+
+
+def _raised(module, pattern, flags=0):
+    with pytest.raises(module.error) as caught:
+        module.compile(pattern, flags)
+    e = caught.value
+    return (str(e), e.msg, e.pos, e.lineno, e.colno, e.pattern)
+
+
+@pytest.mark.parametrize("encode", [str, str.encode], ids=["str", "bytes"])
+@pytest.mark.parametrize(
+    "pattern, pos",
+    [
+        ("(?i)ab(", 6),
+        ("(?i)a)", 5),
+        ("(?i)[a", 4),
+        ("(?a:a)(", 6),
+        ("(?a:a))", 6),
+        ("ab(", 2),
+    ],
+)
+def test_position_after_a_moved_offset(pattern, pos, encode):
+    ours = _raised(rurex, encode(pattern))
+    assert ours == _raised(stdre, encode(pattern))
+    assert ours[2:] == (pos, 1, pos + 1, encode(pattern))
+
+
+# What goes in front of the error, with the `flags` argument.
+SHIFTS = [
+    ("(?i)", 0),
+    ("(?ms)", 0),
+    ("(?a)", 0),
+    ("(?i)(?m)", 0),
+    ("(?x)  # note\n  ", 0),
+    ("(?i)(?x)\n# one\n\n(?s) ", 0),
+    ("  ", stdre.VERBOSE),
+    ("\n # note\n (?i)\t(?m)\n", stdre.VERBOSE),
+    ("(?a:a)", 0),
+    ("(?a:a)(?a:b)(?a:c)", 0),
+    ("(?a:a(?a:b\n))\n", 0),
+    ("(?i)(?a:a)\n(?a:b)", 0),
+    # Class members before the error, which the validator spells.
+    ("(?x) ", 0),
+    ("(?x)[ # ](?a:[\t#])\n", 0),
+    ("# note\n[ # ](?a:[ ])", stdre.VERBOSE),
+]
+
+# One error for each place that reports a position: the group-name,
+# stacked-quantifier and conditional scans, then the `regex-syntax` pass
+# over a pattern the engine rejected.
+ERRORS = [
+    "(?P<1>x)",
+    "x**",
+    "x\n  y*{2}",
+    "(?(0)x)",
+    "(x)(?(1)a|b|c)",
+    "ab(",
+    "a\nb)",
+    "[a",
+    "[b-a]",
+    "x{2,1}",
+    "|*",
+    "\\q",
+    "a\\",
+    "(?Z)",
+    "(?",
+    "(?P<n>a)(?P<n>b)",
+    "(?a:*)",
+    "(?a:x",
+    # Bad ranges and other errors in or after a class with members.
+    "[xz-a]",
+    "[xz- a]",
+    "  [a -\\s]",
+    "(?a:[ ][z-a])",
+    "[ #]\n[ ](",
+    "[a #]\\q",
+    "[z-a\\",
+    "[ #]a\\",
+    # The engine stops before two `(?a:` that the spelled members would
+    # reach past if the two maps were undone in the wrong order.
+    "[    ][z-a](?a:a)(?a:b)",
+    "é漢[ #](?a:é)[z- a]",
+]
+
+
+@pytest.mark.parametrize("encode", [str, str.encode], ids=["str", "bytes"])
+@pytest.mark.parametrize("error", ERRORS)
+@pytest.mark.parametrize("prefix, flags", SHIFTS)
+def test_position_of_each_error_source_after_a_moved_offset(
+    prefix, flags, error, encode
+):
+    pattern = encode(prefix + error)
+    assert _raised(rurex, pattern, flags) == _raised(stdre, pattern, flags)
+
+
+# Character positions, not byte positions, for a `str` pattern.
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "(?i)é漢(?P<1>x)",
+        "(?i)é漢**",
+        "(?i)é漢(?(0)x)",
+        "(?i)é\n漢(",
+        "(?a:é)(?a:漢)\né)",
+        "(?x) # é漢\n (?a:é)[",
+    ],
+)
+def test_position_counts_characters_after_a_moved_offset(pattern):
+    assert _raised(rurex, pattern) == _raised(stdre, pattern)
+
+
+# Byte positions for a `bytes` pattern that the engine rejects.
+@pytest.mark.parametrize("pattern", ["(?i)é(", "(?a:é)\né["])
+def test_position_counts_bytes_after_a_moved_offset(pattern):
+    pattern = pattern.encode()
+    assert _raised(rurex, pattern) == _raised(stdre, pattern)
+
+
+@pytest.mark.parametrize("pattern", ["(?i)(?m)ab", "(?x) # c\n(?a:a)", b"(?a:a)"])
+def test_compiled_pattern_keeps_the_text_as_written(pattern):
+    assert rurex.compile(pattern).pattern == pattern
