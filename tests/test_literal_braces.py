@@ -154,7 +154,8 @@ def check_like_re(pattern, flags, haystacks):
     nested repetition and warns. Errors are compared except in two places
     that differ with or without braces: a stacked quantifier that follows
     another error (`api.md`), and the position after leading verbose space
-    (`architecture.md`). Returns the kind of the pattern.
+    (`architecture.md`); and on Python 3.10, where `re` stops at a possessive
+    `+`. Returns the kind of the pattern.
     """
     theirs, their_error = compiled(stdre, pattern, flags)
     with warnings.catch_warnings(record=True) as caught:
@@ -167,6 +168,8 @@ def check_like_re(pattern, flags, haystacks):
     text = pattern if isinstance(pattern, str) else pattern.decode()
     if their_error is not None and our_error is not None:
         if our_error[0] == "multiple repeat" != their_error[0]:
+            return "rejected"
+        if not POSSESSIVE_IN_RE and their_error[0] == "multiple repeat" and text[their_error[1]] == "+":
             return "rejected"
         if flags & X and text[0] in " #\n":
             assert our_error[0] == their_error[0], (pattern, flags)

@@ -82,10 +82,11 @@
   comment as one escape, so the comment continues on the next line. The
   engine ends the comment at the line feed: `re.fullmatch("a#\\\nb", "a",
   re.X)` matches, and rurex does not. Braces play no part.
-- [open] `(?é` panics with `PanicException` where `re` raises an error
+- [acted] `(?é` panics with `PanicException` where `re` raises an error
   (`src/error.rs`, `group_name_error`), without braces too. A stray `{`
   before it used to raise a `rurex.error` first, and now reaches the
-  panic: `{(?é`.
+  panic: `{(?é`. Note: both now raise the error `re` raises, and so does a
+  panic of the same kind in `group_redefinition`.
 - [open] A `bytes` pattern repeats a non-ASCII literal as a whole
   character, where `re` repeats its last byte (`b"\xc3\xa9{2}"` in the
   pattern text). `{,n}` compiles now and behaves the same way.

@@ -62,9 +62,11 @@ feature, which the work-counting tests need (see "Work-counting tests").
   of minimums, separators and maximums. The two generated tests count what
   they accepted and rejected and fail below a floor. They skip the matches
   of a possessive pattern, which rurex reads as nested repetition. For
-  errors, they skip the two differences that also occur without braces
-  (`check_like_re`). The same file pins the engine escapes that keep their
-  braces. Like the other oracle tests it needs the genuine stdlib `re`.
+  errors, they skip the two differences that also occur without braces,
+  and on Python 3.10 the `multiple repeat` that `re` raises at a
+  possessive `+` (`check_like_re`). The same file pins the engine escapes
+  that keep their braces. Like the other oracle tests it needs the genuine
+  stdlib `re`.
 
 When a test compares an error message with the running interpreter's
 `re`, run it on Python 3.10 as well before you push. The wording of `re`

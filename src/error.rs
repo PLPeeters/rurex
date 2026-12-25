@@ -222,7 +222,7 @@ pub(crate) fn cppythonize_ast(
         K::FlagUnrecognized
         | K::GroupNameInvalid
         | K::GroupNameEmpty
-        | K::GroupNameUnexpectedEof => group_name_error(kind, pattern, at),
+        | K::GroupNameUnexpectedEof => group_name_error(kind, pattern, at, bytes_mode),
         K::GroupNameDuplicate { .. } => {
             let (msg, pos) = group_redefinition(pattern, at);
             Some((msg, pos))
@@ -256,10 +256,10 @@ fn escape_written(pattern: &str, bs: usize) -> String {
     out
 }
 
-/// True when a dangling final backslash immediately follows the escape
-/// that starts at `bs` and is `len` characters long: CPython's tokenizer
-/// then reports the dangling escape instead of that escape's own error
-/// (`\q\` is dangling, `\qbc\` is `bad escape \q`).
+/// True when a dangling final backslash immediately follows the escape or
+/// class range that starts at `bs` and is `len` bytes long: CPython's
+/// tokenizer then reports the dangling escape instead of that token's own
+/// error (`\q\` is dangling, `\qbc\` is `bad escape \q`).
 fn dangling_follows(pattern: &str, bs: usize, len: usize) -> bool {
     dangling_backslash(pattern) && bs + len == pattern.len() - 1
 }
@@ -312,6 +312,7 @@ fn group_name_error(
     kind: &regex_syntax::ast::ErrorKind,
     pattern: &str,
     at: usize,
+    bytes_mode: bool,
 ) -> Option<(String, usize)> {
     use regex_syntax::ast::ErrorKind as K;
     let hay = &pattern[..at.min(pattern.len())];
@@ -399,13 +400,22 @@ fn group_name_error(
                     // when the first is alphabetic ("?Px", not
                     // "?Pxy", not "?{1").
                     let two: String = std::iter::once(c)
-                        .chain(after[1..].chars().next().filter(|c2| {
+                        .chain(chars.next().filter(|c2| {
                             c.is_ascii_alphabetic() && (c2.is_ascii_alphanumeric() || *c2 == '_')
                         }))
                         .collect();
                     two
                 }
                 None => String::new(),
+            };
+            // CPython reads a bytes pattern byte by byte: it quotes the
+            // first byte of a non-ASCII character, escaped.
+            let word = match word.bytes().position(|b| !b.is_ascii()) {
+                Some(n) if bytes_mode => {
+                    let byte = std::ascii::escape_default(word.as_bytes()[n]);
+                    format!("{}{byte}", &word[..n])
+                }
+                _ => word,
             };
             Some((format!("unknown extension ?{word}"), gi + 1))
         }
@@ -425,7 +435,8 @@ fn group_redefinition(pattern: &str, at: usize) -> (String, usize) {
             i += 2;
             continue;
         }
-        if pattern[i..].starts_with("(?P<") {
+        // Bytes, because the skip above can end inside a character.
+        if bytes[i..].starts_with(b"(?P<") {
             group_no += 1;
             let name_start = i + 4;
             let end = pattern[name_start..]
