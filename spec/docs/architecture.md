@@ -55,7 +55,22 @@ rename `(?a:` to `(?-u:`. Both passes change the length of the text, so
 an error that follows a leading flag group or a `(?a:` reports a position
 that differs from `re`'s. This is a known defect.
 
-One text rewrite follows those passes. In a `str` pattern, `\s` and `\S`
+Two text rewrites follow those passes (`flags::engine_text`).
+
+The first is for `str` and `bytes` patterns. Under `VERBOSE` the engine
+skips whitespace and `#` comments inside a class, where `re` reads them
+as members, so `flags::spell_verbose_members` spells each such member,
+range endpoints included, as an escape (`\x20`, `\x23`, `\u00A0` for
+the Unicode whitespace the engine skips; a `bytes` pattern gets the ASCII
+ones only). It follows scoped `(?x:` and `(?-x:` groups and `(?x)`. A
+class that the engine reads differently from `re` for another reason (it
+nests `[` and reads `&&`, `--`, `~~` as set operators) is left as written,
+and the scan resumes where the engine's class ends
+(`flags::engine_class_end`), so what follows it is spelled as it
+would be anywhere else. Text outside a class keeps the engine's verbose
+rules.
+
+The second is for `str` patterns only. `\s` and `\S`
 become `[\s\x1C-\x1F]` and `[^\s\x1C-\x1F]` wherever Unicode matching is
 on (the engine's `\s` lacks the information separators that `re`'s has).
 Where it is off (the `ASCII` flag, or a `(?-u:` group, which `(?a:`
@@ -72,6 +87,17 @@ reported positions use the text from before the rewrite, and
 engine's UTF-8 check off first, so an invalid-UTF-8 error from a
 rewritten-away construct does not hide a real one, then with it on, for
 what the engine still refuses in a class the rewrite leaves as written.
+It parses the text with the verbose class members spelled
+(`regex::validate_pattern`), because the engine skips them: otherwise a
+class such as `[#]` would take the blame for an error after it, an
+unclosed group for one.
+It maps the error's offset back through `flags::original_offset`, and
+builds the message from the text as written.
+The engine can stop at a range that is not the first one `re` rejects in
+a class. `flags::bad_range` uses the engine's offset only to find the
+class, reads it again as `re` does, through the same walk as the member
+spelling (`flags::classes`), and gives the ends of its first bad range.
+`re` words and positions the error from them.
 `RegexSet` applies the same rewrite, builds the set first and runs the
 validator only on the first pattern that fails to compile alone.
 Parsing every accepted pattern twice is what made rurex 1.4–2.5× the
@@ -107,10 +133,10 @@ stored program.
   lock convoy across threads. This gates single-window scans
   (`search`, `fullmatch`, `findall`, `is_match`, and `RegexSet`'s
   `is_match`/`matches`) on the size of the window the call scans, not on
-  the text before `pos`: `search_from` and both branches of
-  `fullmatch_from` (the anchored engine and the plain-search fallback) pass
-  `eb - pb` to `maybe_detach`; `finditer` and the scanner's `search` scan
-  ahead instead (next bullet). `split`, the general path of `sub` and the
+  the text before `pos`: `search_from` and `fullmatch_from` (the
+  whole-window engine) pass `eb - pb` to `maybe_detach`; `finditer` and
+  the scanner's `search` scan ahead instead (next bullet). `split`, the
+  general path of `sub` and the
   anchored `match` (also the scanner's `match`) hold the GIL per step,
   because a step normally ends a few bytes past the previous match (or,
   for `match`, where the pattern stops matching at the start position) and
@@ -205,6 +231,21 @@ stored program.
   at the window start, with the text before `pos` still visible to
   `^`/`\b`, so a miss costs what the pattern needs to fail there rather
   than a scan to the next match.
+- `fullmatch` asks a second lazily built engine for the whole window: the
+  parsed pattern between `\A` and `\z`, composed on the parsed pattern
+  and not on its text (`Engine::new_whole`), so a trailing `# comment`
+  under `VERBOSE` or `(?x)` cannot swallow the closing assertion. It
+  keeps the pattern's capture groups and its leftmost-first preference.
+  Both variants are built from the engine source under the pattern's own
+  configuration (`Regex::variant`). The whole-window engine is built
+  with no NFA size limit (`Engine::new_whole`): the main engine has
+  already passed `NFA_SIZE_LIMIT` for the pattern and the two assertions
+  add a constant, so a pattern just under the limit still has a
+  `fullmatch` engine (`tests/test_fullmatch_verbose_comment.py`,
+  `test_fullmatch_works_for_a_pattern_at_the_size_limit`). A variant build
+  that fails for any other reason raises `RuntimeError` with the engine's
+  message, and the message is cached; there is no search-and-compare
+  fallback.
 - `pos`/`endpos` become byte bounds in one place (`text_window`) for
   `search`, `match`, `fullmatch`, `findall`, `finditer`, `count` and the
   scanners. ASCII `str` and `bytes` take the clamped indices as byte

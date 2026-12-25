@@ -55,10 +55,12 @@ pub struct Regex {
     /// named: the table is then never built, and a `Match` never pays
     /// a refcount bump for it.
     names: Option<Arc<Vec<Option<String>>>>,
-    /// Lazily compiled `\A(?:pattern)\z` variant used by `fullmatch`.
-    /// `None` means the variant could not be built and the span-check
-    /// fallback is used instead.
-    anchored: OnceLock<Option<Inner>>,
+    /// Lazily built engine for the whole of the haystack window
+    /// (`\A`, the parsed pattern, `\z`), used by `fullmatch`; see
+    /// `Engine::new_whole`. Cached like `start_anchored`, a failed build
+    /// included, and for the same reason: `fullmatch` reports the failure
+    /// instead of answering from another engine.
+    whole: OnceLock<Result<Box<Engine>, String>>,
     /// Lazily built second engine for matches starting exactly at a
     /// position (`match`/`prefixmatch` and the scanner's `match`), with
     /// the text before that position still visible to `^`, `\b` and the
@@ -89,7 +91,7 @@ pub struct Regex {
     /// `utf8::pattern_allows_stand_in`); bytes patterns never use it.
     stand_in: bool,
     /// The engine configuration the pattern was compiled with, kept for
-    /// the lazily built variants (`anchored`, the retry engine, the
+    /// the lazily built variants (`whole`, the retry engine, the
     /// prefilter) so they never re-run flag translation.
     cfg: flags::Config,
 }
@@ -711,6 +713,12 @@ pub(crate) enum Hay<'a> {
 /// parsed again with the UTF-8 check on, which explains what the engine
 /// still refuses in the text as written (a class that the rewrite leaves
 /// alone). If both accept it, the engine hit a limit.
+///
+/// The parse reads the text with the verbose class members spelled out
+/// (`flags::spell_verbose_members`), as the engine does, so that a class
+/// whose members the engine would skip does not take the blame for an
+/// error elsewhere. An error's offset is mapped back into `text`, and the
+/// message is built from `text`.
 pub(crate) fn validate_pattern(
     py: Python<'_>,
     pattern: &Bound<'_, PyAny>,
@@ -719,6 +727,12 @@ pub(crate) fn validate_pattern(
     bytes_mode: bool,
 ) -> PyResult<()> {
     let checks: &[bool] = if bytes_mode { &[false] } else { &[false, true] };
+    let spelled = flags::spell_verbose_members(text, cfg, bytes_mode);
+    let (parsed, shifts) = match &spelled {
+        Some((spelled, shifts)) => (spelled.as_str(), Some(shifts)),
+        None => (text, None),
+    };
+    let original = |at: usize| shifts.map_or(at, |shifts| flags::original_offset(shifts, at));
     for &utf8 in checks {
         let mut parser = regex_syntax::ParserBuilder::new();
         parser
@@ -728,7 +742,7 @@ pub(crate) fn validate_pattern(
             .ignore_whitespace(cfg.ignore_whitespace)
             .unicode(cfg.unicode)
             .utf8(utf8);
-        let Err(err) = parser.build().parse(text) else {
+        let Err(err) = parser.build().parse(parsed) else {
             continue;
         };
         // kind()/span() exist on the Parse/Translate variants; the
@@ -736,15 +750,17 @@ pub(crate) fn validate_pattern(
         // position-less error.
         let (msg, offset) = match &err {
             regex_syntax::Error::Parse(e) => {
-                match error::cppythonize_ast(e.kind(), e.span(), text, bytes_mode) {
+                let at = original(e.span().start.offset);
+                match error::cppythonize_ast(e.kind(), at, text, cfg, bytes_mode) {
                     Some((msg, at)) => (msg, Some(at)),
-                    None => (e.kind().to_string(), Some(e.span().start.offset)),
+                    None => (e.kind().to_string(), Some(at)),
                 }
             }
             regex_syntax::Error::Translate(e) => {
-                match error::cppythonize_hir(e.kind(), e.span(), text) {
+                let at = original(e.span().start.offset);
+                match error::cppythonize_hir(e.kind(), at) {
                     Some((msg, at)) => (msg, Some(at)),
-                    None => (e.kind().to_string(), Some(e.span().start.offset)),
+                    None => (e.kind().to_string(), Some(at)),
                 }
             }
             _ => (err.to_string(), None),
@@ -1293,16 +1309,17 @@ pub(crate) fn warn_possessive(
     Ok(())
 }
 
-/// The start-anchored engine of a pattern, built at most once.
+/// A lazily built engine variant of a pattern (`start_anchored`, `whole`),
+/// built at most once.
 ///
-/// `get_or_init` owns the build, so concurrent first `match` calls on one
-/// pattern compile once and all read the same answer: an engine, or the
-/// message a failed build produced (kept, so every later call reports the
-/// same text instead of compiling again). Building first and initialising
-/// with the result instead lets every thread that reads the empty cell
-/// compile its own engine, and the losers are then dropped with their
-/// engine ids consumed.
-fn start_anchored_cache(
+/// `get_or_init` owns the build, so concurrent first calls on one pattern
+/// compile once and all read the same answer: an engine, or the message a
+/// failed build produced (kept, so every later call reports the same text
+/// instead of compiling again). Building first and initialising with the
+/// result instead lets every thread that reads the empty cell compile its
+/// own engine, and the losers are then dropped with their engine ids
+/// consumed.
+fn variant_cache(
     cell: &OnceLock<Result<Box<Engine>, String>>,
     make: impl FnOnce() -> Result<Box<Engine>, String>,
 ) -> Result<&Engine, &str> {
@@ -1431,20 +1448,17 @@ impl Regex {
         let cfg = flags::translate(flags, bytes_mode).map_err(PyValueError::new_err)?;
 
         // The error-path validator sees the adjusted source (`src`), not
-        // the user-visible pattern. A `str` pattern then gets the rewrite
-        // for the engine: the rewrite moves
-        // offsets, so the validator keeps the text before it, and every
-        // later reader of the pattern (prefilter, retry engine) sees
-        // the engine's text.
+        // the user-visible pattern. The engine gets the rewrite of it
+        // (`flags::engine_text`: the verbose class members of a `str` or a
+        // `bytes` pattern, and the rest for a `str` pattern). The rewrite
+        // moves offsets, so the validator keeps the text before it, and
+        // every later reader of the pattern (prefilter, retry engine)
+        // sees the engine's text.
         let text: &str = match &src {
             Pattern::Text(s) => s,
             Pattern::Bytes(b) => std::str::from_utf8(b).expect("checked above"),
         };
-        let rewritten = if bytes_mode {
-            None
-        } else {
-            flags::engine_text(text, &cfg)
-        };
+        let rewritten = flags::engine_text(text, &cfg, bytes_mode);
         let engine_text: &str = rewritten.as_deref().unwrap_or(text);
 
         // Build the engine program first. It parses the pattern itself,
@@ -1480,6 +1494,7 @@ impl Regex {
         };
         let stand_in = !bytes_mode && crate::utf8::pattern_allows_stand_in(text);
         let src = match rewritten {
+            Some(engine_text) if bytes_mode => Pattern::Bytes(engine_text.into_bytes()),
             Some(engine_text) => Pattern::Text(engine_text),
             None => src,
         };
@@ -1491,7 +1506,7 @@ impl Regex {
             flags: cfg.stored_flags,
             groups,
             names,
-            anchored: OnceLock::new(),
+            whole: OnceLock::new(),
             start_anchored: OnceLock::new(),
             retry: OnceLock::new(),
             first: OnceLock::new(),
@@ -1597,41 +1612,34 @@ impl Regex {
             .as_ref()
     }
 
-    /// The lazily built `\A(?:pattern)\z` variant for `fullmatch`.
-    fn anchored(&self) -> Option<&Inner> {
-        self.anchored
-            .get_or_init(|| {
-                let bytes_mode = matches!(self.inner, Inner::Bytes(_));
-                let cfg = &self.cfg;
-                let text: &str = match &self.src {
-                    Pattern::Text(s) => s,
-                    Pattern::Bytes(b) => std::str::from_utf8(b).ok()?,
-                };
-                let wrapped = format!(r"\A(?:{})\z", text);
-                if bytes_mode {
-                    Engine::new(&wrapped, cfg, true)
-                        .ok()
-                        .map(|re| Inner::Bytes(Box::new(re)))
-                } else {
-                    Engine::new(&wrapped, cfg, false)
-                        .ok()
-                        .map(|re| Inner::Text(Box::new(re)))
-                }
-            })
-            .as_ref()
+    /// The lazily built engine for `fullmatch` (see the `whole` field).
+    fn whole(&self) -> PyResult<&Engine> {
+        self.variant(&self.whole, "whole-haystack", Engine::new_whole)
     }
 
     /// The lazily built start-anchored engine (see the `start_anchored`
     /// field). Configured like the `regex` crate configures its own
     /// engine for a `str` or `bytes` pattern, so both agree on every
     /// match.
-    ///
-    /// The engine accepted this pattern under this configuration, so the
-    /// build cannot fail unless it is not the same pattern text; that is
-    /// reported as an error rather than answered, and the message is
-    /// cached like the engine.
     fn start_anchored(&self) -> PyResult<&Engine> {
-        start_anchored_cache(&self.start_anchored, || {
+        self.variant(&self.start_anchored, "start-anchored", Engine::new)
+    }
+
+    /// The engine `build` makes from this pattern's source and its own
+    /// configuration, cached in `cell`.
+    ///
+    /// The main engine accepted this pattern under this configuration, so
+    /// the build cannot fail unless it is not the same pattern text, or
+    /// the variant is over the engine's size limit when the pattern is
+    /// just under it; that is reported as an error rather than answered,
+    /// and the message is cached like the engine.
+    fn variant<'a>(
+        &'a self,
+        cell: &'a OnceLock<Result<Box<Engine>, String>>,
+        kind: &str,
+        build: fn(&str, &flags::Config, bool) -> Result<Engine, BuildError>,
+    ) -> PyResult<&'a Engine> {
+        variant_cache(cell, || {
             let bytes_mode = matches!(self.inner, Inner::Bytes(_));
             let text: &str = match &self.src {
                 Pattern::Text(s) => s,
@@ -1639,14 +1647,12 @@ impl Regex {
                     "a bytes pattern the engine accepted is not UTF-8".to_string()
                 })?,
             };
-            Engine::new(text, &self.cfg, bytes_mode)
-                .map(Box::new)
-                .map_err(|e| {
-                    format!(
-                        "the pattern parsed by the engine does not build as a start-anchored engine under its own configuration: {}",
-                        e.message
-                    )
-                })
+            build(text, &self.cfg, bytes_mode).map(Box::new).map_err(|e| {
+                format!(
+                    "the pattern parsed by the engine does not build as a {kind} engine under its own configuration: {}",
+                    e.message
+                )
+            })
         })
         .map_err(|message| PyRuntimeError::new_err(message.to_string()))
     }
@@ -1773,97 +1779,47 @@ impl Regex {
                     return Ok(None);
                 };
                 let hay = &s[pb..eb];
-                match slf.anchored() {
-                    Some(Inner::Text(engine)) => {
-                        let spans = maybe_detach(py, detach, hay.len(), || {
-                            captures_spans_text(engine, hay, 0)
-                        });
-                        Ok(spans.map(|mut sp| {
-                            for span in sp.iter_mut() {
-                                *span = span.map(|(a, b)| (a + pb, b + pb));
-                            }
-                            to_py_spans(s, ascii, (pb, pc), &mut sp);
-                            Match::new(
-                                re,
-                                string.clone().unbind(),
-                                pc,
-                                ep,
-                                sp,
-                                slf.names.clone(),
-                                false,
-                            )
-                        }))
+                let engine = slf.whole()?;
+                let spans = maybe_detach(py, detach, hay.len(), || {
+                    captures_spans_text(engine, hay, 0)
+                });
+                Ok(spans.map(|mut sp| {
+                    for span in sp.iter_mut() {
+                        *span = span.map(|(a, b)| (a + pb, b + pb));
                     }
-                    _ => {
-                        // Fallback: plain search, require exact window span.
-                        let engine = match &slf.inner {
-                            Inner::Text(re) => re,
-                            Inner::Bytes(_) => unreachable!(),
-                        };
-                        let whole = &s[..eb];
-                        let spans = maybe_detach(py, detach, eb - pb, || {
-                            captures_spans_text(engine, whole, pb)
-                        });
-                        Ok(spans.filter(|sp| sp[0] == Some((pb, eb))).map(|mut sp| {
-                            to_py_spans(s, ascii, (pb, pc), &mut sp);
-                            Match::new(
-                                re,
-                                string.clone().unbind(),
-                                pc,
-                                ep,
-                                sp,
-                                slf.names.clone(),
-                                false,
-                            )
-                        }))
-                    }
-                }
+                    to_py_spans(s, ascii, (pb, pc), &mut sp);
+                    Match::new(
+                        re,
+                        string.clone().unbind(),
+                        pc,
+                        ep,
+                        sp,
+                        slf.names.clone(),
+                        false,
+                    )
+                }))
             }
             Hay::Bytes(b) => {
                 let Some((pb, eb)) = window(pos, endpos, b.len()) else {
                     return Ok(None);
                 };
                 let hay = &b[pb..eb];
-                match slf.anchored() {
-                    Some(Inner::Bytes(engine)) => {
-                        let spans = maybe_detach(py, detach, hay.len(), || {
-                            captures_spans_bytes(engine, hay, 0)
-                        });
-                        Ok(spans.map(|sp| {
-                            let sp = offset_spans(sp, pb);
-                            Match::new(
-                                re,
-                                string.clone().unbind(),
-                                pb,
-                                clamp_endpos(endpos, b.len()),
-                                sp,
-                                slf.names.clone(),
-                                true,
-                            )
-                        }))
-                    }
-                    _ => {
-                        let engine = match &slf.inner {
-                            Inner::Bytes(re) => re,
-                            Inner::Text(_) => unreachable!(),
-                        };
-                        let whole = &b[..eb];
-                        let spans = maybe_detach(py, detach, eb - pb, || {
-                            captures_spans_bytes(engine, whole, pb)
-                        });
-                        Ok(spans.filter(|sp| sp[0] == Some((pb, eb))).map(|sp| {
-                            Match::new(
-                                re,
-                                string.clone().unbind(),
-                                pb,
-                                clamp_endpos(endpos, b.len()),
-                                sp,
-                                slf.names.clone(),
-                                true,
-                            )
-                        }))
-                    }
-                }
+                let engine = slf.whole()?;
+                let spans = maybe_detach(py, detach, hay.len(), || {
+                    captures_spans_bytes(engine, hay, 0)
+                });
+                Ok(spans.map(|sp| {
+                    let sp = offset_spans(sp, pb);
+                    Match::new(
+                        re,
+                        string.clone().unbind(),
+                        pb,
+                        clamp_endpos(endpos, b.len()),
+                        sp,
+                        slf.names.clone(),
+                        true,
+                    )
+                }))
             }
         }
     }
@@ -4476,7 +4432,7 @@ mod tests {
         assert!(!detached(false, 10 * GIL_RELEASE_MIN_HAY));
     }
 
-    /// Four threads released together all find the start-anchored cell
+    /// Four threads released together all find a variant's cell
     /// empty. The build runs inside `get_or_init`, so exactly one compiles
     /// and the other three read its engine; building first and initialising
     /// with the result instead makes every thread compile, and the losers
@@ -4488,7 +4444,7 @@ mod tests {
     /// the build inside the lock only one thread can be in the builder, so
     /// the wait times out.
     #[test]
-    fn a_racing_first_match_builds_the_start_anchored_engine_once() {
+    fn a_racing_first_use_builds_a_variant_engine_once() {
         use std::sync::Barrier;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
@@ -4502,7 +4458,7 @@ mod tests {
                 let (cell, builds, start) = (cell.clone(), builds.clone(), start.clone());
                 std::thread::spawn(move || {
                     start.wait();
-                    let engine = start_anchored_cache(&cell, || {
+                    let engine = variant_cache(&cell, || {
                         builds.fetch_add(1, Ordering::SeqCst);
                         let deadline = Instant::now() + Duration::from_millis(250);
                         while builds.load(Ordering::SeqCst) < THREADS && Instant::now() < deadline {
@@ -4534,18 +4490,18 @@ mod tests {
     /// builder again and reports the first call's message, so two racing
     /// first matches cannot answer with two different errors.
     #[test]
-    fn a_failed_start_anchored_build_is_cached_with_its_message() {
+    fn a_failed_variant_build_is_cached_with_its_message() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let cell: OnceLock<Result<Box<Engine>, String>> = OnceLock::new();
         let builds = AtomicUsize::new(0);
         let make = || {
             builds.fetch_add(1, Ordering::SeqCst);
-            Err("does not build as a start-anchored engine".to_string())
+            Err("does not build as a variant engine".to_string())
         };
         for _ in 0..2 {
-            let message = start_anchored_cache(&cell, make).err().unwrap();
-            assert_eq!(message, "does not build as a start-anchored engine");
+            let message = variant_cache(&cell, make).err().unwrap();
+            assert_eq!(message, "does not build as a variant engine");
         }
         assert_eq!(builds.load(Ordering::SeqCst), 1, "the build was retried");
     }

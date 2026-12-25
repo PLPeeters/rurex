@@ -35,13 +35,12 @@ def test_regex_set_scan_of_a_long_haystack_releases_the_gil(counted, method):
 # A window of a large haystack
 
 
-# `fullmatch` on a VERBOSE pattern that ends in a comment: the anchored
-# `\A(?:...)\z` build fails, so it takes the plain-search
-# fallback. The last case reaches that branch for as long as that bug stands.
+# `fullmatch` on a VERBOSE pattern that ends in a comment: this used to
+# take the plain-search fallback, and now uses the whole-window engine.
 WINDOW_CALLS = {
     "search": (r"\S+", 0, "search"),
     "fullmatch": (r"\S+", 0, "fullmatch"),
-    "fullmatch-fallback": (r"\S+ # c", rurex.X, "fullmatch"),
+    "fullmatch-verbose-comment": (r"\S+ # c", rurex.X, "fullmatch"),
 }
 
 
