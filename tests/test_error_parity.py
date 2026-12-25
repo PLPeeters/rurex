@@ -655,3 +655,52 @@ def test_compile_set_counts_bytes_in_a_bytes_pattern(pattern, msg, pos):
 @pytest.mark.parametrize("pattern", ["(?i)(?m)ab", "(?x) # c\n(?a:a)", b"(?a:a)"])
 def test_compiled_pattern_keeps_the_text_as_written(pattern):
     assert rurex.compile(pattern).pattern == pattern
+
+
+REDEFINED = "redefinition of group name 'n' as group 2; was group 1"
+# Patterns that panicked instead of raising: a non-ASCII character after
+# `(?`, and non-ASCII text ahead of a duplicate group name, which a `\` in
+# a verbose comment could also reach. With each, the message and the
+# character offset that Python 3.13 `re` gives, and the message for the
+# `bytes` pattern, which quotes the first byte of a non-ASCII character.
+FORMER_PANICS = [
+    ("(?é", "unknown extension ?é", "unknown extension ?\\xc3", 1),
+    ("(?é)", "unknown extension ?é", "unknown extension ?\\xc3", 1),
+    ("(?日", "unknown extension ?日", "unknown extension ?\\xe6", 1),
+    (
+        "(?\U0001f600",
+        "unknown extension ?\U0001f600",
+        "unknown extension ?\\xf0",
+        1,
+    ),
+    ("é(?P<n>a)(?P<n>b)", REDEFINED, REDEFINED, 13),
+    ("a(?x:#\\é\n)(?P<n>)(?P<n>)", REDEFINED, REDEFINED, 21),
+]
+
+
+@pytest.mark.parametrize("encode", [str, str.encode], ids=["str", "bytes"])
+# A stray `{` in front must not change what is raised.
+@pytest.mark.parametrize("prefix", ["", "{"])
+@pytest.mark.parametrize("flags", [0, rurex.VERBOSE])
+@pytest.mark.parametrize("pattern, msg, bytes_msg, offset", FORMER_PANICS)
+def test_former_panic_raises_like_re(
+    pattern, msg, bytes_msg, offset, flags, prefix, encode
+):
+    pos = len(encode(prefix + pattern[:offset]))
+    msg = msg if encode is str else bytes_msg
+    assert_error(encode(prefix + pattern), msg, pos, flags)
+
+
+@pytest.mark.parametrize("pattern", [row[0] for row in FORMER_PANICS])
+def test_former_panics_raise_from_every_entry_point(pattern):
+    expected = raised(rurex.compile, pattern)
+    for call in (
+        lambda p, flags: rurex.search(p, ""),
+        lambda p, flags: rurex.sub(p, "", ""),
+        lambda p, flags: rurex.compile_set([p]),
+    ):
+        assert raised(call, pattern) == expected
+    # A `Scanner` compiles its entries as one pattern, so only the class of
+    # the error is checked.
+    with pytest.raises(rurex.error):
+        rurex.Scanner([(pattern, None)])

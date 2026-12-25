@@ -74,13 +74,15 @@
 - [open] A message that quotes a malformed group name quotes the text after
   `inline_adjust`: `(?P<a(?a:b>x)` says `'a(?-u:b'` where `re` says
   `'a(?a:b'`. The position is right.
-- [open] A parser error raises `pyo3_runtime.PanicException` instead of
+- [acted] A parser error raises `pyo3_runtime.PanicException` instead of
   `rurex.error`: `(?\xe9` panics in `src/error.rs:group_name_error` (the
   literal character, not the escape). (`[\w-b\` panicked too; since
   lorien/rurex#125 it gives `re`'s `bad escape (end of pattern)`.)
-- [open] A duplicate group name after non-ASCII text panics in
+  (Fixed in 2026/12/25 report-1798204761-pattern-error-panics.)
+- [acted] A duplicate group name after non-ASCII text panics in
   `src/error.rs:group_redefinition`: `é(?P<n>a)(?P<n>b)`, where `re` says
   `redefinition of group name 'n' as group 2; was group 1`.
+  (Fixed in 2026/12/25 report-1798204761-pattern-error-panics.)
 - [open] Under `VERBOSE`, `inline_adjust` drops a final backslash with the
   leading comment that holds it: `(?x)#\` compiles, where `re` says `bad
   escape (end of pattern)`.
