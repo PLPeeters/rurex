@@ -457,7 +457,7 @@ the Rust extension and never leaks (the rure-python lesson).
   `#`, `[ ^a]` is no negation, and an escaped space or `\#` is the same
   member. This holds for `str` and `bytes` patterns, with or without
   `ASCII`, in `compile` and in `compile_set`
-  (`flags::spell_verbose_members`, called by `flags::engine_text`).
+  (`flags::spell_as_re`, called by `flags::engine_text`).
   Three differences remain:
   - Outside a class the engine's rules stand: it ignores Unicode
     whitespace (e.g. `\x85`, `\xa0`), where `re` ignores ASCII whitespace
@@ -473,10 +473,8 @@ the Rust extension and never leaks (the rure-python lesson).
     `\xNN` escapes.
 - Stacked quantifiers (`a**`, `a*{1,2}`) are rejected as
   `multiple repeat`, like `re`, in `compile`, the module functions and
-  each pattern of `compile_set`. A `{` is a counted quantifier only as
-  `re` reads one, up to its `}` (`{,3}` included); `a{2,3*` has none. The
-  engine still reads some lone braces differently (`a{,3}` is rejected
-  here), so those get the engine's error. Stacking has two remaining
+  each pattern of `compile_set`. The scan finds a counted quantifier by
+  the same rule as the braces entry below. Stacking has two remaining
   divergences: a later stacked quantifier is reported when the pattern's
   first error is another one (`?[a]{2,3}{2}` says `multiple repeat at
   position 9` where `re` says `nothing to repeat at position 0`;
@@ -504,6 +502,28 @@ the Rust extension and never leaks (the rure-python lesson).
   directly follow its quantifier, so under `VERBOSE`, `a* +` and `a* ?`
   are a second repeat and raise `multiple repeat`, as in `re`, while
   `a *+` warns.
+- `{` is read as `re` reads it. It starts a counted quantifier only as
+  `{n}`, `{n,}`, `{,n}`, `{n,m}` or `{,}`, with ASCII digits and no space
+  inside, even under `VERBOSE`. Any other `{` is a literal character:
+  `a{2, 3}`, `a{ 2}`, `a{}`, `a{1` and `{` match their own text, and under
+  `VERBOSE` the whitespace and comments in it are dropped as usual, so
+  `a{2, 3}` matches `a{2,3}`. `{,n}` is `{0,n}`. rurex rewrites the text
+  for the engine only: `Pattern.pattern` does not change, and the rewrite
+  moves no error position. This holds for `str` and `bytes`, in `compile`,
+  `compile_set` and `Scanner` (`flags::spell_as_re`). A possessive form
+  such as `a{,3}+` still differs from `re` on more than three `a`s,
+  because it is a nested repetition (see the stacked-quantifiers entry
+  above). Three other differences remain:
+  - Braces that belong to an engine escape keep the engine's reading:
+    `\x{41}`, `\u{..}`, `\U{..}`, `\p{..}` and `\P{..}`, which `re`
+    rejects, and the word boundaries `\b{start}`, `\b{end}`,
+    `\b{start-half}` and `\b{end-half}`. `re` reads the last four as `\b`
+    and then literal text. Write `\b\{start}` for that meaning.
+  - The engine repeats an assertion, which `re` refuses as `nothing to
+    repeat`: `^{,3}` and `\b{2}` compile, as `^*` does.
+  - In a `bytes` pattern, any quantifier after a non-ASCII UTF-8 literal
+    repeats the whole character, where `re` repeats its last byte:
+    `"é{2}".encode()` matches `"éé".encode()` only in rurex.
 - Global inline flags must lead the pattern (`a(?i)b` and `((?i)a)`
   raise `global flags not at the start of the expression`, like
   Python 3.11+, also under `VERBOSE` with space after the `(`); scoped

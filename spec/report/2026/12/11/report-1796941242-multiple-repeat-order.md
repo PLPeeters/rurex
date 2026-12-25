@@ -79,13 +79,13 @@
 - [open] First-error reporting remains unimplemented. It needs the
   positional parse of ADR-0015, and issue #57 deliberately keeps the
   current order. This is a scope boundary, not a regression.
-- [open] The `multiple repeat` position in adjusted text is still the
+- [acted] The `multiple repeat` position in adjusted text is still the
   old defect (`(?x)a* +` reports 3 where `re` reports 7), and the engine's
   lone-brace answers (`a{,3}`, `a{2,3*`, `a{}`) are unchanged. Both remain
   tracked by the originating report's existing `[open]` items.
   (The position part is fixed in 2026/12/25
-  report-1798192892-error-positions-after-flag-folding;
-  the lone-brace answers stay open.)
+  report-1798192892-error-positions-after-flag-folding, and the lone-brace
+  part in report-1798192964-literal-braces.)
 
 ### Tooling/process
 
