@@ -245,21 +245,21 @@ read such an input in place and do not copy it, so
 `bytearray` costs the same at any buffer size. As in `re`,
 the buffer is exported for the call: while it runs, resizing the object
 (from a callable `repl`, or another thread on a free-threaded build) raises
-`BufferError`, for objects that honor exports (`bytearray`, `memoryview`,
-`array.array`, `mmap`; `ctypes.resize` does not). Writes to the contents
+`BufferError` when the backing memory owner honors exports (`bytearray`,
+`array.array`, `mmap`, and memoryviews over them; `ctypes.resize` does not,
+including through a memoryview over a ctypes array). Writes to the contents
 are not blocked. A haystack whose backing memory owner ignores exports
 is unsupported during a scan: a ctypes array, or a memoryview over one,
 can still be resized while the export is held, so the bytes rurex reads
 can be moved or freed while the call runs. An exception raised by a
 haystack's `__buffer__` is reported as the same `TypeError` `re` raises,
-and the exporter is asked
-once; a template `repl`'s exception keeps its own type and message, as
-in `re`. A callable's returned exporter still takes rurex's `TypeError`
-message, matching `re`'s type but not its wording. A one-shot scan
-(`search`, `count`, ...) over any buffer but a `memoryview` of a `bytes`
-object keeps the GIL (a read-only mmap or NumPy view can still sit over
-writable memory), so on a GIL build no other Python thread writes the
-buffer meanwhile, and only `bytes` data lets other threads run during a
+and the exporter is asked once; a template `repl`'s exception keeps its own
+type and message, as in `re`. A callable's returned exporter still takes
+rurex's `TypeError` message, matching `re`'s type but not its wording. A
+one-shot scan (`search`, `count`, ...) over any buffer but a `memoryview`
+of a `bytes` object keeps the GIL (a read-only mmap or NumPy view can still
+sit over writable memory), so on a GIL build no other Python thread writes
+the buffer meanwhile, and only `bytes` data lets other threads run during a
 long one-shot scan. `finditer` and the scanner scan a snapshot (below), so
 they can release the GIL over any bytes-like input. A callable `repl` can
 still write the buffer between steps.

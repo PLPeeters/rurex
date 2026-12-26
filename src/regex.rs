@@ -1109,8 +1109,11 @@ impl Export {
             // An empty export may carry a null or dangling pointer.
             return &[];
         }
-        // SAFETY: a simple export is `len` readable bytes at `buf` until
-        // the release in `Drop`.
+        // SAFETY: for a haystack whose backing memory owner honors exports,
+        // a simple export is `len` readable bytes at `buf` until the release
+        // in `Drop`. A ctypes array, or a memoryview over one, ignores exports
+        // (`ctypes.resize` can move or free the buffer while the export is
+        // held) and is unsupported during a scan.
         unsafe { std::slice::from_raw_parts(self.0.buf.cast::<u8>(), len) }
     }
 }

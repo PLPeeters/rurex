@@ -4,9 +4,11 @@
 and `is_match` (and the module-level forms) export the buffer of a
 bytearray, memoryview, array, mmap or other bytes-like object instead of
 copying it, as `re` does. Results equal `re`'s; the export is held until
-the call returns, so another thread cannot resize the object under a scan
-that runs with the GIL released. `finditer` and the scanners keep a
-snapshot (see `test_buffers.py`).
+the call returns, so another thread cannot resize a haystack whose backing
+memory owner honors exports under a scan that runs with the GIL released.
+A ctypes array, or a memoryview over one, ignores exports and is
+unsupported during a scan (`ctypes.resize` can move or free the buffer).
+`finditer` and the scanners keep a snapshot (see `test_buffers.py`).
 """
 
 import array

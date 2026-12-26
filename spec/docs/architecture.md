@@ -565,8 +565,9 @@ returning a read-only view of a bytearray). Every
 `maybe_detach` site and `RegexSet`'s scans take it, and a scan over a
 writable buffer keeps the thread attached. On a GIL build no other Python
 thread can then write the buffer during the scan; a callable `repl` can
-still write it between steps, which is formally a data race and benign
-when the backing memory owner honors exports. On a free-threaded build
+still write it between steps, which is formally a data race (undefined
+behavior in Rust terms) but benign in practice when the backing memory
+owner honors exports. On a free-threaded build
 no attach state excludes writers, and the scan can read bytes another
 thread writes: results can be wrong or inconsistent. That is formally
 undefined behavior. When the backing memory owner honors exports, the
