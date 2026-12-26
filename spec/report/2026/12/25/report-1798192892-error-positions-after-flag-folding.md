@@ -9,11 +9,13 @@
   `scan_repeats` and `conditional_check`. `validate_pattern` maps the
   `regex-syntax` offset. The map itself did not change.
 - `compile_set` passes an empty map, so its positions do not change.
-- Tests: `tests/test_error_parity.py` compares each error source after each
-  kind of prefix with `re`, `str` and `bytes`. Two rows of
+- Tests: `tests/test_error_parity.py` checks each error source after each
+  kind of prefix, `str` and `bytes`, against errors recorded from Python
+  3.13. Live `re` is compared with them on 3.13 and later only. Two rows of
   `test_verbose_space_before_a_modifier_is_a_second_repeat` recorded the old
-  positions (3 and 6); they now record `re`'s (7 and 10). `pytest` of the
-  four touched test files against a build of 4339fbc gives 866 failures.
+  positions (3 and 6); they now record `re`'s (7 and 10). With the tests as
+  they are now, `pytest` of the four touched test files against a build of
+  4339fbc gives 1044 failures on 3.13.
 - Rebased onto 4339fbc, which has lorien/rurex#125.
   `src/regex.rs:validate_pattern` now undoes two rewrites in the reverse of
   their order: the moves of `flags::spell_verbose_members` before it builds
@@ -48,6 +50,9 @@
   checked again in report-1798204756-byte-positions-in-bytes-pattern-errors.
 - `README.md` — searched for `position`, `(?a:`, `flag`; no claim about the
   old defect.
+- `spec/docs/testing.md:57` — how a test compares a pattern error with
+  `re` — updated: record the 3.13 error, and compare with live `re` on 3.13
+  and later only; read `spec/docs/api.md:359`.
 
 ### Spec amendments
 

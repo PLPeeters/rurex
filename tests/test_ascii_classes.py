@@ -15,6 +15,7 @@ import sys
 import pytest
 
 import rurex
+from support import assert_error
 
 
 def without_collision(text):
@@ -718,8 +719,7 @@ def test_error_message_and_position(pattern, flags):
 @pytest.mark.parametrize(
     "pattern",
     [r"\S(", r"[^a](", r"\W[", r"[^a", r".(", r"[z-a]", r"[^a][z-a]", r"\S[z-a]"]
-    + [r"[\w-a]", r"\S**", r"[^a]\x", r"\S(?P<1a>x)", "\xe9[^a][z-a]", r"[\S-a]"]
-    + [r"(?i)\S(", r"(?a:\S)[^a]("],
+    + [r"[\w-a]", r"\S**", r"[^a]\x", r"\S(?P<1a>x)", "\xe9[^a][z-a]", r"[\S-a]"],
 )
 @pytest.mark.parametrize("flags", [ASCII, ASCII | IGNORECASE])
 def test_error_message_and_position_agree_with_re(pattern, flags):
@@ -733,6 +733,20 @@ def test_error_message_and_position_agree_with_re(pattern, flags):
         want.value.lineno,
         want.value.colno,
     )
+
+
+# The same after a prefix that the compile step strips or lengthens. The
+# errors are recorded from Python 3.13.
+@pytest.mark.parametrize(
+    "pattern, msg, pos",
+    [
+        (r"(?i)\S(", "missing ), unterminated subpattern", 6),
+        (r"(?a:\S)[^a](", "missing ), unterminated subpattern", 11),
+    ],
+)
+@pytest.mark.parametrize("flags", [ASCII, ASCII | IGNORECASE])
+def test_error_position_after_a_moved_offset(pattern, msg, pos, flags):
+    assert_error(pattern, msg, pos, flags)
 
 
 @pytest.mark.parametrize("flags", [ASCII, ASCII | IGNORECASE])

@@ -11,8 +11,9 @@
   errors. `src/regex.rs:scan_error` uses it, and the global-flags check and
   `validate_pattern` now report through `scan_error`.
 - Tests: `tests/test_error_parity.py` adds non-ASCII errors after each prefix,
-  and `compile_set` cases, compared with `re`. `pytest` of that file against
-  a build of the previous commit gives 79 failures, all on `bytes`.
+  and `compile_set` cases, with errors recorded from Python 3.13. `pytest` of
+  that file against a build of the previous commit gives 79 failures, all on
+  `bytes`.
 - A throwaway fuzz check compared `bytes` patterns with non-ASCII text on the
   four paths with `re`. Where the messages agree, 56 positions differ. They
   come from reading flag groups, not from the conversion: the `(?a:(?i)x)`

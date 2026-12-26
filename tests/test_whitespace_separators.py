@@ -12,6 +12,7 @@ import sys
 import pytest
 
 import rurex
+from support import assert_error
 
 SEPARATORS = ["\x1c", "\x1d", "\x1e", "\x1f"]
 # Characters on either side of the separators, and a few that the
@@ -307,8 +308,6 @@ ERROR_PATTERNS = [
     "é\\s[b-a]",
     r"\s\sx{1,2}{3}",
     r"\s(?x) a",
-    r"(?i)\s(",
-    r"(?a:\s)\s)",
 ]
 
 
@@ -336,6 +335,19 @@ def test_error_message_and_position_unchanged(pattern):
     assert got.value.pos == want.value.pos
     assert got.value.lineno == want.value.lineno
     assert got.value.colno == want.value.colno
+
+
+# The same after a prefix that the compile step strips or lengthens. The
+# errors are recorded from Python 3.13.
+@pytest.mark.parametrize(
+    "pattern, msg, pos",
+    [
+        (r"(?i)\s(", "missing ), unterminated subpattern", 6),
+        (r"(?a:\s)\s)", "unbalanced parenthesis", 9),
+    ],
+)
+def test_error_position_after_a_moved_offset(pattern, msg, pos):
+    assert_error(pattern, msg, pos)
 
 
 # Under VERBOSE `re` reads whitespace and `#` inside a class as members, so

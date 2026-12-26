@@ -39,10 +39,11 @@ def test_verbose_space_before_a_modifier_is_a_second_repeat(pattern, flags, posi
         rurex.compile(pattern, flags)
     assert raised.value.msg == "multiple repeat"
     assert raised.value.pos == position
-    with pytest.raises(stdre.error) as theirs:
-        stdre.compile(pattern, int(flags))
-    assert theirs.value.msg == "multiple repeat"
-    assert theirs.value.pos == position
+    if sys.version_info >= (3, 13):
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pattern, int(flags))
+        assert theirs.value.msg == "multiple repeat"
+        assert theirs.value.pos == position
 
 
 def test_verbose_skips_whitespace_and_comments_elsewhere():
