@@ -15,6 +15,7 @@ import sys
 import pytest
 
 import rurex
+from support import assert_error
 
 
 def without_collision(text):
@@ -693,6 +694,8 @@ ERROR_PATTERNS = [
     r"\S(?x) a",
     r"[^a](?i)b",
     r"(?x) \S ( # c",
+    r"(?i)\S(",
+    r"(?a:\S)[^a](",
 ]
 
 
@@ -701,7 +704,7 @@ ERROR_PATTERNS = [
 def test_error_message_and_position(pattern, flags):
     # An `ASCII` pattern reports the error the same pattern gets without
     # the flag, which is `re`'s except where rurex differs from `re`
-    # whatever the flags (`[^z-a]`, `[^a]\\1`, a position after `(?a:`).
+    # whatever the flags (`[^z-a]`, `[^a]\\1`).
     with pytest.raises(rurex.error) as want:
         rurex.compile(pattern, flags)
     with pytest.raises(rurex.error) as got:
@@ -730,6 +733,20 @@ def test_error_message_and_position_agree_with_re(pattern, flags):
         want.value.lineno,
         want.value.colno,
     )
+
+
+# The same after a prefix that the compile step strips or lengthens. The
+# errors are recorded from Python 3.13.
+@pytest.mark.parametrize(
+    "pattern, msg, pos",
+    [
+        (r"(?i)\S(", "missing ), unterminated subpattern", 6),
+        (r"(?a:\S)[^a](", "missing ), unterminated subpattern", 11),
+    ],
+)
+@pytest.mark.parametrize("flags", [ASCII, ASCII | IGNORECASE])
+def test_error_position_after_a_moved_offset(pattern, msg, pos, flags):
+    assert_error(pattern, msg, pos, flags)
 
 
 @pytest.mark.parametrize("flags", [ASCII, ASCII | IGNORECASE])

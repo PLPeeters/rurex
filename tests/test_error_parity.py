@@ -14,6 +14,7 @@ import sys
 import pytest
 
 import rurex
+from support import assert_error, raised, recorded_error
 
 EXPECTED = {
     '[': ('unterminated character set', 0),
@@ -477,3 +478,180 @@ def test_incomplete_escape_at_end_of_pattern_matches_re():
         rurex.compile_set(["(", "\\"])
     with pytest.raises(rurex.error, match="multiple repeat"):
         rurex.compile_set(["a**", "\\"])
+
+
+# The compile step strips leading global flag groups (and the verbose
+# space and comments around them) and lengthens `(?a:` to `(?-u:` before
+# it reads the pattern. The validator also spells the whitespace and `#`
+# members of a verbose class as longer escapes. Positions count in the
+# pattern as written.
+
+
+@pytest.mark.parametrize("encode", [str, str.encode], ids=["str", "bytes"])
+@pytest.mark.parametrize(
+    "pattern, msg, pos",
+    [
+        ("(?i)ab(", "missing ), unterminated subpattern", 6),
+        ("(?i)a)", "unbalanced parenthesis", 5),
+        ("(?i)[a", "unterminated character set", 4),
+        ("(?a:a)(", "missing ), unterminated subpattern", 6),
+        ("(?a:a))", "unbalanced parenthesis", 6),
+        ("ab(", "missing ), unterminated subpattern", 2),
+        ("(?i)a**", "multiple repeat", 6),
+        ("(?ims)a**", "multiple repeat", 8),
+        ("(?i)(?m)a**", "multiple repeat", 10),
+        ("(?a:a**", "multiple repeat", 6),
+        ("(?x)a* +", "multiple repeat", 7),
+    ],
+)
+def test_position_after_a_moved_offset(pattern, msg, pos, encode):
+    assert_error(encode(pattern), msg, pos)
+
+
+@pytest.mark.parametrize("encode", [str, str.encode], ids=["str", "bytes"])
+def test_position_after_a_lengthened_group_and_the_extension_group(encode):
+    # `(?-u:` is a rurex extension (api.md). `re` rejects the group itself,
+    # at position 10, so there is no `re` comparison.
+    pattern = encode("(?a:a)(?-u:b**)")
+    recorded = recorded_error(pattern, "multiple repeat", 13)
+    assert raised(rurex.compile, pattern) == recorded
+
+
+# What goes in front of the error, with the `flags` argument.
+SHIFTS = [
+    ("(?i)", 0),
+    ("(?ms)", 0),
+    ("(?a)", 0),
+    ("(?i)(?m)", 0),
+    ("(?x)  # note\n  ", 0),
+    ("(?i)(?x)\n# one\n\n(?s) ", 0),
+    ("  ", stdre.VERBOSE),
+    ("\n # note\n (?i)\t(?m)\n", stdre.VERBOSE),
+    ("(?a:a)", 0),
+    ("(?a:a)(?a:b)(?a:c)", 0),
+    ("(?a:a(?a:b\n))\n", 0),
+    ("(?i)(?a:a)\n(?a:b)", 0),
+    # Class members before the error, which the validator spells.
+    ("(?x) ", 0),
+    ("(?x)[ # ](?a:[\t#])\n", 0),
+    ("# note\n[ # ](?a:[ ])", stdre.VERBOSE),
+]
+
+# One error for each place that reports a position: the global-flags
+# check, the group-name, stacked-quantifier and conditional scans, then the
+# `regex-syntax` pass over a pattern the engine rejected. With each, the
+# message and the character offset that Python 3.13 `re` gives for the
+# error text on its own.
+ERRORS = [
+    ("(?P<1>x)", "bad character in group name '1'", 4),
+    ("x**", "multiple repeat", 2),
+    ("x\n  y*{2}", "multiple repeat", 6),
+    ("(?(0)x)", "bad group number", 3),
+    ("(x)(?(1)a|b|c)", "conditional backref with more than two branches", 11),
+    ("ab(", "missing ), unterminated subpattern", 2),
+    ("a\nb)", "unbalanced parenthesis", 3),
+    ("[a", "unterminated character set", 0),
+    ("[b-a]", "bad character range b-a", 1),
+    ("x{2,1}", "min repeat greater than max repeat", 2),
+    ("|*", "nothing to repeat", 1),
+    ("\\q", "bad escape \\q", 0),
+    ("a\\", "bad escape (end of pattern)", 1),
+    ("(?Z)", "unknown extension ?Z", 1),
+    ("(?", "unexpected end of pattern", 2),
+    (
+        "(?P<n>a)(?P<n>b)",
+        "redefinition of group name 'n' as group 2; was group 1",
+        12,
+    ),
+    ("(?a:*)", "nothing to repeat", 4),
+    ("(?a:x", "missing ), unterminated subpattern", 0),
+    # Bad ranges and other errors in or after a class with members.
+    ("[xz-a]", "bad character range z-a", 2),
+    ("[xz- a]", "bad character range z- ", 2),
+    ("  [a -\\s]", "bad character range  -\\s", 4),
+    ("(?a:[ ][z-a])", "bad character range z-a", 8),
+    ("[ #]\n[ ](", "missing ), unterminated subpattern", 8),
+    ("[a #]\\q", "bad escape \\q", 5),
+    ("[z-a\\", "bad escape (end of pattern)", 4),
+    ("[ #]a\\", "bad escape (end of pattern)", 5),
+    # The engine stops before two `(?a:` that the spelled members would
+    # reach past if the two maps were undone in the wrong order.
+    ("[    ][z-a](?a:a)(?a:b)", "bad character range z-a", 7),
+    ("é漢[ #](?a:é)[z- a]", "bad character range z- ", 13),
+    # Non-ASCII text before the error: a `str` pattern counts characters,
+    # a `bytes` pattern counts bytes.
+    ("é**", "multiple repeat", 2),
+    ("é\n漢(?P<1>x)", "bad character in group name '1'", 7),
+    ("é(?(0)x)", "bad group number", 4),
+    (
+        "é\n(x)(?(1)a|b|c)",
+        "conditional backref with more than two branches",
+        13,
+    ),
+    ("é\né(", "missing ), unterminated subpattern", 3),
+    ("é\né(?i)", "global flags not at the start of the expression", 3),
+]
+
+
+@pytest.mark.parametrize("encode", [str, str.encode], ids=["str", "bytes"])
+@pytest.mark.parametrize("error, msg, offset", ERRORS)
+@pytest.mark.parametrize("prefix, flags", SHIFTS)
+def test_position_of_each_error_source_after_a_moved_offset(
+    prefix, flags, error, msg, offset, encode
+):
+    text = prefix + error
+    # The length of what is before the error: characters or bytes.
+    pos = len(encode(text[: len(prefix) + offset]))
+    assert_error(encode(text), msg, pos, flags)
+
+
+# Character positions, not byte positions, for a `str` pattern.
+@pytest.mark.parametrize(
+    "pattern, msg, pos",
+    [
+        ("(?i)é漢(?P<1>x)", "bad character in group name '1'", 10),
+        ("(?i)é漢**", "multiple repeat", 7),
+        ("(?i)é漢(?(0)x)", "bad group number", 9),
+        ("(?i)é\n漢(", "missing ), unterminated subpattern", 7),
+        ("(?a:é)(?a:漢)\né)", "unbalanced parenthesis", 14),
+        ("(?x) # é漢\n (?a:é)[", "unterminated character set", 17),
+    ],
+)
+def test_position_counts_characters_after_a_moved_offset(pattern, msg, pos):
+    assert_error(pattern, msg, pos)
+
+
+# Byte offsets for a `bytes` pattern, from the scans and the engine's path.
+@pytest.mark.parametrize(
+    "pattern, msg, pos",
+    [
+        ("é**", "multiple repeat", 3),
+        ("(?i)é**", "multiple repeat", 7),
+        ("(?i)é(", "missing ), unterminated subpattern", 6),
+        ("(?a:é)\né[", "unterminated character set", 10),
+    ],
+)
+def test_position_counts_bytes_in_a_bytes_pattern(pattern, msg, pos):
+    assert_error(pattern.encode(), msg, pos)
+
+
+@pytest.mark.parametrize(
+    "pattern, msg, pos",
+    [
+        ("é**", "multiple repeat", 3),
+        ("é\né**", "multiple repeat", 6),
+        ("é\né[", "unterminated character set", 5),
+    ],
+)
+def test_compile_set_counts_bytes_in_a_bytes_pattern(pattern, msg, pos):
+    assert_error(
+        pattern.encode(),
+        msg,
+        pos,
+        compile_=lambda p, flags: rurex.compile_set([p], flags),
+    )
+
+
+@pytest.mark.parametrize("pattern", ["(?i)(?m)ab", "(?x) # c\n(?a:a)", b"(?a:a)"])
+def test_compiled_pattern_keeps_the_text_as_written(pattern):
+    assert rurex.compile(pattern).pattern == pattern

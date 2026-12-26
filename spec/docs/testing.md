@@ -54,9 +54,13 @@ feature, which the work-counting tests need (see "Work-counting tests").
   are the answers from before verbose members were spelled. Like the other
   oracle tests it needs the genuine stdlib `re`.
 
-When a test compares an error message with the running interpreter's
-`re`, run it on Python 3.10 as well before you push. The wording of `re`
-differs between versions, and CI runs 3.10.
+When a new test expects a pattern error that `re` reports too, compare
+rurex with an error recorded from Python 3.13 on every interpreter. Compare
+the record with the running interpreter's `re` on 3.13 and later only: older
+versions word some errors differently, and rurex gives the 3.13 wording on
+all of them (see "Errors" in [api.md](api.md)). Where rurex differs from
+`re` by design, pin rurex's answer and say why in a comment. Run the test on
+Python 3.10 as well before you push.
 
 ### Work-counting tests
 
