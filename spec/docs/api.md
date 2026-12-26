@@ -252,21 +252,23 @@ the buffer is exported for the call: while it runs, resizing the object
 `array.array`, `mmap`, and memoryviews over them; `ctypes.resize` does not,
 including through a memoryview over a ctypes array). Writes to the contents
 are not blocked. A haystack whose backing memory owner ignores exports
-is unsupported while rurex holds its export for a scan or a `Match`
-read: a ctypes array, or a memoryview over one, can still be resized
-while the export is held, so the bytes rurex reads can be moved or freed
-while the call runs. An exception raised by a
-haystack's `__buffer__` is reported as the same `TypeError` `re` raises,
-and the exporter is asked once; a template `repl`'s exception keeps its own
-type and message, as in `re`. A callable's returned exporter still takes
-rurex's `TypeError` message, matching `re`'s type but not its wording. A
-one-shot scan (`search`, `count`, ...) over any buffer but a `memoryview`
-of a `bytes` object keeps the GIL (a read-only mmap or NumPy view can still
-sit over writable memory), so on a GIL build no other Python thread writes
-the buffer meanwhile, and only `bytes` data lets other threads run during a
-long one-shot scan. `finditer` and the scanner scan a snapshot (below), so
-they can release the GIL over any bytes-like input. A callable `repl` can
-still write the buffer between steps.
+is unsupported during a scan or a `Match` read: a ctypes array, or a
+memoryview over one, can still be resized while the export is held, so
+the bytes rurex reads can be moved or freed while the call runs. On a
+free-threaded build the same applies to the `finditer`/scanner snapshot
+copy, which takes its short export through `bytes_like`. An exception
+raised by a haystack's `__buffer__` is reported as the same `TypeError`
+`re` raises, and the exporter is asked once; a template `repl`'s
+exception keeps its own type and message, as in `re`. A callable's
+returned exporter still takes rurex's `TypeError` message, matching
+`re`'s type but not its wording. A one-shot scan (`search`, `count`, ...)
+over any buffer but a `memoryview` of a `bytes` object keeps the GIL (a
+read-only mmap or NumPy view can still sit over writable memory), so on a
+GIL build no other Python thread writes the buffer meanwhile, and only
+`bytes` data lets other threads run during a long one-shot scan. `finditer`
+and the scanner scan a snapshot (below), so they can release the GIL over
+any bytes-like input. A callable `repl` can still write the buffer between
+steps.
 On a free-threaded build a thread that writes the buffer during a scan
 can make its results wrong or inconsistent. That is formally undefined
 behavior in Rust terms and the same exposure as `re` there; for a

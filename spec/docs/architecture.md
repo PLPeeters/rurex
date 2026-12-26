@@ -553,10 +553,13 @@ meanwhile, as in `re`. A ctypes array, or a memoryview over one, does not
 qualify, because `ctypes.resize` ignores the export. The same applies to the
 short export `bytes_like_slice` takes for `Match` reads (`buffer_piece`):
 on a free-threaded build a concurrent `ctypes.resize` can move or free a
-ctypes array, or a memoryview over one, during the copy. A C-contiguous
-export is read where it lies; anything else (a strided memoryview, which
-`re` rejects) takes the old `bytes(obj)` copy, which also raises `re`'s
-`TypeError` for non-buffers.
+ctypes array, or a memoryview over one, during the copy. The
+`finditer`/scanner snapshot (`extract_snapshot_hay`) copies through
+`bytes_like` (`memoryview(obj).tobytes()`), whose export `ctypes.resize`
+also ignores: on a free-threaded build the snapshot copy has the same
+exposure. A C-contiguous export is read where it lies; anything else
+(a strided memoryview, which `re` rejects) takes the old `bytes(obj)`
+copy, which also raises `re`'s `TypeError` for non-buffers.
 
 For a haystack whose backing memory owner honors exports, the export
 stops a resize, not a write, so the GIL rule differs from `str` and

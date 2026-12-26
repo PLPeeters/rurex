@@ -8,21 +8,23 @@
   `Py_buffer` export, so it is unsupported during a scan; this includes
   a ctypes array and a memoryview over one.
 - `spec/docs/api.md`: named the ctypes-array and memoryview-over-ctypes
-  haystack as unsupported while rurex holds its export for a scan or a
-  `Match` read, scoped the free-threaded read-inside-allocation guarantee
-  to haystacks whose backing memory owner honors exports, and named the
-  callable-`repl` vector on any build. Added the short-export caveat for
-  `Match` reads on free-threaded builds.
+  haystack as unsupported during a scan, a `Match` read, or (on a
+  free-threaded build) a `finditer`/scanner snapshot copy; scoped the
+  free-threaded read-inside-allocation guarantee to haystacks whose
+  backing memory owner honors exports; named the callable-`repl` vector
+  on any build; and added the short-export caveat for `Match` reads and
+  snapshots on free-threaded builds.
 - `spec/docs/architecture.md`: qualified the write-race wording to the
   backing memory owner; replaced the unqualified "benign" and "stays
   inside the allocation" claims with the ctypes/memoryview exception for
   both GIL and free-threaded builds; named callable `repl` on any build;
   qualified the "export stops a resize" sentence; and noted the same
   short-export exposure in `bytes_like_slice`/`buffer_piece` for `Match`
-  reads.
+  reads and in `bytes_like`/`extract_snapshot_hay` for snapshot copies.
 - `src/regex.rs`: updated the `HayKeep::Buffer`, `Export`,
-  `Export::bytes`, `bytes_like_slice`, and `buffer_piece` comments to
-  state the same rule, including the free-threaded `Match` read case.
+  `Export::bytes`, `bytes_like_slice`, `buffer_piece`, `bytes_like`, and
+  `extract_snapshot_hay` comments to state the same rule, including the
+  free-threaded short-export cases.
 - `tests/test_one_shot_bytes_like.py`: added
   `test_ctypes_resize_ignores_the_export`, a parameterized `@needs_borrow`
   test over a direct ctypes array and a memoryview over one that calls
@@ -36,8 +38,8 @@
   rather than "benign" to match `api.md`'s undefined-behavior wording,
   and made `api.md`'s `BufferError` owner list name memoryviews over them
   while excluding a memoryview over a ctypes array. Removed the duplicated
-  bytearray control from the new parameterized test and corrected the test
-  line reference in this report.
+  bytearray control from the new parameterized test and corrected this
+  report's citations.
 - Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
   (plain and `--features counters`), `cargo test` (126 passed),
   `pytest tests/test_one_shot_bytes_like.py -k 'ctypes or
@@ -49,38 +51,43 @@
 - `spec/docs/api.md:238-243` — a `Match` read holds its own short export;
   on a free-threaded build a concurrent `ctypes.resize` can still move or
   free a ctypes array, or a memoryview over one, during the copy — read
-  against `src/match_.rs:287` (`bytes_like_slice`), `src/regex.rs:858-862`
-  (`bytes_like_slice` doc), and `src/regex.rs:924-931` (`buffer_piece`
+  against `src/match_.rs:287` (`bytes_like_slice`), `src/regex.rs:859-866`
+  (`bytes_like_slice` doc), and `src/regex.rs:928-935` (`buffer_piece`
   SAFETY).
-- `spec/docs/api.md:249-258` — `BufferError` on resize while the export
+- `spec/docs/api.md:249-259` — `BufferError` on resize while the export
   is held is scoped to haystacks whose backing memory owner honors
   exports (`bytearray`, `array.array`, `mmap`, memoryviews over them),
   excluding a memoryview over a ctypes array; an owner that ignores
-  exports is unsupported while rurex holds its export for a scan or a
-  `Match` read — read against `src/regex.rs:1051-1055` (`Export`),
-  `src/regex.rs:1118-1122` (`Export::bytes` SAFETY), and the new test.
-- `spec/docs/api.md:272-277` — the free-threaded guarantee scoped to a
+  exports is unsupported during a scan, a `Match` read, or on a
+  free-threaded build a `finditer`/scanner snapshot copy through
+  `bytes_like` — read against `src/regex.rs:1061-1065` (`Export`),
+  `src/regex.rs:1122-1126` (`Export::bytes` SAFETY),
+  `src/regex.rs:818-820` (`bytes_like`), `src/regex.rs:1190-1193`
+  (`extract_snapshot_hay`), and the new test.
+- `spec/docs/api.md:272-279` — the free-threaded guarantee scoped to a
   haystack whose backing memory owner honors exports; a ctypes array or
   memoryview over one can move or free it from a callable `repl` on any
   build or another thread on a free-threaded build — read against
-  `src/regex.rs:955-957` (`HayKeep::Buffer`), `1051-1055` (`Export`), and
+  `src/regex.rs:965-967` (`HayKeep::Buffer`), `1061-1065` (`Export`), and
   the new test.
-- `spec/docs/architecture.md:550-556` — the export prevents a resize or
+- `spec/docs/architecture.md:550-562` — the export prevents a resize or
   free only when the backing memory owner honors exports; a ctypes array
   or memoryview over one does not qualify; the same short-export rule
-  applies to `Match` reads through `bytes_like_slice`/`buffer_piece` —
-  read against `src/regex.rs:1051-1055`, `src/regex.rs:924-931`, and the
-  new test `tests/test_one_shot_bytes_like.py:276-297` (both haystack
-  kinds).
-- `spec/docs/architecture.md:561-563` — "For a haystack whose backing
+  applies to `Match` reads through `bytes_like_slice`/`buffer_piece` and
+  to free-threaded snapshot copies through `bytes_like`/
+  `extract_snapshot_hay` — read against `src/regex.rs:1061-1065`,
+  `src/regex.rs:928-935`, `src/regex.rs:818-820`,
+  `src/regex.rs:1190-1193`, and the new test
+  `tests/test_one_shot_bytes_like.py:276-297` (both haystack kinds).
+- `spec/docs/architecture.md:564-566` — "For a haystack whose backing
   memory owner honors exports, the export stops a resize, not a write" —
-  read against `src/regex.rs:955-957` and `src/regex.rs:1051-1055`.
-- `spec/docs/architecture.md:577-584` — the write-between-steps race is
+  read against `src/regex.rs:965-967` and `src/regex.rs:1061-1065`.
+- `spec/docs/architecture.md:574-587` — the write-between-steps race is
   formally undefined behavior and benign in practice only when the
   backing memory owner honors exports; the free-threaded guarantee is
   scoped likewise; a ctypes array or memoryview over one can move or free
   the buffer from a callable `repl` on any build or another thread on a
-  free-threaded build — read against `src/regex.rs:1099-1122`
+  free-threaded build — read against `src/regex.rs:1105-1126`
   (`Export::bytes`) and the new test.
 - `spec/docs/conventions.md:13` — wrap at 80; `make docs-check` passes.
 

@@ -815,6 +815,10 @@ fn haystack_export_error(obj: &Bound<'_, PyAny>, err: PyErr) -> PyErr {
 /// Copy a bytes-like object (bytearray, memoryview, array, a `bytes`
 /// subclass, ...) to fresh `bytes` through its buffer export.
 ///
+/// A ctypes array, or a memoryview over one, ignores the export
+/// (`ctypes.resize` can move or free the buffer during the copy on a
+/// free-threaded build) and is unsupported.
+///
 /// `builtins.bytes` cannot do this job: for an instance of a `bytes`
 /// subclass it returns the object's internal storage and ignores an
 /// overridden `__buffer__` (PEP 688), the one input where the export and
@@ -1184,7 +1188,9 @@ pub(crate) fn extract_hay<'py>(
 }
 
 /// The haystack of an iterator (`finditer`, the scanners): a bytes-like
-/// input is copied once, so the iterator outlives the call.
+/// input is copied once, so the iterator outlives the call. The copy goes
+/// through `bytes_like`; a ctypes-backed haystack has the same
+/// free-threaded exposure as `Match` reads.
 pub(crate) fn extract_snapshot_hay<'py>(
     bytes_mode: bool,
     obj: &'py Bound<'py, PyAny>,
