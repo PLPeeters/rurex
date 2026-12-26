@@ -4,12 +4,15 @@
 and `is_match` (and the module-level forms) export the buffer of a
 bytearray, memoryview, array, mmap or other bytes-like object instead of
 copying it, as `re` does. Results equal `re`'s; the export is held until
-the call returns, so another thread cannot resize the object under a scan
-that runs with the GIL released. `finditer` and the scanners keep a
-snapshot (see `test_buffers.py`).
+the call returns, so another thread cannot resize a haystack whose backing
+memory owner honors exports under a scan that runs with the GIL released.
+A ctypes array, or a memoryview over one, ignores exports and is
+unsupported during a scan (`ctypes.resize` can move or free the buffer).
+`finditer` and the scanners keep a snapshot (see `test_buffers.py`).
 """
 
 import array
+import ctypes
 import mmap
 import re as stdre
 import sys
@@ -264,6 +267,34 @@ def test_resizing_inside_a_callable_repl_raises_buffererror_like_re(resize):
         assert len(seen) == 1
         assert bytes(buf) == LONG  # still intact and the export is gone
         buf.append(0)
+
+
+class _StopScan(Exception):
+    pass
+
+
+@needs_borrow
+@pytest.mark.parametrize(
+    "haystack_kind", ["ctypes array", "memoryview of ctypes array"]
+)
+def test_ctypes_resize_ignores_the_export(haystack_kind):
+    # ctypes.resize ignores buffer exports, including a memoryview's export,
+    # so a ctypes array, or a memoryview over one, can be moved or freed
+    # while `sub` holds its export. The sentinel stops the call before the
+    # scan can read the moved block. Whether realloc moves the block is
+    # allocator-dependent, so this asserts only that the resize is accepted.
+    buf = (ctypes.c_ubyte * len(LONG)).from_buffer_copy(LONG)
+    hay = buf if haystack_kind == "ctypes array" else memoryview(buf).cast("B")
+    resized = []
+
+    def resize_ctypes(m):
+        ctypes.resize(buf, len(LONG) + 4096)
+        resized.append(ctypes.addressof(buf))
+        raise _StopScan
+
+    with pytest.raises(_StopScan):
+        rurex.compile(rb"zz").sub(resize_ctypes, hay)
+    assert len(resized) == 1
 
 
 def _every_one_shot(p, buf):

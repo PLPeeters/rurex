@@ -815,6 +815,10 @@ fn haystack_export_error(obj: &Bound<'_, PyAny>, err: PyErr) -> PyErr {
 /// Copy a bytes-like object (bytearray, memoryview, array, a `bytes`
 /// subclass, ...) to fresh `bytes` through its buffer export.
 ///
+/// A ctypes array, or a memoryview over one, ignores the export
+/// (`ctypes.resize` can move or free the buffer during the copy on a
+/// free-threaded build) and is unsupported.
+///
 /// `builtins.bytes` cannot do this job: for an instance of a `bytes`
 /// subclass it returns the object's internal storage and ignores an
 /// overridden `__buffer__` (PEP 688), the one input where the export and
@@ -855,8 +859,11 @@ pub(crate) fn bytes_like<'py>(
 /// The object is a live buffer, so the range is clamped to its length at
 /// the time of the call, as Python slicing does (an empty piece when it
 /// shrank below `start`). Offsets count bytes whatever the item format.
-/// The buffer is held only during the read, so the object can be resized
-/// between reads.
+/// The buffer is held only during the read. A haystack whose backing
+/// memory owner honors exports can be resized between reads; a ctypes
+/// array, or a memoryview over one, ignores exports (`ctypes.resize` can
+/// move or free the buffer during the read on a free-threaded build) and
+/// is unsupported.
 ///
 /// An exporter with a flat byte layout is read through `Py_buffer`
 /// (`buffer_piece`), one export and one `bytes` allocation per call.
@@ -920,9 +927,12 @@ fn buffer_piece<'py>(
     let piece = &data[start.min(end)..end];
     // SAFETY: `piece` is `piece.len()` readable bytes (an empty slice is
     // never dereferenced). The call runs no Python code, so on a GIL build
-    // no thread writes the buffer during the copy; a free-threaded build
-    // can race a writer on the bytes (not their allocation), as
-    // `bytes(bytearray)` does. It returns null on allocation failure.
+    // no thread writes the buffer during the copy. When the backing memory
+    // owner honors exports, a free-threaded build can race a writer on the
+    // bytes (not their allocation), as `bytes(bytearray)` does. A ctypes
+    // array, or a memoryview over one, ignores exports (`ctypes.resize` can
+    // move or free the buffer while the export is held) and is unsupported
+    // on a free-threaded read too. It returns null on allocation failure.
     let ptr = unsafe {
         pyo3::ffi::PyBytes_FromStringAndSize(piece.as_ptr().cast(), piece.len() as isize)
     };
@@ -953,8 +963,8 @@ pub(crate) enum HayKeep<'py> {
         copied: bool,
     },
     /// A C-contiguous bytes-like object, read in place. The export is
-    /// held until this value drops, so an exporter that honors exports
-    /// is not resized or freed while a scan runs.
+    /// held until this value drops, so a haystack whose backing memory
+    /// owner honors exports is not resized or freed while a scan runs.
     ///
     /// `immutable` is true only for a memoryview of a `bytes` object
     /// (`borrow_buffer` decides), which is when a scan may release the GIL.
@@ -1048,9 +1058,11 @@ impl<'py> HayKeep<'py> {
 /// itself (`PyBuffer_FillInfo` aims `shape` at the struct's own `len` only
 /// when the consumer asks for a shape).
 ///
-/// An exporter that honors exports (bytearray, memoryview, array, mmap)
-/// does not resize or free the memory while the export is held;
-/// `ctypes.resize` ignores exports, so this is not universal.
+/// A haystack whose backing memory owner honors exports (bytearray,
+/// array, mmap) does not resize or free the memory while the export is
+/// held; a ctypes array, or a memoryview over one, ignores exports
+/// (`ctypes.resize`), so this is not universal. Such a haystack is
+/// unsupported during a scan.
 #[cfg(not(feature = "abi3"))]
 pub(crate) struct Export(pyo3::ffi::Py_buffer);
 
@@ -1094,18 +1106,24 @@ impl Export {
     /// race in Rust terms (undefined behavior). A scan with the GIL held
     /// is exposed to a callable `repl` writing the buffer between steps
     /// and, on a free-threaded build, to another thread; in practice the
-    /// data race changes what is read, and the blocked resize keeps the
-    /// read inside the allocation. A scan with the GIL released runs only
-    /// over `bytes` data (`HayKeep::detachable`), so on a GIL build no
-    /// thread writes the buffer during a scan.
+    /// data race changes what is read, and when the backing memory owner
+    /// honors exports the blocked resize keeps the read inside the
+    /// allocation. A ctypes array, or a memoryview over one, ignores
+    /// exports (`ctypes.resize`) and can still move or free the buffer;
+    /// such a haystack is unsupported during a scan. A scan with the GIL
+    /// released runs only over `bytes` data (`HayKeep::detachable`), so
+    /// on a GIL build no thread writes the buffer during a scan.
     fn bytes(&self) -> &[u8] {
         let len = self.0.len as usize;
         if len == 0 {
             // An empty export may carry a null or dangling pointer.
             return &[];
         }
-        // SAFETY: a simple export is `len` readable bytes at `buf` until
-        // the release in `Drop`.
+        // SAFETY: for a haystack whose backing memory owner honors exports,
+        // a simple export is `len` readable bytes at `buf` until the release
+        // in `Drop`. A ctypes array, or a memoryview over one, ignores exports
+        // (`ctypes.resize` can move or free the buffer while the export is
+        // held) and is unsupported during a scan.
         unsafe { std::slice::from_raw_parts(self.0.buf.cast::<u8>(), len) }
     }
 }
@@ -1170,7 +1188,9 @@ pub(crate) fn extract_hay<'py>(
 }
 
 /// The haystack of an iterator (`finditer`, the scanners): a bytes-like
-/// input is copied once, so the iterator outlives the call.
+/// input is copied once, so the iterator outlives the call. The copy goes
+/// through `bytes_like`; a ctypes-backed haystack has the same
+/// free-threaded exposure as `Match` reads.
 pub(crate) fn extract_snapshot_hay<'py>(
     bytes_mode: bool,
     obj: &'py Bound<'py, PyAny>,

@@ -547,14 +547,23 @@ not `Ungil`; the scratch still comes from the calling thread's pool.
 A bytes-like haystack (bytearray, memoryview, array, mmap, ...) of a one-shot
 call is borrowed the same way. `extract_hay` exports its `Py_buffer` (`Export`,
 a `PyBUF_SIMPLE` request) and keeps it in `HayKeep::Buffer` until the call
-returns, so an exporter that honors exports (`ctypes.resize` does not) cannot be
+returns, so a haystack whose backing memory owner honors exports cannot be
 resized or freed while a scan runs: CPython raises `BufferError` on a resize
-meanwhile, as in `re`. A C-contiguous export is read where it lies; anything
-else (a strided memoryview, which `re` rejects) takes the old `bytes(obj)` copy,
-which also raises `re`'s `TypeError` for non-buffers.
+meanwhile, as in `re`. A ctypes array, or a memoryview over one, does not
+qualify, because `ctypes.resize` ignores the export. The same applies to the
+short export `bytes_like_slice` takes for `Match` reads (`buffer_piece`):
+on a free-threaded build a concurrent `ctypes.resize` can move or free a
+ctypes array, or a memoryview over one, during the copy. The
+`finditer`/scanner snapshot (`extract_snapshot_hay`) copies through
+`bytes_like` (`memoryview(obj).tobytes()`), whose export `ctypes.resize`
+also ignores: on a free-threaded build the snapshot copy has the same
+exposure. A C-contiguous export is read where it lies; anything else
+(a strided memoryview, which `re` rejects) takes the old `bytes(obj)`
+copy, which also raises `re`'s `TypeError` for non-buffers.
 
-The export stops a resize, not a write, so the GIL rule differs from
-`str` and `bytes`: `HayKeep::detachable` is true for `str`, `bytes`,
+For a haystack whose backing memory owner honors exports, the export
+stops a resize, not a write, so the GIL rule differs from `str` and
+`bytes`: `HayKeep::detachable` is true for `str`, `bytes`,
 copies, and a memoryview whose `.obj` is a `bytes` instance. That is an
 allowlist, not a read-only check: a read-only export can sit over
 writable memory (an `ACCESS_READ` mmap, a read-only NumPy view of a
@@ -563,12 +572,20 @@ returning a read-only view of a bytearray). Every
 `maybe_detach` site and `RegexSet`'s scans take it, and a scan over a
 writable buffer keeps the thread attached. On a GIL build no other Python
 thread can then write the buffer during the scan; a callable `repl` can
-still write it between steps, which is formally a data race and benign.
-On a free-threaded build no attach state excludes writers, and the scan
-can read bytes another thread writes: results can be wrong or
-inconsistent. That is formally undefined behavior; in practice the read
-stays inside the allocation, because the export blocks the resize. `re`
-has the same exposure there. `finditer` and the scanners ask
+still write it between steps, which is formally a data race (undefined
+behavior in Rust terms) but benign in practice when the backing memory
+owner honors exports. On a free-threaded build
+no attach state excludes writers, and the scan can read bytes another
+thread writes: results can be wrong or inconsistent. That is formally
+undefined behavior. When the backing memory owner honors exports, the
+read stays inside the allocation because the export blocks the resize;
+`re` has the same exposure there. A ctypes array, or a memoryview over
+one, can still move or free the buffer while the export is held, because
+`ctypes.resize` ignores exports: from a callable `repl` in `sub`/`subn`
+on any build or from another thread on a free-threaded build. Such a
+haystack is unsupported during a scan, and the read can touch freed
+memory.
+`finditer` and the scanners ask
 `extract_snapshot_hay` instead, which always copies, because the
 iterator outlives the call. The abi3 build copies everywhere:
 `Py_buffer` is stable-ABI only from 3.11 and the wheel targets 3.10.
