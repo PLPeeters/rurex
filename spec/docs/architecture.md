@@ -550,13 +550,17 @@ a `PyBUF_SIMPLE` request) and keeps it in `HayKeep::Buffer` until the call
 returns, so a haystack whose backing memory owner honors exports cannot be
 resized or freed while a scan runs: CPython raises `BufferError` on a resize
 meanwhile, as in `re`. A ctypes array, or a memoryview over one, does not
-qualify, because `ctypes.resize` ignores the export. A C-contiguous export
-is read where it lies; anything else (a strided memoryview, which `re`
-rejects) takes the old `bytes(obj)` copy, which also raises `re`'s `TypeError`
-for non-buffers.
+qualify, because `ctypes.resize` ignores the export. The same applies to the
+short export `bytes_like_slice` takes for `Match` reads (`buffer_piece`):
+on a free-threaded build a concurrent `ctypes.resize` can move or free a
+ctypes array, or a memoryview over one, during the copy. A C-contiguous
+export is read where it lies; anything else (a strided memoryview, which
+`re` rejects) takes the old `bytes(obj)` copy, which also raises `re`'s
+`TypeError` for non-buffers.
 
-The export stops a resize, not a write, so the GIL rule differs from
-`str` and `bytes`: `HayKeep::detachable` is true for `str`, `bytes`,
+For a haystack whose backing memory owner honors exports, the export
+stops a resize, not a write, so the GIL rule differs from `str` and
+`bytes`: `HayKeep::detachable` is true for `str`, `bytes`,
 copies, and a memoryview whose `.obj` is a `bytes` instance. That is an
 allowlist, not a read-only check: a read-only export can sit over
 writable memory (an `ACCESS_READ` mmap, a read-only NumPy view of a

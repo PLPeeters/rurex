@@ -237,7 +237,10 @@ and for `Match` reads of the haystack. A bytes-subclass template passed
 to `expand` still uses the object's internal storage, as `re` does.
 `Match` reads (`group`, `groups`, `groupdict`, `m[...]`, `expand`) copy
 only the slice they return and see the object's current contents,
-clamped to its current length, as `re` does. One-shot methods
+clamped to its current length, as `re` does. A read holds its own short
+export while copying; on a free-threaded build a concurrent
+`ctypes.resize` can still move or free a ctypes array, or a memoryview
+over one, during that copy. One-shot methods
 (`search`, `match`, `fullmatch`, `findall`, `split`, `sub`, `subn`,
 `count`, `is_match`, the module-level forms and `RegexSet`'s methods)
 read such an input in place and do not copy it, so
@@ -249,9 +252,10 @@ the buffer is exported for the call: while it runs, resizing the object
 `array.array`, `mmap`, and memoryviews over them; `ctypes.resize` does not,
 including through a memoryview over a ctypes array). Writes to the contents
 are not blocked. A haystack whose backing memory owner ignores exports
-is unsupported during a scan: a ctypes array, or a memoryview over one,
-can still be resized while the export is held, so the bytes rurex reads
-can be moved or freed while the call runs. An exception raised by a
+is unsupported while rurex holds its export for a scan or a `Match`
+read: a ctypes array, or a memoryview over one, can still be resized
+while the export is held, so the bytes rurex reads can be moved or freed
+while the call runs. An exception raised by a
 haystack's `__buffer__` is reported as the same `TypeError` `re` raises,
 and the exporter is asked once; a template `repl`'s exception keeps its own
 type and message, as in `re`. A callable's returned exporter still takes

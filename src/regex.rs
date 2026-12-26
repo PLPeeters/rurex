@@ -855,8 +855,11 @@ pub(crate) fn bytes_like<'py>(
 /// The object is a live buffer, so the range is clamped to its length at
 /// the time of the call, as Python slicing does (an empty piece when it
 /// shrank below `start`). Offsets count bytes whatever the item format.
-/// The buffer is held only during the read, so the object can be resized
-/// between reads.
+/// The buffer is held only during the read. A haystack whose backing
+/// memory owner honors exports can be resized between reads; a ctypes
+/// array, or a memoryview over one, ignores exports (`ctypes.resize` can
+/// move or free the buffer during the read on a free-threaded build) and
+/// is unsupported.
 ///
 /// An exporter with a flat byte layout is read through `Py_buffer`
 /// (`buffer_piece`), one export and one `bytes` allocation per call.
@@ -920,9 +923,12 @@ fn buffer_piece<'py>(
     let piece = &data[start.min(end)..end];
     // SAFETY: `piece` is `piece.len()` readable bytes (an empty slice is
     // never dereferenced). The call runs no Python code, so on a GIL build
-    // no thread writes the buffer during the copy; a free-threaded build
-    // can race a writer on the bytes (not their allocation), as
-    // `bytes(bytearray)` does. It returns null on allocation failure.
+    // no thread writes the buffer during the copy. When the backing memory
+    // owner honors exports, a free-threaded build can race a writer on the
+    // bytes (not their allocation), as `bytes(bytearray)` does. A ctypes
+    // array, or a memoryview over one, ignores exports (`ctypes.resize` can
+    // move or free the buffer while the export is held) and is unsupported
+    // on a free-threaded read too. It returns null on allocation failure.
     let ptr = unsafe {
         pyo3::ffi::PyBytes_FromStringAndSize(piece.as_ptr().cast(), piece.len() as isize)
     };
