@@ -1,9 +1,9 @@
 # Documentation Sync
 
-`spec/docs/` carries the current truth, and `spec/report/` holds
-historical snapshots of completed tasks and PRs. A change is not done
-until every claim it touches is either verified or corrected: the code
-and the documents move in the same commit, never in a follow-up.
+`spec/docs/` carries the current truth, and `spec/report/` holds the
+session report of each completed task or PR. A change is not done until
+every claim it touches is either verified or corrected: the code and the
+documents move in the same commit, never in a follow-up.
 
 `work.md` requires the sync at the finish point; this file is the
 procedure. The rules the procedure applies (how a claim must be written)
@@ -33,7 +33,7 @@ live in `spec/docs/conventions.md`, "Claims"; the mechanical half is
 5. **Record the evidence in this task's new report** under
    `### Docs checked` (see `report_tracking.md`), one line per document:
    what was checked and how. A PR may revise its own new report until
-   merge; do not edit reports from already merged tasks.
+   merge; later work is not required to update earlier reports.
 
 ## What counts as verified
 
@@ -53,8 +53,7 @@ until it can be, or say what would test it.
 `make docs-check` (inside `make check`) and `make docs-report` run
 `tools/check_docs.py`, which checks what prose cannot be trusted to carry:
 the 80-column wrap, relative links, and the artifact count in `dev.md`
-against the release workflow. `docs-report` adds the checks that need
+against the release workflow. `docs-report` adds the check that needs
 `BASE` (`origin/main` by default): a change touching `spec/docs/` must
-add a new report with a `### Docs checked` section, and a change must not
-edit or delete a report already present at `BASE`. It cannot check
+add a new report with a `### Docs checked` section. It cannot check
 whether the words are true; that is the review.

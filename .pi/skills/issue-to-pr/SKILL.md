@@ -81,11 +81,11 @@ loop runs at the quality of the model the session uses.
 - Follow-up rounds: read the review, fix every in-scope finding, refute with
   evidence what is wrong (a CPython `re` comparison, a test run), turn each
   out-of-scope finding into a new issue, keep this PR's report current so
-  it describes the whole final PR (never edit a report from an earlier
-  merged PR or add a separate report for a review round), re-run the
-  checks, post one summary comment (what changed, what was refuted and
-  why, what became an issue, the new head SHA), then push. The author never
-  writes a review.
+  it describes the whole final PR (do not add a separate report for a
+  review round, and there is no need to update reports from earlier
+  merged PRs), re-run the checks, post one summary comment (what changed,
+  what was refuted and why, what became an issue, the new head SHA), then
+  push. The author never writes a review.
 - When a decision is needed, return `BLOCKED: <question>` and stop.
 
 ## Plan reviewer

@@ -14,8 +14,8 @@ After task is done do these action (in this very order):
   claim in the same change
 - create one new report file for this task or PR (see `report_tracking.md`),
   including its `### Docs checked` section; while the PR is open this
-  report may be revised with the PR to describe its final result, but do
-  not edit reports from already merged tasks; then run `make docs-report`,
+  report may be revised with the PR to describe its final result; later
+  work is not required to update earlier reports; then run `make docs-report`,
   which checks that section against `BASE` (`make check` deliberately
   runs only the checks that do not need the report)
 - make a new github commit, in commit message describe what you have done

@@ -11,11 +11,9 @@ work does not produce a report.
 
 Each PR or task adds one new report. While the PR is open, that report may
 be revised with the PR so its final version describes the whole result of
-the PR. Once the PR is merged (or the task is committed to `main`), the
-report is an immutable historical snapshot: later PRs and tasks must not
-edit it, including its markers. Later fixes, status changes, and
-follow-up work belong in new reports or GitHub issues, not in a merged
-report.
+the PR. Reports record the work of a single session; they are not a live
+tracker of the project's future state. Later work is not required to
+update or reconcile an earlier report, though it may.
 
 Filename: `report-<epoch>-<slug>.md`, where `<slug>` is a short
 hyphenated identifier of the task.
@@ -36,8 +34,7 @@ The report opens with what was done, then the suggestions:
 - `### Future-task notes` — reminders for work that later tasks must do.
 - `### Tooling/process` — environment, toolchain, or workflow learnings.
 
-Item markers describe the work in the final report before merge: `[open]`
-not yet addressed, `[acted]` already handled in the PR (with a one-line
-note in the report), and `[needs-decision]` requires an owner decision.
-They are historical labels and are never changed after the report is
-merged.
+Item markers describe the work as of the report: `[open]` not yet
+addressed, `[acted]` already handled in the PR (with a one-line note in
+the report), and `[needs-decision]` requires an owner decision. They are
+historical labels; later work is not required to update them.
