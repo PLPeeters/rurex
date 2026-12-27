@@ -13,12 +13,12 @@ Checks, all on by default:
   blocks (a run of lines indented four or more columns that starts after a
   blank line), table rows, ATX headings, a link or image target, and a
   line with no space in its first 80 columns.
-  `spec/report/` is out of scope: reports quote archived task text.
+  `spec/report/` is out of scope: reports quote historical task text.
 - **links**: relative markdown links resolve.
 - **counts**: the artifact count in `spec/docs/dev.md` matches the release
   workflow's matrix rows plus its sdist jobs.
 - **report**, only with `--base`: a change that touches `spec/docs/` adds a
-  report whose `Docs checked` section records what was verified.
+  new report whose `Docs checked` section records what was verified.
 
 Fences follow CommonMark: an opener is indented at most three spaces and
 carries three or more backticks or tildes (a backtick fence's info string

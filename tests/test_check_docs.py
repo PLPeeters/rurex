@@ -238,6 +238,14 @@ def test_report_findings_wants_a_new_report_not_an_edited_one(tmp_path):
     ]
 
 
+def test_report_findings_ignores_an_edited_old_report_alone(tmp_path):
+    report = tmp_path / "spec/report/2026/12/08/old.md"
+    report.parent.mkdir(parents=True)
+    report.write_text("## Report on task: old\n\n### Docs checked\n\n- x\n")
+    changed = ["spec/report/2026/12/08/old.md"]
+    assert check_docs.report_findings(changed, tmp_path, set()) == []
+
+
 @pytest.mark.parametrize("fence", ["```", "~~~"])
 def test_report_findings_ignores_a_heading_inside_a_fence(tmp_path, fence):
     report = tmp_path / "spec/report/2026/12/09/report-1-x.md"

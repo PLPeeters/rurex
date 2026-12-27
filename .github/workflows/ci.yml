@@ -39,8 +39,8 @@ jobs:
 
   docs:
     # The documentation checks (spec/docs/conventions.md, spec/skills/doc_sync.md):
-    # wrap, links, counts, and the report's
-    # `Docs checked` section against the base branch. Standard-library Python
+    # wrap, links, counts, and the report's `Docs checked` section against the
+    # base branch or the previous commit on a push. Standard-library Python
     # only, so there is nothing to install and a failure is named instead of
     # hiding inside another job's log.
     runs-on: ubuntu-latest
@@ -48,11 +48,19 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - name: Fetch the base branch for the report check
+      - name: Run the documentation checks
         run: |
-          base="${{ github.base_ref || 'main' }}"
-          git fetch --no-tags origin "$base:refs/remotes/origin/$base"
-      - run: python3 tools/check_docs.py --base "origin/${{ github.base_ref || 'main' }}"
+          if [ -n "${{ github.base_ref }}" ]; then
+            git fetch --no-tags origin \
+              "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+            base="origin/${{ github.base_ref }}"
+          else
+            base="${{ github.event.before }}"
+            if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1; then
+              base="HEAD^"
+            fi
+          fi
+          python3 tools/check_docs.py --base "$base"
 
   python:
     runs-on: ubuntu-latest
