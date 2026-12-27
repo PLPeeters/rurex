@@ -1,8 +1,8 @@
 # Documentation Sync
 
 `spec/docs/` carries the current truth, and `spec/report/` holds the
-session report of each completed task or PR. A change is not done until
-every claim it touches is either verified or corrected: the code and the
+session reports for completed tasks. A change is not done until every
+claim it touches is either verified or corrected: the code and the
 documents move in the same commit, never in a follow-up.
 
 `work.md` requires the sync at the finish point; this file is the
@@ -32,7 +32,7 @@ live in `spec/docs/conventions.md`, "Claims"; the mechanical half is
      path changed.
 5. **Record the evidence in this task's new report** under
    `### Docs checked` (see `report_tracking.md`), one line per document:
-   what was checked and how. A PR may revise its own new report until
+   what was checked and how. A PR may revise reports it added until
    merge; later work is not required to update earlier reports.
 
 ## What counts as verified

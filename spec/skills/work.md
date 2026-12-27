@@ -12,12 +12,14 @@ After task is done do these action (in this very order):
 - perform final checks (see below)
 - verify the documentation sync (see `doc_sync.md`) and correct every stale
   claim in the same change
-- create one new report file for this task or PR (see `report_tracking.md`),
-  including its `### Docs checked` section; while the PR is open this
-  report may be revised with the PR to describe its final result; later
-  work is not required to update earlier reports; then run `make docs-report`,
-  which checks that section against `BASE` (`make check` deliberately
-  runs only the checks that do not need the report)
+- create one new report file for this task or session (see
+  `report_tracking.md`), including its `### Docs checked` section; a PR
+  may contain several reports when it spans multiple sessions or tasks.
+  While the PR is open a report may be revised with the PR to describe
+  its final result; later work is not required to update earlier reports;
+  then run `make docs-report`, which checks that section against `BASE`
+  (`make check` deliberately runs only the checks that do not need the
+  report)
 - make a new github commit, in commit message describe what you have done
 
 Do not do github commit and do not create report file if you have not worked

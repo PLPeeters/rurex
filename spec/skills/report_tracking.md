@@ -9,11 +9,12 @@ A report is written when a task's work is complete and ready to commit.
 It documents the work and the suggestions directly. Blocked or unfinished
 work does not produce a report.
 
-Each PR or task adds one new report. While the PR is open, that report may
-be revised with the PR so its final version describes the whole result of
-the PR. Reports record the work of a single session; they are not a live
-tracker of the project's future state. Later work is not required to
-update or reconcile an earlier report, though it may.
+Each task or session adds one new report; a PR may contain several
+reports when it spans multiple sessions or tasks. While the PR is open,
+a report may be revised with the PR so its final version describes the
+whole result of the PR. Reports record the work of a single session;
+they are not a live tracker of the project's future state. Later work is
+not required to update or reconcile an earlier report, though it may.
 
 Filename: `report-<epoch>-<slug>.md`, where `<slug>` is a short
 hyphenated identifier of the task.
