@@ -44,11 +44,6 @@ def classify(c, ru, ref):
                 return f"by-design: re-only syntax ({m.strip(chr(92))})"
         if r"\0" in p:
             return "by-design: re-only syntax (octal escape)"
-        if r"\b{" in p or r"\B{" in p:
-            return (
-                "by-design: unknown \\b{...} extension errors in the "
-                "engine; re reads \\b + literal"
-            )
         return None
     if ref["error"] and not ru["error"]:
         for m in SUPERSET_MARKERS:

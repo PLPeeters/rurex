@@ -727,12 +727,12 @@ pub(crate) enum Hay<'a> {
 /// still refuses in the text as written (a class that the rewrite leaves
 /// alone). If both accept it, the engine hit a limit.
 ///
-/// The parse reads the text with the verbose class members spelled out
-/// (`flags::spell_verbose_members`), as the engine does, so that a class
-/// whose members the engine would skip does not take the blame for an
-/// error elsewhere. An error's offset is mapped back into `text`, the
-/// message is built from `text`, and the offset is then mapped through
-/// `shifts`: the two rewrites are undone in the reverse of their order.
+/// The parse reads the text that `flags::spell_as_re` spells, as the
+/// engine does, so that a verbose class member or a literal `{` does not
+/// take the blame for an error elsewhere. An error's offset is mapped back
+/// into `text`, the message is built from `text`, and the offset is then
+/// mapped through `shifts`: the two rewrites are undone in the reverse of
+/// their order.
 pub(crate) fn validate_pattern(
     py: Python<'_>,
     pattern: &Bound<'_, PyAny>,
@@ -742,7 +742,7 @@ pub(crate) fn validate_pattern(
     bytes_mode: bool,
 ) -> PyResult<()> {
     let checks: &[bool] = if bytes_mode { &[false] } else { &[false, true] };
-    let spelled = flags::spell_verbose_members(text, cfg, bytes_mode);
+    let spelled = flags::spell_as_re(text, cfg, bytes_mode);
     let parsed = spelled.as_ref().map_or(text, |(s, _)| s.as_str());
     // An offset in `parsed` as one in `text`.
     let unspelled = |at: usize| {
@@ -1473,11 +1473,11 @@ impl Regex {
         // The error-path validator parses the adjusted source (`src`) and
         // maps its offsets back to the pattern as written (`shifts`). The
         // engine gets the rewrite of that source (`flags::engine_text`: the
-        // verbose class members of a `str` or a `bytes` pattern, and the
-        // rest for a `str` pattern). The validator keeps the text before it
-        // (it spells the members itself and maps them back), and every
-        // later reader of the pattern (prefilter, retry engine) sees the
-        // engine's text.
+        // verbose class members and the braces of a `str` or a `bytes`
+        // pattern, and the rest for a `str` pattern). The validator keeps
+        // the text before it (it runs `spell_as_re` itself and maps its
+        // offsets back), and every later reader of the pattern (prefilter,
+        // retry engine) sees the engine's text.
         let text = src.text();
         let rewritten = flags::engine_text(text, &cfg, bytes_mode);
         let engine_text: &str = rewritten.as_deref().unwrap_or(text);

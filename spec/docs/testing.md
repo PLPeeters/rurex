@@ -54,6 +54,19 @@ feature, which the work-counting tests need (see "Work-counting tests").
   are the answers from before verbose members were spelled. Like the other
   oracle tests it needs the genuine stdlib `re`.
 
+- `tests/test_literal_braces.py` compares braces with `re`: the reported
+  forms under both `VERBOSE` settings, `str` and `bytes`, braces in
+  classes, escapes and comments, `compile_set`, `Scanner`, errors
+  elsewhere in the pattern, every pattern of up to five characters of a
+  fixed alphabet that holds a `{`, and every brace body built from a list
+  of minimums, separators and maximums. The two generated tests count what
+  they accepted and rejected and fail below a floor. They skip the matches
+  of a possessive pattern, which rurex reads as nested repetition. They
+  compare errors with `re` on 3.13 and later; below that, only that both
+  reject (`check_like_re`). The errors elsewhere in the pattern are
+  recorded ones. The same file pins the engine escapes that keep their
+  braces. Like the other oracle tests it needs the genuine stdlib `re`.
+
 When a new test expects a pattern error that `re` reports too, compare
 rurex with an error recorded from Python 3.13 on every interpreter. Compare
 the record with the running interpreter's `re` on 3.13 and later only: older

@@ -23,10 +23,11 @@
 
 ### Future-task notes
 
-- `[open]` `a{2, 1}` (and `a{2 ,1}`, `a{ 2,1}`): `re` treats a spaced
+- `[acted]` `a{2, 1}` (and `a{2 ,1}`, `a{ 2,1}`): `re` treats a spaced
   brace as literal text and compiles, while the engine reads a counted
   repeat and rejects it. Same class as issue 39 (a stray `{` re treats
-  as a literal).
+  as a literal). Acted: `flags::spell_as_re` escapes the `{`, so all
+  three match their own text (report-1798192964-literal-braces).
 - `[open]` `a{2,1}{3}`: `re` reports min/max first, rurex `multiple
   repeat`, because the stacked-quantifier scan runs before the engine
   (documented in ADR-0040).
