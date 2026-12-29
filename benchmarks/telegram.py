@@ -150,27 +150,37 @@ def source_key(source):
 
 
 def read_posts(cache, key, limit):
-    """The posts in `cache`, or None when it is absent, of another format or
-    source, not whole, or has post lengths that do not add up to its size."""
+    """The posts in `cache`, or None when it is absent, unreadable, of another
+    format or source, not whole, or has post lengths that do not add up to
+    its size."""
     try:
         f = open(cache, "rb")
-    except FileNotFoundError:
+    except OSError:
         return None
-    with f:
-        header = f.read(POSTS_HEADER.size)
-        if len(header) < POSTS_HEADER.size:
-            return None
-        magic, made_from, count, size = POSTS_HEADER.unpack(header)
-        whole = POSTS_HEADER.size + 4 * count + size
-        if ((magic, made_from) != (POSTS_MAGIC, key)
-                or os.fstat(f.fileno()).st_size != whole):
-            return None
-        lengths = array.array("I")
-        lengths.fromfile(f, count)
-        if sum(lengths) != size:
-            return None
-        # One at a time: the posts are never held a second time.
-        return [f.read(n) for n in lengths[:limit]]
+    try:
+        with f:
+            header = f.read(POSTS_HEADER.size)
+            if len(header) < POSTS_HEADER.size:
+                return None
+            magic, made_from, count, size = POSTS_HEADER.unpack(header)
+            whole = POSTS_HEADER.size + 4 * count + size
+            if ((magic, made_from) != (POSTS_MAGIC, key)
+                    or os.fstat(f.fileno()).st_size != whole):
+                return None
+            lengths = array.array("I")
+            lengths.fromfile(f, count)
+            if sum(lengths) != size:
+                return None
+            # One at a time: the posts are never held a second time.
+            posts = []
+            for n in lengths[:limit]:
+                post = f.read(n)
+                if len(post) != n:
+                    return None
+                posts.append(post)
+            return posts
+    except (EOFError, OSError):
+        return None
 
 
 def write_posts(cache, key, posts):

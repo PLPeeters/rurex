@@ -276,10 +276,10 @@ telegram, `tg-posts-*.bin` (`telegram.py:load_posts`), holds the posts as
 UTF-8, one file per source path, so an `RUREX_TG_DATA` override has its own;
 `RUREX_TG_CACHE` puts it in another directory. It is built again when the
 source's size or modification time, the pinned corpus checksum or the cache
-format changes, or when the file is not whole or its post lengths do not add
-up to its size (`telegram.py:read_posts`); a source that changes but keeps its
-size and modification time is not noticed. A published `telegram.py` run does
-not read it.
+format changes, or when the file is unreadable, not whole or its post lengths
+do not add up to its size (`telegram.py:read_posts`); a source that changes
+but keeps its size and modification time is not noticed. A published
+`telegram.py` run does not read it.
 
 The runner reports the median paired ratio and a bootstrap 95% confidence
 interval. It takes at least `--samples` pairs (8, or 5 under

@@ -82,6 +82,10 @@
   ANSI/timestamp prefixes are filtered while worker stderr survives. The
   Linux `perf` path and `--jobs` were validated on `regexus`, and tests cover
   the new error paths.
+- Fifth pull request comment. Telegram cache reads treat an open/read
+  `OSError`, an `EOFError` in the length table and a short post read as an
+  unusable cache, so `load_posts` rebuilds it; tests cover each failure path
+  and `dev.md` names unreadable caches too.
 
 ### Old and new driver
 
@@ -346,8 +350,9 @@ within 0.201% and 0.170%. Stderr had only the core-lock line, without
 - `spec/docs/dev.md:260` — calibration, burst defaults and corpus bursts —
   read `ab.py:measure_cell`, `ab.py:main`, `worker.py:Bursts.calibrate` and
   the three `workload` functions; calibration and default tests.
-- `spec/docs/dev.md:274` — the telegram cache and when it is built again —
-  read `telegram.py:load_posts` and `telegram.py:source_key`; cache tests.
+- `spec/docs/dev.md:274` — the telegram cache and when it is built again,
+  including unreadable and short caches — read `telegram.py:load_posts`,
+  `telegram.py:read_posts` and `telegram.py:source_key`; cache tests.
 - `spec/docs/dev.md:287` — stopping rule, minimum pairs, `--aa` and the
   `NOT CONVERGED` line — read `ab.py:stop_reason`, `ab.py:row_line` and
   `ab.py:main`; stopping and default tests.

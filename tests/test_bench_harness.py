@@ -1693,6 +1693,50 @@ def only_cache(corpus):
     return cache
 
 
+class CacheFile:
+    """A cache file proxy that can fail or truncate its reads."""
+
+    def __init__(self, inner, fail=None, post_start=None):
+        self.inner = inner
+        self.fail = fail
+        self.post_start = post_start
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.inner.close()
+
+    def fileno(self):
+        return self.inner.fileno()
+
+    def read(self, n=-1):
+        if self.fail == "header":
+            raise OSError("cannot read the cache header")
+        if (self.post_start is not None
+                and self.inner.tell() >= self.post_start):
+            if self.fail == "post":
+                raise OSError("cannot read a post")
+            if self.fail == "short":
+                data = self.inner.read(n)
+                return data[:-1] if data else data
+        return self.inner.read(n)
+
+
+def through_cache_file(monkeypatch, telegram, cache, make, active=None):
+    """Route opens of the cache for reading through `make(file)`."""
+    real_open = open
+    active = active or (lambda: True)
+
+    def wrapped(path, mode="r", *args, **kwargs):
+        f = real_open(path, mode, *args, **kwargs)
+        if active() and pathlib.Path(path) == cache and "r" in mode:
+            return make(f)
+        return f
+
+    monkeypatch.setattr(telegram, "open", wrapped, raising=False)
+
+
 def longer_source(corpus, monkeypatch):
     write_source(corpus, [*POSTS, "one more"])
     return [*POSTS, "one more"]
@@ -1756,6 +1800,129 @@ def test_a_cache_that_is_stale_or_not_whole_is_built_again(
     # And what was built is current.
     monkeypatch.setattr(telegram, "load_texts", None)
     assert telegram.load_posts() == encoded(posts)
+
+
+def test_a_cache_that_cannot_be_opened_is_ignored(monkeypatch, corpus):
+    import telegram
+
+    telegram.load_posts()
+    cache = only_cache(corpus)
+    key = telegram.source_key(corpus)
+
+    def fail(*args, **kwargs):
+        raise PermissionError("cache is not readable")
+
+    monkeypatch.setattr(telegram, "open", fail, raising=False)
+    assert telegram.read_posts(cache, key, None) is None
+
+
+def test_a_cache_with_a_header_read_error_is_ignored(monkeypatch, corpus):
+    import telegram
+
+    telegram.load_posts()
+    cache = only_cache(corpus)
+    key = telegram.source_key(corpus)
+    through_cache_file(
+        monkeypatch, telegram, cache,
+        lambda f: CacheFile(f, fail="header"))
+    assert telegram.read_posts(cache, key, None) is None
+
+
+def test_a_cache_with_a_fstat_error_is_ignored(monkeypatch, corpus):
+    import telegram
+
+    telegram.load_posts()
+    cache = only_cache(corpus)
+    key = telegram.source_key(corpus)
+
+    def fail(fd):
+        raise OSError("fstat failed")
+
+    monkeypatch.setattr(telegram.os, "fstat", fail)
+    assert telegram.read_posts(cache, key, None) is None
+
+
+def test_a_cache_with_a_truncated_length_table_is_ignored(
+        monkeypatch, corpus):
+    import telegram
+
+    telegram.load_posts()
+    cache = only_cache(corpus)
+    key = telegram.source_key(corpus)
+
+    class TruncatedArray(telegram.array.array):
+        def fromfile(self, f, n):
+            raise EOFError("cache ended in the length table")
+
+    monkeypatch.setattr(telegram.array, "array", TruncatedArray)
+    assert telegram.read_posts(cache, key, None) is None
+
+
+@pytest.mark.parametrize("fail", ["post", "short"])
+def test_a_cache_with_a_bad_post_read_is_ignored(
+        monkeypatch, corpus, fail):
+    import telegram
+
+    telegram.load_posts()
+    cache = only_cache(corpus)
+    key = telegram.source_key(corpus)
+    post_start = telegram.POSTS_HEADER.size + 4 * len(POSTS)
+    through_cache_file(
+        monkeypatch, telegram, cache,
+        lambda f: CacheFile(f, fail=fail, post_start=post_start))
+    assert telegram.read_posts(cache, key, 1) is None
+
+
+@pytest.mark.parametrize("failure", ["oserror", "eof", "short"])
+def test_a_cache_with_a_read_error_is_built_again(
+        monkeypatch, corpus, failure):
+    import telegram
+
+    telegram.load_posts()
+    cache = only_cache(corpus)
+    real_load = telegram.load_texts
+    parsed = []
+
+    def counting_load(*args, **kwargs):
+        parsed.append(1)
+        return real_load(*args, **kwargs)
+
+    monkeypatch.setattr(telegram, "load_texts", counting_load)
+    broken = [True]
+    if failure == "oserror":
+        real_fstat = telegram.os.fstat
+
+        def fstat(fd):
+            if broken[0]:
+                raise OSError("cache read failed")
+            return real_fstat(fd)
+
+        monkeypatch.setattr(telegram.os, "fstat", fstat)
+    elif failure == "eof":
+        real_array = telegram.array.array
+
+        class MaybeTruncated(real_array):
+            def fromfile(self, f, n):
+                if broken[0]:
+                    raise EOFError("cache ended in the length table")
+                return super().fromfile(f, n)
+
+        monkeypatch.setattr(telegram.array, "array", MaybeTruncated)
+    else:
+        post_start = telegram.POSTS_HEADER.size + 4 * len(POSTS)
+        through_cache_file(
+            monkeypatch, telegram, cache,
+            lambda f: CacheFile(f, fail="short", post_start=post_start),
+            active=lambda: broken[0])
+    assert telegram.load_posts() == encoded(POSTS)
+    assert parsed == [1]
+    broken[0] = False
+
+    def fail(*args, **kwargs):
+        raise AssertionError("cache was not rebuilt")
+
+    monkeypatch.setattr(telegram, "load_texts", fail)
+    assert telegram.load_posts() == encoded(POSTS)
 
 
 def test_two_sources_do_not_share_a_cache(monkeypatch, corpus):
