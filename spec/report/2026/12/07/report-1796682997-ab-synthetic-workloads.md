@@ -54,11 +54,12 @@ Evidence (review only, nothing published):
   token there is shorter than the word it replaces, so the old unit count
   fell short). Republish `docs/benchmarks.md` on the benchmark host so the
   rows the page calls equal are in fact equal.
-- [open] The corpus points still report no checksum: `telegram.py`
+- [acted] The corpus points still report no checksum: `telegram.py`
   reports `mentions` and `frontend_html.py` `matches`, counts that are
   blind to content. A digest over the collected results would close the
   same hole for those two benches; the driver already compares whenever
-  both sides report one.
+  both sides report one. Resolved by `telegram.py:results_check` and
+  `frontend_html.py:result_hash`, once per row.
 - [open] `var/pr1/bench_sub.py` (the scratch version this module
   replaces) states that a lone-surrogate document has UCS-4 storage; it
   has 2-byte storage. Worth deleting so the wrong claim cannot be cited

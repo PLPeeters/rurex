@@ -23,6 +23,7 @@ window, identically for both engines. The whole matrix holds
 """
 
 import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -38,6 +39,7 @@ import time
 
 import corelock
 import measurement
+import worker
 
 HERE = pathlib.Path(__file__).parent
 RESULTS = HERE / "frontend_html_results.json"
@@ -276,6 +278,35 @@ def corpus_stats():
         "full": limit is None,
         "limit_bytes": limit,
     }
+
+
+def workload(form):
+    """The `worker.Workload` of one input form: one pass over the corpus,
+    split between the threads."""
+    resolve_corpus()
+    raw = load_docs("bytes", limit_bytes())
+    rx = make_rx("rurex", form)
+
+    def prepare(index, nthreads, iterations):
+        size = (len(raw) + nthreads - 1) // nthreads
+        part = raw[index * size:(index + 1) * size]
+        if form == "str":
+            # New objects for every burst: a str that was scanned before
+            # keeps its UTF-8 form, and the pass would no longer be cold.
+            part = [b.decode("utf-8") for b in part]
+        return part
+
+    def run(part, iterations):
+        # The loop of `single_point`, so that the timed work is the same.
+        c = 0
+        for doc in part:
+            c += len(rx.findall(doc))
+
+    def check(parts):
+        docs = itertools.chain.from_iterable(parts)
+        return {"kind": "results", "sha256": result_hash(rx, docs)}
+
+    return worker.Workload(prepare=prepare, run=run, calls=None, check=check)
 
 
 def single_point(nthreads, engine, form):

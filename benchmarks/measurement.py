@@ -14,6 +14,7 @@ The warm-up buffer is never the measured corpus, so the measured pass is
 still a cold pass over the real data.
 """
 
+import ctypes
 import hashlib
 import os
 import pathlib
@@ -30,6 +31,8 @@ from datetime import datetime, timezone
 WARMUP_ENV = "RUREX_WARMUP"
 DEFAULT_WARMUP_S = 1.0
 WARMUP_BUFFER_BYTES = 4 << 20
+# The calling thread's run time, wait for a core and time slices on Linux.
+SCHEDSTAT = "/proc/thread-self/schedstat"
 
 
 def _lscpu_topology():
@@ -112,8 +115,8 @@ def require_plain_build():
     """Exit when the installed rurex is the counting test build.
 
     The counters add work to every call, so no benchmark may time that
-    build. Every measured point picks its CPUs through
-    `pick_physical_cpus`, which calls this; `ab.py` runs those points.
+    build. Every measured point and every `ab.py` worker picks its CPUs
+    through `pick_physical_cpus`, which calls this.
     """
     if hasattr(rurex, "_counters"):
         sys.exit(
@@ -123,14 +126,9 @@ def require_plain_build():
         )
 
 
-def pick_physical_cpus(nthreads):
-    """Choose nthreads CPUs, preferring one distinct physical core each.
-
-    Returns (cpus, distinct) where cpus has exactly nthreads entries. When
-    the machine has fewer physical cores than workers, the remaining
-    workers reuse cores and `distinct` is False.
-    """
-    require_plain_build()
+def one_cpu_per_core():
+    """The lowest CPU this process may use of each physical core, or all its
+    CPUs where the host does not report the topology."""
     available = _available_cpus()
     cores = _lscpu_topology() or _sysfs_topology()
     chosen = []
@@ -143,9 +141,44 @@ def pick_physical_cpus(nthreads):
         chosen = sorted(available)
     if not chosen:
         chosen = [0]
+    return chosen
+
+
+def pick_physical_cpus(nthreads):
+    """Choose nthreads CPUs, preferring one distinct physical core each.
+
+    Returns (cpus, distinct) where cpus has exactly nthreads entries. When
+    the machine has fewer physical cores than workers, the remaining
+    workers reuse cores and `distinct` is False.
+    """
+    require_plain_build()
+    chosen = one_cpu_per_core()
     distinct = len(chosen) >= nthreads
     used = [chosen[i % len(chosen)] for i in range(nthreads)]
     return used, distinct
+
+
+def performance_cores():
+    """The physical performance cores of this Mac, or all its physical cores
+    where they are of one kind."""
+    for name in ("hw.perflevel0.physicalcpu", "hw.physicalcpu"):
+        result = subprocess.run(
+            ["sysctl", "-n", name], capture_output=True, text=True)
+        if result.returncode == 0:
+            break
+    return int(result.stdout)
+
+
+def usable_physical_cores():
+    """The physical cores the threads of a timed run can have to themselves:
+    those this process may use, and on macOS, which pins nothing, the
+    performance cores. Where the host does not report them, its CPUs."""
+    if sys.platform == "darwin":
+        try:
+            return performance_cores()
+        except (OSError, ValueError):
+            pass  # no `sysctl`, or no answer from it
+    return len(one_cpu_per_core())
 
 
 def pin_process(cpus):
@@ -197,6 +230,77 @@ def governor(cpus):
         except OSError:
             pass
     return sorted(vals)
+
+
+class _RusageInfoV4(ctypes.Structure):
+    """`struct rusage_info_v4` of macOS `<sys/resource.h>`: the UUID and
+    then 64-bit counters, of which `ri_instructions` is the 30th and
+    `ri_runnable_time` the last. The times are in mach time units."""
+
+    _fields_ = [
+        ("ri_uuid", ctypes.c_uint8 * 16),
+        ("ri_user_time", ctypes.c_uint64),
+        ("ri_system_time", ctypes.c_uint64),
+        ("before_instructions", ctypes.c_uint64 * 27),
+        ("ri_instructions", ctypes.c_uint64),
+        ("after_instructions", ctypes.c_uint64 * 4),
+        ("ri_runnable_time", ctypes.c_uint64),
+    ]
+
+
+class _MachTimebase(ctypes.Structure):
+    """Nanoseconds per mach time unit, as the fraction numer / denom."""
+
+    _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+
+
+def _rusage():
+    """This process's `_RusageInfoV4`, or None off macOS."""
+    if sys.platform != "darwin":
+        return None
+    info = _RusageInfoV4()
+    libc = ctypes.CDLL(None, use_errno=True)
+    # Flavor 4 is RUSAGE_INFO_V4.
+    if libc.proc_pid_rusage(os.getpid(), 4, ctypes.byref(info)) != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, f"proc_pid_rusage: {os.strerror(errno)}")
+    return info
+
+
+def instructions_retired():
+    """Instructions this process has retired on all its threads, or None
+    where the host does not report it to the process itself (only macOS
+    does; on Linux `ab.py` counts from outside with `perf`)."""
+    info = _rusage()
+    return None if info is None else info.ri_instructions
+
+
+def process_times_s():
+    """Seconds the threads of this process have run, and seconds they have
+    run or been ready to, or None off macOS. The difference of the two is
+    their wait for a core."""
+    info = _rusage()
+    if info is None:
+        return None
+    timebase = _MachTimebase()
+    ctypes.CDLL(None).mach_timebase_info(ctypes.byref(timebase))
+    unit = timebase.numer / timebase.denom / 1e9
+    return ((info.ri_user_time + info.ri_system_time) * unit,
+            info.ri_runnable_time * unit)
+
+
+def thread_run_delay_s():
+    """Seconds the calling thread has been ready to run without a core, or
+    None where the kernel does not say (Linux does, in `schedstat`)."""
+    try:
+        with open(SCHEDSTAT) as stats:
+            fields = stats.read().split()
+    except OSError:
+        return None
+    # All zero: a kernel that keeps no scheduler statistics.
+    if all(field == "0" for field in fields):
+        return None
+    return int(fields[1]) / 1e9
 
 
 def loadavg():

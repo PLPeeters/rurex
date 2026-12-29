@@ -92,6 +92,23 @@ subclass tests again under it.
 legacy `str` that was never readied (`Stored::Unknown`); it exists only on
 CPython 3.10 and 3.11, so the test skips elsewhere.
 
+### Benchmark harness tests
+
+`tests/test_bench_harness.py` tests the pairing, the worker lifecycle, the
+stopping rule and the rows that run at once of `benchmarks/ab.py` with
+stand-ins, some of them processes that never reply, tests the parsed
+telegram cache of `benchmarks/telegram.py`, and drives real
+`benchmarks/worker.py` processes through their protocol, with no timing
+assertion. A `perf` stand-in speaks the `--control` protocol, so the Linux
+counting path runs on macOS too, and no test calls the real `perf`. What a
+burst scores, counts and checks is also tested with bursts in the test
+process. The tests that start the real `worker.py` skip under the `counters`
+build, which a worker refuses to time, so in `make test-all` they run in the
+last pass, on the plain release build. The exception is
+`test_perf_counts_the_burst_and_nothing_before_or_after_it`: it runs the real
+worker through a stand-in that replaces the core selection, where the refusal
+is (`measurement.py:require_plain_build`), and the timed work.
+
 ## Final checks (per session, before committing)
 
 1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`

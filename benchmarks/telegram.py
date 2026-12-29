@@ -23,14 +23,21 @@ A/B measurement of other operations (used through `ab.py --op ... --pattern
 split, sub or subn, and `RUREX_TG_PATTERN` replaces the pattern. A full run
 refuses to start with either set, so `telegram_results.json` only ever holds
 the published findall measurement.
+
+The A/B workers (`workload`) read the posts from a parsed cache beside the
+downloaded corpus, `tg-posts-*.bin`, one per source file; it is rebuilt when
+the source or the format changes. The published run parses the corpus
+itself.
 """
 
+import array
 import gzip
 import hashlib
 import json
 import os
 import pathlib
 import platform
+import struct
 import subprocess
 import sys
 import tempfile
@@ -39,6 +46,7 @@ import time
 
 import corelock
 import measurement
+import worker
 
 HERE = pathlib.Path(__file__).parent
 RESULTS = HERE / "telegram_results.json"
@@ -56,6 +64,11 @@ DATA_GZ_SHA256 = (
 )
 DATA_CACHE = HERE.parent / "var" / "bench-data" / "tg-1m.json.gz"
 
+# The parsed cache: a header, every post's length, then the posts.
+CACHE_ENV = "RUREX_TG_CACHE"  # its directory, if not that of DATA_CACHE
+POSTS_MAGIC = b"RUREXTG1"  # change it with the format
+POSTS_HEADER = struct.Struct("<8s32sIQ")  # magic, source key, posts, bytes
+
 # Telegram username rules: 5-32 chars, [a-zA-Z0-9_], starts with a
 # letter.
 PATTERN = r"@[a-zA-Z][a-zA-Z0-9_]{4,31}"
@@ -68,12 +81,16 @@ ENGINES = ("re", "rurex")
 INPUTS = ("str", "bytes")
 
 
+def data_path() -> pathlib.Path:
+    """The corpus file: $RUREX_TG_DATA, else the downloaded copy."""
+    return pathlib.Path(os.environ.get("RUREX_TG_DATA") or DATA_CACHE)
+
+
 def resolve_data() -> pathlib.Path:
     """Locate the corpus: $RUREX_TG_DATA override -> cached copy ->
     download from the release asset (sha256-verified)."""
-    env = os.environ.get("RUREX_TG_DATA")
-    if env:
-        return pathlib.Path(env)
+    if os.environ.get("RUREX_TG_DATA"):
+        return data_path()
     if not DATA_CACHE.exists():
         import urllib.request
 
@@ -116,6 +133,89 @@ def load_texts(path, limit=None):
     return texts
 
 
+def posts_cache(source):
+    """Where the parsed cache of `source` is."""
+    root = pathlib.Path(os.environ.get(CACHE_ENV) or DATA_CACHE.parent)
+    name = hashlib.sha256(os.fsencode(source.resolve())).hexdigest()[:16]
+    return root / f"tg-posts-{name}.bin"
+
+
+def source_key(source):
+    """What a cache of `source` was made from: its size and modification
+    time, and the pinned corpus checksum. A change that keeps all three goes
+    unnoticed."""
+    stat = source.stat()
+    made_from = f"{DATA_GZ_SHA256} {stat.st_size} {stat.st_mtime_ns}"
+    return hashlib.sha256(made_from.encode()).digest()
+
+
+def read_posts(cache, key, limit):
+    """The posts in `cache`, or None when it is absent, unreadable, of another
+    format or source, not whole, or has post lengths that do not add up to
+    its size."""
+    try:
+        f = open(cache, "rb")
+    except OSError:
+        return None
+    try:
+        with f:
+            header = f.read(POSTS_HEADER.size)
+            if len(header) < POSTS_HEADER.size:
+                return None
+            magic, made_from, count, size = POSTS_HEADER.unpack(header)
+            whole = POSTS_HEADER.size + 4 * count + size
+            if ((magic, made_from) != (POSTS_MAGIC, key)
+                    or os.fstat(f.fileno()).st_size != whole):
+                return None
+            lengths = array.array("I")
+            lengths.fromfile(f, count)
+            if sum(lengths) != size:
+                return None
+            # One at a time: the posts are never held a second time.
+            posts = []
+            for n in lengths[:limit]:
+                post = f.read(n)
+                if len(post) != n:
+                    return None
+                posts.append(post)
+            return posts
+    except (EOFError, OSError):
+        return None
+
+
+def write_posts(cache, key, posts):
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    # A file of this process alone, moved into place when complete: no reader
+    # sees half a cache, and two writers do not share one.
+    part = cache.with_name(f"{cache.name}.{os.getpid()}.part")
+    try:
+        with open(part, "wb") as f:
+            f.write(POSTS_HEADER.pack(
+                POSTS_MAGIC, key, len(posts), sum(map(len, posts))))
+            array.array("I", map(len, posts)).tofile(f)
+            f.writelines(posts)
+        os.replace(part, cache)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def load_posts(limit=None):
+    """The posts as UTF-8 (`surrogatepass`) bytes, the first `limit` or all,
+    from the parsed cache; one that is not there or not current is first
+    built from the whole corpus."""
+    source = data_path()
+    if source.exists():
+        posts = read_posts(posts_cache(source), source_key(source), limit)
+        if posts is not None:
+            return posts
+    source = resolve_data()
+    # Read before the parse: a source that changes under it gets rebuilt.
+    key = source_key(source)
+    posts = [t.encode("utf-8", "surrogatepass") for t in load_texts(source)]
+    write_posts(posts_cache(source), key, posts)
+    return posts[:limit]
+
+
 def active_op():
     op = os.environ.get(OP_ENV) or "findall"
     if op not in OPS:
@@ -125,6 +225,22 @@ def active_op():
 
 def active_pattern():
     return os.environ.get(PATTERN_ENV) or PATTERN
+
+
+def replacement(form):
+    return REPL if form == "str" else REPL.encode()
+
+
+def results_check(rx, parts, op, form):
+    """A digest of every post's result, for `ab.py` to compare: a build that
+    returns wrong or no matches must not read as a faster one."""
+    call = getattr(rx, op)
+    args = (replacement(form),) if op in ("sub", "subn") else ()
+    digest = hashlib.sha256()
+    for part in parts:
+        for t in part:
+            digest.update(repr(call(*args, t)).encode())
+    return {"kind": "results", "sha256": digest.hexdigest()}
 
 
 def scan(rx, part, op, form):
@@ -140,11 +256,11 @@ def scan(rx, part, op, form):
         for t in part:
             c += len(rx.split(t))
     elif op == "sub":
-        repl = REPL if form == "str" else REPL.encode()
+        repl = replacement(form)
         for t in part:
             c += len(rx.sub(repl, t))
     else:
-        repl = REPL if form == "str" else REPL.encode()
+        repl = replacement(form)
         for t in part:
             c += rx.subn(repl, t)[1]
     return c
@@ -240,6 +356,31 @@ def single_point(nthreads, engine, form):
         "loadavg_after": env_after["loadavg"],
     })
     return max(walls), sum(counts), info
+
+
+def workload(form):
+    """The `worker.Workload` of one input form: one pass over the corpus,
+    split between the threads."""
+    limit = int(os.environ.get("RUREX_TG_LIMIT", "0")) or None
+    raw = load_posts(limit)
+    rx = make_rx("rurex", form)
+    op = active_op()
+
+    def prepare(index, nthreads, iterations):
+        size = (len(raw) + nthreads - 1) // nthreads
+        part = raw[index * size:(index + 1) * size]
+        if form == "str":
+            # New objects for every burst: a str that was scanned before
+            # keeps its UTF-8 form, and the pass would no longer be cold.
+            part = [b.decode("utf-8", "surrogatepass") for b in part]
+        return part
+
+    return worker.Workload(
+        prepare=prepare,
+        run=lambda part, iterations: scan(rx, part, op, form),
+        calls=None,
+        check=lambda parts: results_check(rx, parts, op, form),
+    )
 
 
 def corpus_stats():
