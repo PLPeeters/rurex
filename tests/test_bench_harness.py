@@ -1693,6 +1693,19 @@ def only_cache(corpus):
     return cache
 
 
+class ModuleProxy:
+    """A module-like view with selected attributes replaced."""
+
+    def __init__(self, base, **changes):
+        self.base = base
+        self.changes = changes
+
+    def __getattr__(self, name):
+        if name in self.changes:
+            return self.changes[name]
+        return getattr(self.base, name)
+
+
 class CacheFile:
     """A cache file proxy that can fail or truncate its reads."""
 
@@ -1838,7 +1851,9 @@ def test_a_cache_with_a_fstat_error_is_ignored(monkeypatch, corpus):
     def fail(fd):
         raise OSError("fstat failed")
 
-    monkeypatch.setattr(telegram.os, "fstat", fail)
+    real_fstat = os.fstat
+    monkeypatch.setattr(telegram, "os", ModuleProxy(telegram.os, fstat=fail))
+    assert os.fstat is real_fstat
     assert telegram.read_posts(cache, key, None) is None
 
 
@@ -1854,7 +1869,8 @@ def test_a_cache_with_a_truncated_length_table_is_ignored(
         def fromfile(self, f, n):
             raise EOFError("cache ended in the length table")
 
-    monkeypatch.setattr(telegram.array, "array", TruncatedArray)
+    monkeypatch.setattr(telegram, "array",
+                        ModuleProxy(telegram.array, array=TruncatedArray))
     assert telegram.read_posts(cache, key, None) is None
 
 
@@ -1897,7 +1913,8 @@ def test_a_cache_with_a_read_error_is_built_again(
                 raise OSError("cache read failed")
             return real_fstat(fd)
 
-        monkeypatch.setattr(telegram.os, "fstat", fstat)
+        monkeypatch.setattr(telegram, "os",
+                            ModuleProxy(telegram.os, fstat=fstat))
     elif failure == "eof":
         real_array = telegram.array.array
 
@@ -1907,7 +1924,8 @@ def test_a_cache_with_a_read_error_is_built_again(
                     raise EOFError("cache ended in the length table")
                 return super().fromfile(f, n)
 
-        monkeypatch.setattr(telegram.array, "array", MaybeTruncated)
+        monkeypatch.setattr(telegram, "array",
+                            ModuleProxy(telegram.array, array=MaybeTruncated))
     else:
         post_start = telegram.POSTS_HEADER.size + 4 * len(POSTS)
         through_cache_file(

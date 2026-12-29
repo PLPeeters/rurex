@@ -85,7 +85,8 @@
 - Fifth pull request comment. Telegram cache reads treat an open/read
   `OSError`, an `EOFError` in the length table and a short post read as an
   unusable cache, so `load_posts` rebuilds it; tests cover each failure path
-  and `dev.md` names unreadable caches too.
+  and `dev.md` names unreadable caches too. The tests stub `os` and `array`
+  only inside `telegram`, not process-wide, so unrelated callers are unaffected.
 
 ### Old and new driver
 
