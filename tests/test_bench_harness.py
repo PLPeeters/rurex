@@ -1945,6 +1945,110 @@ def test_off_macos_a_counted_worker_runs_under_perf(
     assert side.worker.process.returncode == 0
 
 
+@pytest.mark.parametrize("bad", ["missing", "malformed"])
+def test_a_burst_without_a_readable_count_aborts(
+        monkeypatch, tmp_path, bad):
+    import argparse
+
+    import ab
+
+    fake_perf(monkeypatch, tmp_path)
+    if bad == "malformed":
+        monkeypatch.setenv("FAKE_PERF_VALUE", "<not counted>")
+    stand_in = tmp_path / "speaking_worker.py"
+    stand_in.write_text(SPEAKING_WORKER)
+    monkeypatch.setattr(ab, "WORKER", stand_in)
+    args = argparse.Namespace(python=sys.executable, bench="synthetic",
+                              instructions=True)
+    side = ab.Side(args, 1, "literal-str", "", 0)
+    try:
+        side.wait_ready()
+        if bad == "missing":
+            side.counts = tmp_path / "absent.csv"
+        with pytest.raises(SystemExit,
+                           match="cannot read the instruction count"):
+            side.burst(1, 0, False)
+    finally:
+        side.close()
+    assert side.perf is None
+
+
+@pytest.mark.skipif(hasattr(rurex, "_counters"),
+                    reason="a worker refuses to time the counting build")
+def test_closing_a_side_cleans_up_without_its_captured_stderr(
+        monkeypatch, tmp_path):
+    import argparse
+
+    import ab
+
+    fake_perf(monkeypatch, tmp_path)
+    args = argparse.Namespace(python=sys.executable, bench="synthetic",
+                              instructions=True)
+    side = ab.Side(args, 1, "literal-str", "", 0)
+    path = pathlib.Path(side.perf.name)
+    try:
+        assert side.wait_ready()["ready"] is True
+        side.said.unlink()
+        side.close()
+    finally:
+        side.close()
+    assert side.perf is None and not path.exists()
+
+
+@pytest.mark.skipif(hasattr(rurex, "_counters"),
+                    reason="a worker refuses to time the counting build")
+def test_closing_a_side_cleans_up_when_worker_close_fails(
+        monkeypatch, tmp_path):
+    import argparse
+
+    import ab
+
+    fake_perf(monkeypatch, tmp_path)
+    args = argparse.Namespace(python=sys.executable, bench="synthetic",
+                              instructions=True)
+    side = ab.Side(args, 1, "literal-str", "", 0)
+    path = pathlib.Path(side.perf.name)
+    original = side.worker.close
+
+    def close():
+        original()
+        raise RuntimeError("close broke")
+
+    try:
+        monkeypatch.setattr(side.worker, "close", close)
+        with pytest.raises(RuntimeError, match="close broke"):
+            side.close()
+    finally:
+        assert side.perf is None and not path.exists()
+
+
+def test_a_side_that_cannot_start_leaves_no_temp_directory(
+        monkeypatch):
+    import argparse
+
+    import ab
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    seen = []
+    real = ab.perf_stat
+
+    def record(directory):
+        seen.append(pathlib.Path(directory))
+        return real(directory)
+
+    class Broken:
+        def __init__(self, *args, **options):
+            raise RuntimeError("worker failed")
+
+    monkeypatch.setattr(ab, "perf_stat", record)
+    monkeypatch.setattr(ab, "Worker", Broken)
+    args = argparse.Namespace(python=sys.executable, bench="synthetic",
+                              instructions=True)
+    with pytest.raises(RuntimeError, match="worker failed"):
+        ab.Side(args, 1, "literal-str", "", 0)
+    assert len(seen) == 1 and not seen[0].exists()
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS struct")
 def test_the_instruction_field_sits_where_the_sdk_puts_it():
     """`<sys/resource.h>`: after the 16-byte UUID `ri_instructions` is the
@@ -2387,6 +2491,52 @@ def test_a_perf_that_does_not_finish_is_refused(monkeypatch, tmp_path):
     install_perf(monkeypatch, tmp_path, "exec sleep 30")
     monkeypatch.setattr(ab, "PERF_PROBE_TIMEOUT_S", 0.2)
     assert "did not finish within 0.2 s" in ab.perf_required()
+
+
+def test_a_perf_with_no_count_file_is_refused(monkeypatch, tmp_path):
+    import ab
+
+    install_perf(monkeypatch, tmp_path,
+                 'echo "Events disabled" >&2; exit 0')
+    reason = ab.perf_required()
+    assert "perf 5.10" in reason and "perf.csv" in reason
+    assert "Events" not in reason
+
+
+def test_a_perf_that_cannot_be_started_is_refused(monkeypatch):
+    import ab
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(ab.shutil, "which", lambda name: "/missing/perf")
+
+    def fail(*args, **options):
+        raise OSError("perf vanished")
+
+    monkeypatch.setattr(ab.subprocess, "run", fail)
+    reason = ab.perf_required()
+    assert "perf vanished" in reason and "perf 5.10" in reason
+
+
+def test_a_perf_with_undecodable_stderr_is_refused(monkeypatch, tmp_path):
+    import ab
+
+    install_perf(monkeypatch, tmp_path, "printf '\\377' >&2; exit 2")
+    reason = ab.perf_required()
+    assert "perf 5.10" in reason
+
+
+@pytest.mark.parametrize("text, kept", [
+    ("Events enabled\nEvents disabled\r\nworker says\n", "worker says\n"),
+    ("\x1b[31mEvents enabled\x1b[0m\n[  1.234] Events disabled\n"
+     "worker says\n", "worker says\n"),
+    ("worker\nEvents enabled", "worker\n"),
+    ("[1.0] Events enabled extra\nworker says Events enabled\n",
+     "[1.0] Events enabled extra\nworker says Events enabled\n"),
+], ids=["lf-crlf", "ansi-and-timestamp", "no-final-newline", "near-miss"])
+def test_only_bare_or_prefixed_perf_notices_are_removed(text, kept):
+    import ab
+
+    assert ab.without_perf_notices(text) == kept
 
 
 # A `worker.py` that writes to standard error, and the `fails` form of which

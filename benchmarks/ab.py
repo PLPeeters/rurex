@@ -159,6 +159,13 @@ control.send("disable")
 # What `perf` writes to standard error when its counting starts disabled and at
 # each command on `--control`.
 PERF_NOTICES = ("Events disabled", "Events enabled")
+# A notice line, optionally prefixed by ANSI escapes or a debug timestamp.
+PERF_NOTICE_LINE = re.compile(
+    r"(?:\x1b\[[0-9;]*[A-Za-z])*"
+    r"(?:\[[^\]\r\n]*\]\s*)?"
+    r"(?:" + "|".join(map(re.escape, PERF_NOTICES)) + r")"
+    r"(?:\x1b\[[0-9;]*[A-Za-z])*"
+)
 
 
 def parse_csv(text, cast=str):
@@ -268,8 +275,10 @@ def perf_stat(directory):
 
 
 def without_perf_notices(text):
-    return "".join(line for line in text.splitlines(keepends=True)
-                   if line.rstrip("\n") not in PERF_NOTICES)
+    return "".join(
+        line for line in text.splitlines(keepends=True)
+        if PERF_NOTICE_LINE.fullmatch(line.rstrip("\r\n")) is None
+    )
 
 
 def perf_required():
@@ -283,22 +292,24 @@ def perf_required():
     needs = ("--instructions needs `perf stat --control` (perf 5.10 or later) "
              "that can count instructions")
     with tempfile.TemporaryDirectory() as directory:
-        command, env, counts = perf_stat(directory)
         try:
+            command, env, counts = perf_stat(directory)
             probe = subprocess.run(
                 [*command, sys.executable, "-c", PERF_PROBE, str(HERE)],
                 env=dict(os.environ, **env), capture_output=True, text=True,
-                timeout=PERF_PROBE_TIMEOUT_S)
+                errors="replace", timeout=PERF_PROBE_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             return (f"{needs}, and the `perf` on PATH did not finish within "
                     f"{PERF_PROBE_TIMEOUT_S} s")
+        except OSError as error:
+            return f"{needs}, and the `perf` on PATH failed: {error}"
         lines = without_perf_notices(probe.stderr).splitlines()
         said = [line.strip() for line in lines if line.strip()]
         if probe.returncode == 0:
             try:
                 parse_perf_count(counts.read_text())
                 return None
-            except ValueError as error:
+            except (OSError, ValueError) as error:
                 said.insert(0, str(error))
     return f"{needs}, and the `perf` on PATH failed: {' '.join(said[:5])}"
 
@@ -373,15 +384,22 @@ class Side:
     def __init__(self, args, nthreads, form, directory, warmup):
         self.perf = None
         wrapper, wrapper_env, stderr = (), (), contextlib.nullcontext()
-        if args.instructions and sys.platform != "darwin":
-            self.perf = tempfile.TemporaryDirectory()
-            wrapper, wrapper_env, self.counts = perf_stat(self.perf.name)
-            self.said = pathlib.Path(self.perf.name) / "stderr"
-            stderr = open(self.said, "w")
-        with stderr as said:
-            self.worker = Worker(
-                args.python, args.bench, nthreads, form, directory, warmup,
-                wrapper, wrapper_env, said)
+        try:
+            if args.instructions and sys.platform != "darwin":
+                self.perf = tempfile.TemporaryDirectory()
+                wrapper, wrapper_env, self.counts = perf_stat(self.perf.name)
+                self.said = pathlib.Path(self.perf.name) / "stderr"
+                stderr = open(self.said, "w")
+            with stderr as said:
+                self.worker = Worker(
+                    args.python, args.bench, nthreads, form, directory, warmup,
+                    wrapper, wrapper_env, said)
+        except BaseException:
+            if self.perf is not None:
+                perf, self.perf = self.perf, None
+                with contextlib.suppress(OSError):
+                    perf.cleanup()
+            raise
 
     def wait_ready(self):
         return self.worker.wait_ready()
@@ -398,19 +416,31 @@ class Side:
         # its exit must not run beside a timed burst.
         self.worker.close()
         if self.perf:
-            reply["instructions"] = parse_perf_count(self.counts.read_text())
+            try:
+                reply["instructions"] = parse_perf_count(
+                    self.counts.read_text())
+            except (OSError, ValueError) as error:
+                raise SystemExit(
+                    f"cannot read the instruction count: {error}") from error
         return reply
 
     def kill(self):
         self.worker.kill()
 
     def close(self):
-        self.worker.close()
-        if self.perf:
-            sys.stderr.write(without_perf_notices(
-                self.said.read_text(errors="replace")))
-            self.perf.cleanup()
-            self.perf = None
+        try:
+            self.worker.close()
+            if self.perf:
+                try:
+                    sys.stderr.write(without_perf_notices(
+                        self.said.read_text(errors="replace")))
+                except (OSError, ValueError):
+                    pass
+        finally:
+            perf, self.perf = self.perf, None
+            if perf is not None:
+                with contextlib.suppress(OSError):
+                    perf.cleanup()
 
 
 class OpenSides:

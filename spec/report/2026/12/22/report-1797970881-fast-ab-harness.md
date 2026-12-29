@@ -74,6 +74,14 @@
   `Events enabled` and `Events disabled` lines of `perf` are left out. The
   homepage burst counts its matches as the published run does. A telegram
   cache whose post lengths do not add up is built again.
+- Fourth pull request comment. `perf_required` and `Side.burst` turn an
+  unreadable or malformed count output, a failed probe and undecodable stderr
+  into refusal errors instead of tracebacks. `Side` cleans up its temporary
+  directory when construction fails, and `Side.close` always cleans it up
+  without masking the original error. `perf` notices with CRLF endings or
+  ANSI/timestamp prefixes are filtered while worker stderr survives. The
+  Linux `perf` path and `--jobs` were validated on `regexus`, and tests cover
+  the new error paths.
 
 ### Old and new driver
 
@@ -282,6 +290,40 @@ all workers together, sampled every 0.3 s:
 | telegram, 1M generated posts, 1 and 4 threads | 81.5 s | 76.5 s | 3841 MB | 2377 MB |
 | `synthetic --instructions`, 1 thread | 14.4 s | 14.7 s | 660 MB | 561 MB |
 
+### Real `perf` validation on regexus
+
+On 2026-12-29, on `regexus` (13th Gen Intel Core i5-13500, 10 physical /
+20 logical CPUs, Linux `perf` 6.12.113, `perf_event_paranoid=1`), a plain
+release build of the PR head (`maturin develop --release`, extension sha256
+`70763291ebca7e2e651e29262d08be1fc1e15baffe66caae5502feb19a8ad4e6`) was run
+through the real Linux instruction path:
+
+    python benchmarks/ab.py --bench synthetic \
+        --forms literal-str,group-str,finditer-words --threads 1,4 \
+        --instructions --jobs 2 --samples 5 --max-samples 5 --aa \
+        --json /tmp/syn-jobs2.json
+    python benchmarks/ab.py --bench synthetic \
+        --forms literal-str,group-str,finditer-words --threads 1,4 \
+        --instructions --jobs 1 --samples 5 --max-samples 5 --aa \
+        --json /tmp/syn-jobs1.json
+    python benchmarks/ab.py --bench small_call --threads 1 \
+        --instructions --jobs 2 --samples 5 --max-samples 5 --aa \
+        --json /tmp/small-jobs2.json
+    python benchmarks/ab.py --bench small_call --threads 1 \
+        --instructions --jobs 1 --samples 5 --max-samples 5 --aa \
+        --json /tmp/small-jobs1.json
+
+Both runs of the 6 `synthetic` rows and both runs of the 7 `small_call` rows
+finished at 5 pairs on `ci`. Every `small_call` interval covered zero; one
+`synthetic` interval was [+0.000%, +0.005%] around a median of +0.002%, so
+it excluded zero just above it, inside the repeat-before-trusting range noted
+above. The largest absolute
+median ratio was 0.016% (`synthetic`) and 0.184% (`small_call`). Independent
+`--jobs 1` and `--jobs 2` runs agreed in median per-call instruction counts
+within 0.201% and 0.170%. Stderr had only the core-lock line, without
+`Events` notices. A SIGINT sent to a real-`perf` run stopped the driver in
+0.016 s, left no `perf` or worker process and released the core lock.
+
 ### Docs checked
 
 - `spec/docs/dev.md:203` — a rejected pair is retried, none under
@@ -319,8 +361,12 @@ all workers together, sampled every 0.3 s:
 - `spec/docs/dev.md:437` — instruction counts per host — read
   `measurement.py:instructions_retired` and `ab.py:Side`; ran
   `--instructions` on macOS and checked the counter against
-  `/usr/bin/time -l`; the Linux path ran only against stand-ins, one of which speaks the
-  `--control` protocol.
+  `/usr/bin/time -l`, and ran the Linux path on `regexus` with real `perf`
+  6.12.113, `--jobs` 1 and 2, and SIGINT cleanup (see "Real `perf` validation
+  on regexus").
+- `spec/docs/dev.md:451` — `perf` stderr printing without the `Events` lines
+  — read `ab.py:Side.close` and `ab.py:without_perf_notices`; tests for CRLF,
+  prefixed and near-miss lines, and missing captured stderr.
 - `spec/docs/dev.md:487` — floors are read by timed runs — read
   `ab.py:main`; usage tests.
 - `spec/docs/testing.md:93` — what the harness tests cover — ran
@@ -332,12 +378,10 @@ all workers together, sampled every 0.3 s:
   three-way merge onto the new module had no conflicts; run
   `tests/test_bench_harness.py` after that rebase, and update
   `FORMS_DEFAULTS` if the test asks.
-- [open] The Linux `perf` path has no run on a real `perf` host. Check
-  one `--instructions` run on `regexus`, with `--jobs` above 1: the pinning
-  of rows that run at once has run only against stand-ins, apart from
-  `test_a_worker_pins_to_the_core_its_starting_thread_is_held_to`, which
-  skips on macOS. The kill of the group of a real `perf` and its worker has
-  not run either, nor has the `--control` protocol of a real `perf`.
+- [acted] The Linux `perf` path had no run on a real `perf` host. Validated
+  on `regexus` with real `perf` 6.12.113 and `--jobs` 1 and 2 on `synthetic`
+  and `small_call`, plus real-`perf` SIGINT cleanup and core-lock release
+  (see "Real `perf` validation on regexus").
 - [open] SIGTERM or SIGHUP ends the driver with no kill. A worker under
   `perf`, in a group of its own, then ends when its input does, after the
   burst it is in; one that is stuck stays.
