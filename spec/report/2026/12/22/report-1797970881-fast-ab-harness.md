@@ -295,6 +295,11 @@ all workers together, sampled every 0.3 s:
 | telegram, 1M generated posts, 1 and 4 threads | 81.5 s | 76.5 s | 3841 MB | 2377 MB |
 | `synthetic --instructions`, 1 thread | 14.4 s | 14.7 s | 660 MB | 561 MB |
 
+On a memory-limited host, `RUREX_TG_LIMIT=100000` limits each Telegram A/B
+worker to the first 100,000 posts of the default 1M-post corpus; a missing
+parsed cache is still built from the whole source once before workers start
+(`telegram.py:load_posts`, `ab.py:build_corpus_cache`).
+
 ### Real `perf` validation on regexus
 
 On 2026-12-29, on `regexus` (13th Gen Intel Core i5-13500, 10 physical /
@@ -357,23 +362,27 @@ within 0.201% and 0.170%. Stderr had only the core-lock line, without
 - `spec/docs/dev.md:287` — stopping rule, minimum pairs, `--aa` and the
   `NOT CONVERGED` line — read `ab.py:stop_reason`, `ab.py:row_line` and
   `ab.py:main`; stopping and default tests.
-- `spec/docs/dev.md:341` — `check` field per burst — read
+- `spec/docs/dev.md:304` — `RUREX_TG_LIMIT=100000` for low-memory Telegram
+  A/B runs, and the whole-source first cache build — read
+  `telegram.py:read_posts`, `telegram.py:load_posts`,
+  `telegram.py:workload` and `ab.py:build_corpus_cache`.
+- `spec/docs/dev.md:352` — `check` field per burst — read
   `worker.py:Bursts.run`, `ab.py:measure_cell`, `ab.py:check_mismatch` and
   the corpus checks; tests with a wrong candidate.
-- `spec/docs/dev.md:390` — instruction runs: output, floors, warm-up, burst
+- `spec/docs/dev.md:401` — instruction runs: output, floors, warm-up, burst
   length, `--jobs`, seeds — read `ab.py:main`, `ab.py:job_slots`,
   `ab.py:run_at_once`, `ab.py:run_matrix`; tests, and the runs above on
   macOS.
-- `spec/docs/dev.md:437` — instruction counts per host — read
+- `spec/docs/dev.md:448` — instruction counts per host — read
   `measurement.py:instructions_retired` and `ab.py:Side`; ran
   `--instructions` on macOS and checked the counter against
   `/usr/bin/time -l`, and ran the Linux path on `regexus` with real `perf`
   6.12.113, `--jobs` 1 and 2, and SIGINT cleanup (see "Real `perf` validation
   on regexus").
-- `spec/docs/dev.md:451` — `perf` stderr printing without the `Events` lines
+- `spec/docs/dev.md:462` — `perf` stderr printing without the `Events` lines
   — read `ab.py:Side.close` and `ab.py:without_perf_notices`; tests for CRLF,
   prefixed and near-miss lines, and missing captured stderr.
-- `spec/docs/dev.md:487` — floors are read by timed runs — read
+- `spec/docs/dev.md:498` — floors are read by timed runs — read
   `ab.py:main`; usage tests.
 - `spec/docs/testing.md:93` — what the harness tests cover — ran
   `pytest tests/test_bench_harness.py`.

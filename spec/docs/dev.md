@@ -301,6 +301,17 @@ pattern) to A/B other operations on the same corpus. They are passed to
 `telegram.py` run refuses to start with either set, so the published
 `telegram_results.json` cannot be overwritten by A/B work.
 
+On a host with little memory, `RUREX_TG_LIMIT=100000` limits each Telegram
+A/B worker to the first 100,000 posts of the default 1M-post corpus, a tenth
+of its posts and of the per-worker corpus data:
+
+    RUREX_TG_LIMIT=100000 python benchmarks/ab.py --bench telegram \
+        --baseline var/baseline-so --candidate var/candidate-so
+
+A cache that is missing is still built from the whole source by the driver
+before workers start (`ab.py:build_corpus_cache`, `telegram.py:load_posts`),
+so the limit reduces worker memory only after that build.
+
 The driver is one, the workload modules are one per measurement shape:
 `telegram.py` and `frontend_html.py` are findall-shaped corpus runs, and
 `synthetic.py` times **single calls** on synthetic documents — a literal
