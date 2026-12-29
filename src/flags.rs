@@ -321,8 +321,9 @@ pub fn engine_text(text: &str, cfg: &Config, bytes_mode: bool) -> Option<String>
 ///   The text outside a class keeps the engine's verbose rules.
 /// - A `{` that starts no counted quantifier ([`counted_end`]) is escaped:
 ///   the engine reads `{ 2}` as repetition and rejects a lone `{`. A missing
-///   minimum is written out (`{,3}` as `{0,3}`), which the engine needs.
-///   The braces of an engine escape are part of it ([`escape_end`]).
+///   minimum is written out (`{,3}` as `{0,3}`, `{,}` as `{0,}`), which
+///   the engine needs. The braces of an engine escape are part of it
+///   ([`escape_end`]).
 ///
 /// A class that the engine reads differently from `re` for another reason
 /// (`engine_reads_differently`) is left as written, with everything the

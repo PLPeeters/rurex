@@ -507,13 +507,13 @@ the Rust extension and never leaks (the rure-python lesson).
   inside, even under `VERBOSE`. Any other `{` is a literal character:
   `a{2, 3}`, `a{ 2}`, `a{}`, `a{1` and `{` match their own text, and under
   `VERBOSE` the whitespace and comments in it are dropped as usual, so
-  `a{2, 3}` matches `a{2,3}`. `{,n}` is `{0,n}`. rurex rewrites the text
-  for the engine only: `Pattern.pattern` does not change, and the rewrite
-  moves no error position. This holds for `str` and `bytes`, in `compile`,
-  `compile_set` and `Scanner` (`flags::spell_as_re`). A possessive form
-  such as `a{,3}+` still differs from `re` on more than three `a`s,
-  because it is a nested repetition (see the stacked-quantifiers entry
-  above). Three other differences remain:
+  `a{2, 3}` matches `a{2,3}`. `{,n}` is `{0,n}` and `{,}` is `{0,}`.
+  rurex rewrites the text for the engine only: `Pattern.pattern` does
+  not change, and the rewrite moves no error position. This holds for
+  `str` and `bytes`, in `compile`, `compile_set` and `Scanner`
+  (`flags::spell_as_re`). A possessive form such as `a{,3}+` still differs
+  from `re` on more than three `a`s, because it is a nested repetition
+  (see the stacked-quantifiers entry above). Three other differences remain:
   - Braces that belong to an engine escape keep the engine's reading:
     `\x{41}`, `\u{..}`, `\U{..}`, `\p{..}` and `\P{..}`, which `re`
     rejects, and the word boundaries `\b{start}`, `\b{end}`,

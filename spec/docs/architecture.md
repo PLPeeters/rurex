@@ -66,7 +66,8 @@ Two text rewrites follow those passes (`flags::engine_text`).
 
 The first is for `str` and `bytes` patterns (`flags::spell_as_re`). It
 spells what `re` reads as text and the engine does not. A `{` that starts
-no counted quantifier gets a backslash, and `{,n}` gets its `0`. The
+no counted quantifier gets a backslash, and a missing minimum gets its
+`0` written out: `{,n}` as `{0,n}`, `{,}` as `{0,}`. The
 counted-quantifier rule is `flags::counted_end`, which the
 stacked-quantifier scan uses too. Both passes skip the braces that belong
 to an engine escape (`flags::escape_end`). Under `VERBOSE` the engine also
