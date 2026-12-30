@@ -166,18 +166,15 @@ keywords and classifiers, and run the suite again: that is the
 configuration users install (issue #4). Runs and logs:
 https://github.com/lorien/rurex/actions
 
-macOS arm64 runs in its own workflow (`.github/workflows/macos.yml`), on
-a push to `main` that touches `src/`, `tests/` or a build file, on a
-release tag, and on `workflow_dispatch`; never on a pull request. A
-hosted arm64 macOS job that cannot acquire a runner within about 15
-minutes is cancelled before its first step, so a per-PR cell would be red
-at random. The workflow runs the `rust` steps above plus the
-3.10, 3.13 and 3.14t cells of the `python` job, and 3.13 also builds the
-release wheel. Both build the extension with `maturin develop --release
---features counters`, as `make build-test` does. It tests the source
-install `README.md` documents, since no macOS wheel ships.
-`.github/workflows/macos-retry.yml` re-runs the failed jobs when every
-non-successful job was cancelled, and leaves a real failure alone.
+macOS tests are not run in GitHub CI. GitHub's hosted macOS runners are
+virtual machines and have proven unreliable, so macOS coverage is run
+manually on physical Mac hardware. Only `.github/workflows/ci.yml` and
+`.github/workflows/release.yml` remain. The suite keeps the macOS-only
+cases guarded by `sys.platform == "darwin"` in
+`tests/test_bench_harness.py` (for example
+`test_the_instruction_counter_grows_with_the_work` and
+`test_the_process_times_grow_with_the_work`), and they run when the
+suite is run on a Mac.
 
 ## Oracle guard: never share a process with the `re` shim
 
