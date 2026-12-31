@@ -145,6 +145,9 @@ SIDES = ("baseline", "candidate")
 # be loading a corpus or finishing a burst.
 CLOSE_TIMEOUT_S = 30
 PERF_PROBE_TIMEOUT_S = 30
+# How long the main thread waits for running rows before returning to
+# Python, so a pending interrupt is not held until a row finishes.
+ROW_WAIT_SLICE_S = 0.1
 # What `perf_required` runs under `perf`: a burst's switching of the counting,
 # around nothing.
 PERF_PROBE = """\
@@ -810,8 +813,13 @@ def run_at_once(measure, indexes, slots, finish, stop):
             len(slots), initializer=hold_cpu) as pool:
         try:
             futures = {pool.submit(measure, i): i for i in indexes}
-            for future in concurrent.futures.as_completed(futures):
-                finish(futures[future], future.result())
+            pending = set(futures)
+            while pending:
+                done, pending = concurrent.futures.wait(
+                    pending, timeout=ROW_WAIT_SLICE_S,
+                    return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in done:
+                    finish(futures[future], future.result())
         except BaseException:
             stop()
             pool.shutdown(cancel_futures=True)
